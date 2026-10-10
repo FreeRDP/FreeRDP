@@ -1,0 +1,14 @@
+[Unit]
+Description=Per-user LSA daemon for FreeRDP Remote Credential Guard
+Documentation=https://github.com/FreeRDP/FreeRDP/blob/master/docs/lsa4posix.md
+Requires=lsa4posix.socket
+
+[Service]
+Type=simple
+# Adjust the path to where lsa4posix is installed (CMAKE_INSTALL_LIBEXECDIR, e.g.
+# /usr/libexec/lsa4posix for a system-wide install).
+# Started on demand by lsa4posix.socket, which passes the listening socket; the daemon
+# also runs standalone (it binds its own socket when not socket-activated).
+ExecStart=%h/.local/libexec/lsa4posix
+Restart=on-failure
+RestartSec=2
