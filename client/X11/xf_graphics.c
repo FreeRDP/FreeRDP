@@ -276,10 +276,10 @@ static void xf_Pointer_set_cursor(xfContext* xfc, Window handle, Cursor cursor)
 	XDefineCursor(xfc->display, handle, cursor);
 	if (xfc->remote_app)
 	{
-		xfAppWindow* window = xf_AppWindowFromX11Window(xfc, handle, FALSE);
+		xfAppWindow* window = xf_AppWindowFromX11Window(xfc, handle, TRUE);
 		if (window && window->inputHandle)
 			XDefineCursor(xfc->display, window->inputHandle, cursor);
-		xf_rail_return_window(window, FALSE, FALSE);
+		xf_rail_return_window(window, FALSE, TRUE);
 	}
 }
 #endif
