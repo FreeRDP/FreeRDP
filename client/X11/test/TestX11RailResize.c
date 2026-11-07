@@ -420,11 +420,11 @@ static BOOL wm_owned_resize(xfContext* xfc, xfAppWindow* window, Display* wm)
 	CHECK(window->local_move.state == LMS_TERMINATING && moves == beforeMoves + 1);
 	CHECK(lastMove.right - lastMove.left == 600);
 	CHECK(lastMove.bottom - lastMove.top == 500);
-	CHECK(xf_event_check_local_move(xfc));
+	CHECK(xf_rail_check_local_move(xfc));
 	CHECK(releases == before + 1);
 	const RAIL_LOCALMOVESIZE_ORDER end = { .windowId = (UINT32)window->windowId };
 	CHECK(xfc->rail->ServerLocalMoveSize(xfc->rail, &end) == CHANNEL_RC_OK);
-	CHECK(!xfc->railLocalMoveWindowId);
+	CHECK(!xfc->xfRail->localMoveWindowId);
 	return TRUE;
 out:
 	if (grabbed)
@@ -821,7 +821,7 @@ out:
 /* Fixture windows are mapped like xf_AppWindowCreate maps its managed handles. */
 static BOOL map_window_handle(xfContext* xfc, xfAppWindow* window)
 {
-	return XSaveContext(xfc->display, window->handle, xfc->railWindowContext,
+	return XSaveContext(xfc->display, window->handle, xfc->xfRail->windowContext,
 	                    (const char*)window) == 0;
 }
 
@@ -848,7 +848,7 @@ static xfAppWindow* margin_window(xfContext* xfc, UINT64 id, int x, int y, int w
 	xf_rail_update_window_style(window, WS_VISIBLE | WS_CAPTION | WS_SIZEBOX, 0);
 	window->handle = XCreateSimpleWindow(xfc->display, DefaultRootWindow(xfc->display), x, y,
 	                                     (unsigned)width, (unsigned)height, 0, 0, 0);
-	if (!window->handle || !HashTable_Insert(xfc->railWindows, &window->windowId, window))
+	if (!window->handle || !HashTable_Insert(xfc->xfRail->windows, &window->windowId, window))
 	{
 		if (window->handle)
 			XDestroyWindow(xfc->display, window->handle);
@@ -932,6 +932,10 @@ static BOOL transparent_resize_margins(xfContext* xfc, xfAppWindow* window, Disp
 	const BOOL ownerMatches = found == window;
 	xf_rail_return_window(found, FALSE, FALSE);
 	CHECK(ownerMatches);
+	found = xf_rail_get_window(xfc, window->windowId, FALSE, FALSE);
+	const BOOL idMatches = found == window;
+	xf_rail_return_window(found, FALSE, FALSE);
+	CHECK(idMatches);
 	freerdp notificationInstance = { .context = &xfc->common.context };
 	const XEvent auxiliaryConfigure = { .xconfigure = { .type = ConfigureNotify,
 		                                                .event = root,
@@ -966,7 +970,7 @@ static BOOL transparent_resize_margins(xfContext* xfc, xfAppWindow* window, Disp
 	 * edge must activate the owner and preserve root coordinates. */
 	xfc->button_map[0].button = Button1;
 	xfc->button_map[0].flags = PTR_FLAGS_BUTTON1;
-	xfc->railActiveWindowId = 0;
+	xfc->xfRail->activeWindowId = 0;
 	const unsigned before = presses;
 	XTestFakeMotionEvent(injector, -1, 602, 350, CurrentTime);
 	XTestFakeButtonEvent(injector, Button1, True, CurrentTime);
@@ -1165,7 +1169,7 @@ static BOOL deleted_margin_owner(xfContext* xfc)
 	window->handle = XCreateSimpleWindow(xfc->display, DefaultRootWindow(xfc->display), 10, 10, 100,
 	                                     100, 0, 0, 0);
 	CHECK(window->handle);
-	CHECK(HashTable_Insert(xfc->railWindows, &window->windowId, window));
+	CHECK(HashTable_Insert(xfc->xfRail->windows, &window->windowId, window));
 	inserted = TRUE;
 	CHECK(map_window_handle(xfc, window));
 	XMapWindow(xfc->display, window->handle);
@@ -1233,7 +1237,7 @@ static BOOL overlapping_margin_owner(xfContext* xfc, Display* injector)
 	XTestFakeMotionEvent(injector, -1, 996, 700, CurrentTime);
 	XSync(injector, False);
 	CHECK(pointer_target(display, root) == foreground->inputHandle);
-	xfc->railActiveWindowId = 0;
+	xfc->xfRail->activeWindowId = 0;
 	activatedWindow = 0;
 	const unsigned before = presses;
 	XTestFakeButtonEvent(injector, Button1, True, CurrentTime);
@@ -1308,7 +1312,7 @@ int main(int argc, char* argv[])
 	window.height = 300;
 	window.windowHeight = 300;
 	window.resizeMarginXKnown = window.resizeMarginYKnown = TRUE;
-	CHECK(HashTable_Insert(xfc.railWindows, &window.windowId, &window));
+	CHECK(HashTable_Insert(xfc.xfRail->windows, &window.windowId, &window));
 	CHECK(map_window_handle(&xfc, &window));
 	XSelectInput(display, window.handle, ButtonPressMask | ButtonReleaseMask);
 	XMapWindow(display, window.handle);
@@ -1338,7 +1342,7 @@ int main(int argc, char* argv[])
 out:
 	if (initialized)
 	{
-		HashTable_ValueObject(xfc.railWindows)->fnObjectFree = nullptr;
+		HashTable_ValueObject(xfc.xfRail->windows)->fnObjectFree = nullptr;
 		xf_rail_uninit(&xfc, &rail);
 	}
 	free(window.visibilityRects);

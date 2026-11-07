@@ -117,8 +117,8 @@ static BOOL show_restore(Display* display)
 	xf_UpdateWindowSizeHints(&xfc, &app);
 	CHECK(fixed_at(display, app.handle, 300, 200));
 	/* The window belongs to this test, the table only refers to it. */
-	CHECK(HashTable_Insert(xfc.railWindows, &app.windowId, &app));
-	HashTable_ValueObject(xfc.railWindows)->fnObjectFree = nullptr;
+	CHECK(HashTable_Insert(xfc.xfRail->windows, &app.windowId, &app));
+	HashTable_ValueObject(xfc.xfRail->windows)->fnObjectFree = nullptr;
 
 	WINDOW_ORDER_INFO info = { .windowId = (UINT32)app.windowId,
 		                       .fieldFlags = WINDOW_ORDER_FIELD_SHOW };
