@@ -49,6 +49,7 @@ struct rdp_shadow_multiclient_subscriber
 {
 	rdpShadowMultiClientEvent* ref;
 	BOOL pleaseHandle; /* Indicate if server expects my handling in this turn */
+	UINT32 missed;     /* rounds dropped before this subscriber took its share */
 };
 
 rdpShadowMultiClientEvent* shadow_multiclient_new(void)
@@ -149,6 +150,9 @@ static void DiscardRound(rdpShadowMultiClientEvent* event)
 	{
 		struct rdp_shadow_multiclient_subscriber* subscriber =
 		    (struct rdp_shadow_multiclient_subscriber*)ArrayList_GetItem(subscribers, i);
+		/* still expected: the round's damage is gone for this one */
+		if (subscriber->pleaseHandle)
+			subscriber->missed++;
 		subscriber->pleaseHandle = FALSE;
 	}
 	ArrayList_Unlock(subscribers);
@@ -228,6 +232,7 @@ static BOOL Consume(struct rdp_shadow_multiclient_subscriber* subscriber, BOOL w
 	{
 		/* Consume my share. Server is waiting for us */
 		event->consuming--;
+		subscriber->pleaseHandle = FALSE;
 		ret = TRUE;
 	}
 
@@ -375,6 +380,22 @@ BOOL shadow_multiclient_consume(void* subscriber)
 	LeaveCriticalSection(&(event->lock));
 
 	return ret;
+}
+
+UINT32 shadow_multiclient_take_missed(void* subscriber)
+{
+	if (!subscriber)
+		return 0;
+
+	struct rdp_shadow_multiclient_subscriber* s =
+	    (struct rdp_shadow_multiclient_subscriber*)subscriber;
+	rdpShadowMultiClientEvent* event = s->ref;
+
+	EnterCriticalSection(&(event->lock));
+	const UINT32 missed = s->missed;
+	s->missed = 0;
+	LeaveCriticalSection(&(event->lock));
+	return missed;
 }
 
 HANDLE shadow_multiclient_getevent(void* subscriber)

@@ -48,6 +48,10 @@ extern "C"
 	WINPR_ATTR_NODISCARD void* shadow_multiclient_get_subscriber(rdpShadowMultiClientEvent* event);
 	void shadow_multiclient_release_subscriber(void* subscriber);
 	BOOL shadow_multiclient_consume(void* subscriber);
+
+	/* The rounds dropped (DiscardRound) before this subscriber took its share, since the last
+	 * call: the damage of those rounds never reached it. */
+	WINPR_ATTR_NODISCARD UINT32 shadow_multiclient_take_missed(void* subscriber);
 	WINPR_ATTR_NODISCARD HANDLE shadow_multiclient_getevent(void* subscriber);
 
 #ifdef __cplusplus
