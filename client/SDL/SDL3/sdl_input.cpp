@@ -347,8 +347,14 @@ bool sdlInput::keyboard_focus_in()
 	SDL_GetMouseState(&fx, &fy);
 
 	auto w = SDL_GetMouseFocus();
-	auto id = SDL_GetWindowID(w);
-	const auto& pos = _sdl->screenToPixel(id, SDL_FPoint{ fx, fy });
+	if (!w)
+		return true;
+	const auto id = SDL_GetWindowID(w);
+	SDL_FPoint pos{};
+	if (_sdl->getRailChannelContext().enabled())
+		pos = _sdl->screenToPixel(id, { fx, fy });
+	else if (!_sdl->screenToRdp(id, { fx, fy }, pos))
+		return true;
 
 	return sdl::utils::inputSent(
 	    _sdl->context(), _sdl->getWLog(),
