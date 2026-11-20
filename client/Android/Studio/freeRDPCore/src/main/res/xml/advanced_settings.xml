@@ -58,6 +58,11 @@
     <PreferenceCategory android:title="@string/settings_cat_redirection">
 
         <CheckBoxPreference
+            android:defaultValue="true"
+            android:key="bookmark.redirect_clipboard"
+            android:title="@string/settings_redirect_clipboard" />
+
+        <CheckBoxPreference
             android:key="bookmark.redirect_sdcard"
             android:title="@string/settings_redirect_sdcard" />
 

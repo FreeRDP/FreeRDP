@@ -192,6 +192,10 @@ public final class RDPFileHelper
 		if (i != null)
 			advanced.setRedirectPrinter(i == 0);
 
+		i = p.getInteger("redirectclipboard");
+		if (i != null)
+			advanced.setRedirectClipboard(i == 1);
+
 		s = p.getString("pcb");
 		if (s != null && !s.isEmpty())
 		{
@@ -276,6 +280,9 @@ public final class RDPFileHelper
 
 		if (adv.getRedirectPrinter())
 			writeInt(sb, "redirectprinters", 1);
+
+		if (!adv.getRedirectClipboard())
+			writeInt(sb, "redirectclipboard", 0);
 
 		return sb.toString();
 	}
