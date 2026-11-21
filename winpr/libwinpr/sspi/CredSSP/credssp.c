@@ -190,6 +190,8 @@ void credssp_ContextFree(CREDSSP_CONTEXT* context)
 	free(context->targetName);
 	sspi_SecBufferFree(&context->publicKey);
 	sspi_SecBufferFree(&context->clientNonce);
+	SecureZeroMemory(context->ntlmRguardKey, sizeof(context->ntlmRguardKey));
+	SecureZeroMemory(context->ntlmOwf, sizeof(context->ntlmOwf));
 	free(context);
 }
 
@@ -206,13 +208,13 @@ static SECURITY_STATUS SEC_ENTRY credssp_AcquireCredentialsHandleW(
 		return SEC_E_SECPKG_NOT_FOUND;
 
 	/* pAuthData is a CREDSSP_CRED_EX; the inner SPNEGO credential is the identity. */
-	SEC_WINNT_AUTH_IDENTITY_W* identity = nullptr;
+	void* identity = nullptr;
 	DWORD flags = 0;
 	if (pAuthData)
 	{
 		CREDSSP_CRED_EX* credEx = (CREDSSP_CRED_EX*)pAuthData;
 		flags = credEx->Flags;
-		identity = (SEC_WINNT_AUTH_IDENTITY_W*)credEx->Cred.pSpnegoCred;
+		identity = credEx->Cred.pSpnegoCred;
 	}
 
 	CREDSSP_CREDENTIALS* creds = (CREDSSP_CREDENTIALS*)calloc(1, sizeof(CREDSSP_CREDENTIALS));
@@ -221,9 +223,47 @@ static SECURITY_STATUS SEC_ENTRY credssp_AcquireCredentialsHandleW(
 
 	creds->nego = table;
 	creds->flags = flags;
+
+	/* The identity is a SEC_WINNT_AUTH_IDENTITY_W or a SEC_WINNT_AUTH_IDENTITY_EXW, which a
+	 * SEC_WINNT_AUTH_IDENTITY_WINPR_V2 starts with; the latter can name the Kerberos credential
+	 * cache to use. */
+	SEC_WINPR_KERBEROS_SETTINGS_V2* krbSettings = nullptr;
 	if (identity)
 	{
-		creds->identity = *identity;
+		if ((sspi_GetAuthIdentityFlags(identity) & SEC_WINNT_AUTH_IDENTITY_UNICODE) == 0)
+		{
+			free(creds);
+			return SEC_E_INVALID_PARAMETER;
+		}
+
+		switch (sspi_GetAuthIdentityVersion(identity))
+		{
+			case 0:
+				creds->identity = *(SEC_WINNT_AUTH_IDENTITY_W*)identity;
+				break;
+			case SEC_WINNT_AUTH_IDENTITY_VERSION:
+			{
+				SEC_WINNT_AUTH_IDENTITY_EXW* ex = (SEC_WINNT_AUTH_IDENTITY_EXW*)identity;
+				creds->identity.User = ex->User;
+				creds->identity.UserLength = ex->UserLength;
+				creds->identity.Domain = ex->Domain;
+				creds->identity.DomainLength = ex->DomainLength;
+				creds->identity.Password = ex->Password;
+				creds->identity.PasswordLength = ex->PasswordLength;
+				creds->identity.Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
+				if (ex->Flags & SEC_WINNT_AUTH_IDENTITY_EXTENDED_v2)
+				{
+					SEC_WINNT_AUTH_IDENTITY_WINPR_V2* v2 =
+					    (SEC_WINNT_AUTH_IDENTITY_WINPR_V2*)identity;
+					if (v2->version >= SEC_WINNT_AUTH_IDENTITY_WINPR_V2_REVISION_1)
+						krbSettings = v2->kerberosSettingsV2;
+				}
+				break;
+			}
+			default:
+				free(creds);
+				return SEC_E_UNSUPPORTED_FUNCTION;
+		}
 		creds->haveIdentity = TRUE;
 	}
 
@@ -232,24 +272,33 @@ static SECURITY_STATUS SEC_ENTRY credssp_AcquireCredentialsHandleW(
 	 * identity, which also carries the explicit credentials when present and otherwise leaves the
 	 * user fields empty for ccache SSO. */
 	void* negoAuthData = identity;
-	SEC_WINNT_AUTH_IDENTITY_EXW redirectIdentity = WINPR_C_ARRAY_INIT;
+	SEC_WINNT_AUTH_IDENTITY_WINPR_V2 redirectAuth = WINPR_C_ARRAY_INIT;
 	if (flags & CREDSSP_FLAG_REDIRECT)
 	{
-		redirectIdentity.Version = SEC_WINNT_AUTH_IDENTITY_VERSION;
-		redirectIdentity.Length = sizeof(redirectIdentity);
+		SEC_WINNT_AUTH_IDENTITY_EXW* redirectIdentity = &redirectAuth.identity;
+		redirectIdentity->Version = SEC_WINNT_AUTH_IDENTITY_VERSION;
+		redirectIdentity->Length = sizeof(*redirectIdentity);
 		if (identity)
 		{
-			redirectIdentity.User = identity->User;
-			redirectIdentity.UserLength = identity->UserLength;
-			redirectIdentity.Domain = identity->Domain;
-			redirectIdentity.DomainLength = identity->DomainLength;
-			redirectIdentity.Password = identity->Password;
-			redirectIdentity.PasswordLength = identity->PasswordLength;
+			redirectIdentity->User = creds->identity.User;
+			redirectIdentity->UserLength = creds->identity.UserLength;
+			redirectIdentity->Domain = creds->identity.Domain;
+			redirectIdentity->DomainLength = creds->identity.DomainLength;
+			redirectIdentity->Password = creds->identity.Password;
+			redirectIdentity->PasswordLength = creds->identity.PasswordLength;
 		}
-		redirectIdentity.Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
-		redirectIdentity.PackageList = (UINT16*)CREDSSP_REDIRECT_PACKAGESW;
-		redirectIdentity.PackageListLength = (UINT32)_wcslen(CREDSSP_REDIRECT_PACKAGESW);
-		negoAuthData = &redirectIdentity;
+		redirectIdentity->Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
+		redirectIdentity->PackageList = (UINT16*)CREDSSP_REDIRECT_PACKAGESW;
+		redirectIdentity->PackageListLength =
+		    (UINT32)_wcsnlen(CREDSSP_REDIRECT_PACKAGESW, ARRAYSIZE(CREDSSP_REDIRECT_PACKAGESW));
+		if (krbSettings)
+		{
+			/* keep the Kerberos settings (the credential cache) of the caller's identity */
+			redirectIdentity->Flags |= SEC_WINNT_AUTH_IDENTITY_EXTENDED_v2;
+			redirectAuth.version = SEC_WINNT_AUTH_IDENTITY_WINPR_V2_REVISION_1;
+			redirectAuth.kerberosSettingsV2 = krbSettings;
+		}
+		negoAuthData = &redirectAuth;
 	}
 
 	const SECURITY_STATUS status = table->AcquireCredentialsHandleW(
@@ -282,7 +331,27 @@ static SECURITY_STATUS SEC_ENTRY credssp_FreeCredentialsHandle(PCredHandle phCre
 
 	if (creds->nego && creds->haveNegoCred)
 		(void)creds->nego->FreeCredentialsHandle(&creds->negoCred);
+	SecureZeroMemory(creds->ntlmOwf, sizeof(creds->ntlmOwf));
 	free(creds);
+	return SEC_E_OK;
+}
+
+static SECURITY_STATUS SEC_ENTRY credssp_SetCredentialsAttributesW(PCredHandle phCredential,
+                                                                   ULONG ulAttribute, void* pBuffer,
+                                                                   ULONG cbBuffer)
+{
+	CREDSSP_CREDENTIALS* creds =
+	    (CREDSSP_CREDENTIALS*)sspi_SecureHandleGetLowerPointer(phCredential);
+	if (!creds)
+		return SEC_E_INVALID_HANDLE;
+
+	if (ulAttribute != SECPKG_CRED_ATTR_WINPR_NTLM_OWF)
+		return SEC_E_UNSUPPORTED_FUNCTION;
+	if (!pBuffer || (cbBuffer != sizeof(creds->ntlmOwf)))
+		return SEC_E_INVALID_PARAMETER;
+
+	CopyMemory(creds->ntlmOwf, pBuffer, sizeof(creds->ntlmOwf));
+	creds->haveNtlmOwf = TRUE;
 	return SEC_E_OK;
 }
 
@@ -403,6 +472,8 @@ static SECURITY_STATUS SEC_ENTRY credssp_InitializeSecurityContextW(
 		context->flags = creds->flags;
 		context->identity = creds->identity;
 		context->haveIdentity = creds->haveIdentity;
+		CopyMemory(context->ntlmOwf, creds->ntlmOwf, sizeof(context->ntlmOwf));
+		context->haveNtlmOwf = creds->haveNtlmOwf;
 		/* The inner Negotiate needs the target SPN to request the service ticket. */
 		if (pszTargetName)
 		{
@@ -566,7 +637,50 @@ static SECURITY_STATUS SEC_ENTRY credssp_InitializeSecurityContextW(
 			if (context->nego->QueryContextAttributesW(
 			        &context->negoCtx, SECPKG_CRED_ATTR_TICKET_LOGON, &ticket) == SEC_E_OK)
 			{
-				built = winpr_tscredentials_encode_remoteguard_kerb(&ticket, &tsCreds);
+				/* When we hold the password, or the caller handed us its NT hash, also forward an
+				 * NTLM supplemental credential so the target can do NTLM-backed SSO via the
+				 * redirected MSV1_0 calls. Without either (ccache/TGT-only SSO) only the Kerberos
+				 * logon cred goes. */
+				SecBuffer ntlmCred = WINPR_C_ARRAY_INIT;
+				const BYTE* ntlmCredPtr = nullptr;
+				size_t ntlmCredLen = 0;
+				const BOOL havePassword = context->haveIdentity && context->identity.Password &&
+				                          (context->identity.PasswordLength > 0);
+				if (havePassword || context->haveNtlmOwf)
+				{
+					BYTE owf[16] = WINPR_C_ARRAY_INIT;
+					BOOL haveOwf = FALSE;
+					if (havePassword)
+						haveOwf =
+						    winpr_Digest(WINPR_MD_MD4, context->identity.Password,
+						                 (size_t)context->identity.PasswordLength * sizeof(WCHAR),
+						                 owf, sizeof(owf));
+					else
+					{
+						CopyMemory(owf, context->ntlmOwf, sizeof(owf));
+						haveOwf = TRUE;
+					}
+					if (haveOwf &&
+					    (winpr_RAND(context->ntlmRguardKey, sizeof(context->ntlmRguardKey)) == 0) &&
+					    winpr_ntlm_rguard_build_supplemental(
+					        owf, sizeof(owf), context->ntlmRguardKey,
+					        sizeof(context->ntlmRguardKey), &ntlmCred))
+					{
+						context->haveNtlmRguardKey = TRUE;
+						ntlmCredPtr = ntlmCred.pvBuffer;
+						ntlmCredLen = ntlmCred.cbBuffer;
+						WLog_DBG(TAG,
+						         "forwarding an NTLM supplemental credential (%" PRIuz " bytes)",
+						         ntlmCredLen);
+					}
+					SecureZeroMemory(owf, sizeof(owf));
+				}
+				else
+					WLog_DBG(TAG,
+					         "no password or NT hash: NTLM supplemental credential not forwarded");
+				built = winpr_tscredentials_encode_remoteguard(&ticket, ntlmCredPtr, ntlmCredLen,
+				                                               &tsCreds);
+				sspi_SecBufferFree(&ntlmCred);
 				free(ticket.ServiceTicket);
 				free(ticket.TicketGrantingTicket);
 			}
@@ -645,6 +759,19 @@ static SECURITY_STATUS SEC_ENTRY credssp_QueryContextAttributesW(PCtxtHandle phC
 	{
 		SecPkgContext_Sizes* sizes = (SecPkgContext_Sizes*)pBuffer;
 		*sizes = context->sizes;
+		return SEC_E_OK;
+	}
+
+	if (ulAttribute == SECPKG_ATTR_WINPR_NTLM_RGUARD_KEY)
+	{
+		SecPkgContext_WinPrNtlmRGuardKey* k = (SecPkgContext_WinPrNtlmRGuardKey*)pBuffer;
+		if (!context->haveNtlmRguardKey)
+		{
+			k->KeyLength = 0;
+			return SEC_E_NO_CREDENTIALS;
+		}
+		k->KeyLength = sizeof(context->ntlmRguardKey);
+		memcpy(k->Key, context->ntlmRguardKey, sizeof(context->ntlmRguardKey));
 		return SEC_E_OK;
 	}
 
@@ -739,7 +866,7 @@ const SecurityFunctionTableW CREDSSP_SecurityFunctionTableW = {
 	credssp_EncryptMessage,             /* EncryptMessage */
 	credssp_DecryptMessage,             /* DecryptMessage */
 	nullptr,                            /* SetContextAttributes */
-	nullptr,                            /* SetCredentialsAttributes */
+	credssp_SetCredentialsAttributesW,  /* SetCredentialsAttributes */
 };
 
 const SecPkgInfoA CREDSSP_SecPkgInfoA = {

@@ -1514,6 +1514,23 @@ extern "C"
  * the lsa4posix context id. */
 #define SECPKG_ATTR_WINPR_TSPKG_CONTEXT 1201
 
+/* WinPR-private context attribute: the AES key the CredSSP client used to seal the forwarded
+ * NTLM supplemental credential (Remote Credential Guard). The lsa4posix daemon needs it to open
+ * the secrets the target ships back in the redirected [MS-RDPEAR] MSV1_0 calls. */
+#define SECPKG_ATTR_WINPR_NTLM_RGUARD_KEY 1203
+
+	typedef struct
+	{
+		UINT32 KeyLength;
+		BYTE Key[32];
+	} SecPkgContext_WinPrNtlmRGuardKey;
+
+/* WinPR-private credential attribute (SetCredentialsAttributes on a CredSSP credential): the
+ * 16-byte NT hash to forward as the NTLM supplemental credential (Remote Credential Guard) when
+ * the credential holds no password, for a caller that keeps the hash itself, such as the
+ * lsa4posix daemon after a logon. */
+#define SECPKG_CRED_ATTR_WINPR_NTLM_OWF 1204
+
 	typedef struct
 	{
 		char User[256 + 1];
