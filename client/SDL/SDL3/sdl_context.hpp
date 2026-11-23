@@ -178,11 +178,12 @@ class SdlContext
 
 	[[nodiscard]] bool moveMouseTo(const SDL_FPoint& pos);
 
-	[[nodiscard]] SDL_FPoint screenToPixel(SDL_WindowID id, const SDL_FPoint& pos);
 	/* Map window-relative logical coordinates to the normalized RDP desktop.
-	 * During capture, resolve the window under the event position first so its
-	 * renderer scale and monitor origin apply. Keep the event's window ID for
-	 * input focus and capture ownership. */
+	 * Desktop windows: during capture, resolve the window under the event position
+	 * first so its renderer scale and monitor origin apply. Keep the event's window
+	 * ID for input focus and capture ownership.
+	 * RemoteApp windows: translate through the window's server rect.
+	 * Returns false for windows that are neither. */
 	[[nodiscard]] bool screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint& rpos);
 
 	[[nodiscard]] SDL_FPoint pixelToScreen(SDL_WindowID id, const SDL_FPoint& pos);
