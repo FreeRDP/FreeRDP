@@ -1731,34 +1731,15 @@ void SdlContext::removeLocalScaling(float& x, float& y) const
 	y /= _localScale.y;
 }
 
-SDL_FPoint SdlContext::screenToPixel(SDL_WindowID id, const SDL_FPoint& pos)
-{
-	auto w = getWindowForId(id);
-	if (!w)
-	{
-		/* RAIL windows are server-authoritative 1:1 (no local scaling) and not in _windows. */
-		if (_rail.enabled() && _rail.ownsWindow(id))
-			return pos;
-		return {};
-	}
-
-	/* Ignore errors here, sometimes SDL has no renderer */
-	auto renderer = w->renderer();
-	if (!renderer)
-		return pos;
-
-	SDL_FPoint rpos{};
-	if (!SDL_RenderCoordinatesFromWindow(renderer, pos.x, pos.y, &rpos.x, &rpos.y))
-		return {};
-	removeLocalScaling(rpos.x, rpos.y);
-	return rpos;
-}
-
 bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint& rpos)
 {
 	auto target = getWindowForId(id);
 	if (!target)
-		return false;
+	{
+		/* RemoteApp windows are not in _windows; they map through their server rect. */
+		rpos = pos;
+		return _rail.enabled() && _rail.translateToServer(id, rpos.x, rpos.y);
+	}
 
 	auto local = pos;
 	if (freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon))
