@@ -54,6 +54,7 @@ class SdlWindow
 
 	[[nodiscard]] SDL_WindowID id() const;
 	[[nodiscard]] SDL_DisplayID displayIndex() const;
+	[[nodiscard]] SDL_DisplayID displayId() const;
 	[[nodiscard]] SDL_Rect rect() const;
 	[[nodiscard]] SDL_Rect bounds() const;
 	[[nodiscard]] SDL_Window* window() const;

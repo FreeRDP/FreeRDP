@@ -125,6 +125,11 @@ SDL_DisplayID SdlWindow::displayIndex() const
 	return SDL_GetDisplayForWindow(_window);
 }
 
+SDL_DisplayID SdlWindow::displayId() const
+{
+	return _displayID;
+}
+
 SDL_Rect SdlWindow::rect() const
 {
 	return rect(_window);
