@@ -1986,6 +1986,13 @@ static BOOL mf_init(H264_CONTEXT* h264)
 
 	WINPR_ASSERT(h264);
 
+	/* the output types are 4:2:0 only (IYUV, NV12): leave HEVC 4:4:4 to the next subsystem */
+	if (h264->hevc444)
+	{
+		WLog_Print(h264->log, WLOG_DEBUG, "MediaFoundation has no HEVC 4:4:4, not used");
+		return FALSE;
+	}
+
 	H264_CONTEXT_MF* sys = (H264_CONTEXT_MF*)calloc(1, sizeof(H264_CONTEXT_MF));
 
 	if (!sys)
