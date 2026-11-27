@@ -1795,6 +1795,19 @@ BOOL xf_setup_x11(xfContext* xfc)
 	}
 	def_error_handler = XSetErrorHandler(xf_error_handler_ex);
 
+	/* With detectable auto repeat the X server sends a held key as KeyPress events only, without
+	 * the KeyRelease it would otherwise put before each repeated press. A release is then always a
+	 * real release: two presses of the same key within the same millisecond (a barcode scanner
+	 * typing "00") are two keystrokes, not a held key. */
+	{
+		Bool supported = False;
+		(void)XkbSetDetectableAutoRepeat(xfc->display, True, &supported);
+		xfc->detectable_autorepeat = supported ? TRUE : FALSE;
+		if (!supported)
+			WLog_WARN(TAG, "detectable auto repeat not supported by the X server, guessing "
+			               "held keys from the event time");
+	}
+
 	xfc->mutex = CreateMutex(nullptr, FALSE, nullptr);
 
 	if (!xfc->mutex)
