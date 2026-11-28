@@ -6,7 +6,7 @@ disable_warnings_for_directory(${CMAKE_CURRENT_BINARY_DIR})
 set(${MODULE_PREFIX}_DRIVER ${MODULE_NAME}.c)
 
 set(${MODULE_PREFIX}_TESTS TestRingBuffer.c TestPodArrays.c TestEncodedTypes.c TestSmartcardPack.c
-                           TestSmartcardOperations.c
+                           TestSmartcardOperations.c TestSignalCleanupHandlers.c
 )
 
 set(FUZZERS TestFuzzSmartcardOperations.c)

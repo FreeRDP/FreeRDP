@@ -106,7 +106,7 @@ BOOL freerdp_del_signal_cleanup_handler(void* context, freerdp_signal_handler_t 
 			if ((cur->context == context) && (cur->handler == handler))
 			{
 				const cleanup_handler_t empty = WINPR_C_ARRAY_INIT;
-				for (size_t y = x + 1; y < cleanup_handler_count - 1; y++)
+				for (size_t y = x + 1; y < cleanup_handler_count; y++)
 				{
 					*cur++ = cleanup_handlers[y];
 				}
