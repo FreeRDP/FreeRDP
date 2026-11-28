@@ -1169,6 +1169,44 @@ bool SdlContext::removeDisplayWindow(SDL_DisplayID id)
 	return true;
 }
 
+static void logDisplayMode(wLog* log, SDL_DisplayID id, const char* what,
+                           const SDL_DisplayMode* mode)
+{
+	if (!mode)
+	{
+		WLog_Print(log, WLOG_ERROR, "display %" PRIu32 " %s mode: none (%s)", id, what,
+		           SDL_GetError());
+		return;
+	}
+	WLog_Print(log, WLOG_ERROR,
+	           "display %" PRIu32 " %s mode: %dx%d, pixel density %g, %g Hz, format %s", id, what,
+	           mode->w, mode->h, static_cast<double>(mode->pixel_density),
+	           static_cast<double>(mode->refresh_rate), SDL_GetPixelFormatName(mode->format));
+}
+
+/* What SDL knows of a display, when none could be measured */
+static void logDisplay(wLog* log, SDL_DisplayID id)
+{
+	const char* name = SDL_GetDisplayName(id);
+	WLog_Print(log, WLOG_ERROR, "display %" PRIu32 " '%s', primary %" PRIu32 ", content scale %g",
+	           id, name ? name : "", SDL_GetPrimaryDisplay(),
+	           static_cast<double>(SDL_GetDisplayContentScale(id)));
+	SDL_Rect r = {};
+	if (SDL_GetDisplayBounds(id, &r))
+		WLog_Print(log, WLOG_ERROR, "display %" PRIu32 " bounds %d,%d %dx%d", id, r.x, r.y, r.w,
+		           r.h);
+	else
+		WLog_Print(log, WLOG_ERROR, "display %" PRIu32 " bounds: none (%s)", id, SDL_GetError());
+	if (SDL_GetDisplayUsableBounds(id, &r))
+		WLog_Print(log, WLOG_ERROR, "display %" PRIu32 " usable bounds %d,%d %dx%d", id, r.x, r.y,
+		           r.w, r.h);
+	else
+		WLog_Print(log, WLOG_ERROR, "display %" PRIu32 " usable bounds: none (%s)", id,
+		           SDL_GetError());
+	logDisplayMode(log, id, "desktop", SDL_GetDesktopDisplayMode(id));
+	logDisplayMode(log, id, "current", SDL_GetCurrentDisplayMode(id));
+}
+
 bool SdlContext::detectDisplays()
 {
 	int count = 0;
@@ -1183,15 +1221,17 @@ bool SdlContext::detectDisplays()
 		const auto id = display[x];
 		addOrUpdateDisplay(id);
 	}
-	SDL_free(display);
 
 	/* The monitor setup needs at least one display. */
-	if (_displays.empty())
+	const bool none = _displays.empty();
+	if (none)
 	{
 		WLog_Print(getWLog(), WLOG_ERROR, "none of the %d displays has a usable size", count);
-		return false;
+		for (int x = 0; x < count; x++)
+			logDisplay(getWLog(), display[x]);
 	}
-	return true;
+	SDL_free(display);
+	return !none;
 }
 
 rdpMonitor SdlContext::getDisplay(SDL_DisplayID id) const

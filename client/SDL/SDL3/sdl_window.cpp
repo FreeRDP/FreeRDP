@@ -1011,19 +1011,38 @@ rdpMonitor SdlWindow::query(SDL_DisplayID id, bool forceAsPrimary)
 	if (sdl::utils::isWaylandDriver() || sdl::utils::isX11Driver() || sdl::utils::isWindowsDriver())
 		return queryDisplay(id, forceAsPrimary);
 
+	const auto start = SDL_GetTicks();
 	std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window(createDummy(id), SDL_DestroyWindow);
 	if (!window)
+	{
+		SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "display %" PRIu32 ": no window to measure it: %s", id,
+		            SDL_GetError());
 		return {};
+	}
 
 	std::unique_ptr<SDL_Renderer, void (*)(SDL_Renderer*)> renderer(
 	    SDL_CreateRenderer(window.get(), nullptr), SDL_DestroyRenderer);
 
+	const auto created = SDL_GetTicks();
 	if (!SDL_SyncWindow(window.get()))
+	{
+		/* SDL gives up on a window operation still pending (the fullscreen transition) */
+		SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+		            "display %" PRIu32
+		            ": the window to measure it did not settle (created in %" PRIu64
+		            " ms, waited %" PRIu64 " ms)",
+		            id, created - start, SDL_GetTicks() - created);
 		return {};
+	}
 
 	sdl::probe::flushEvents();
 
-	return query(window.get(), id, forceAsPrimary);
+	const auto monitor = query(window.get(), id, forceAsPrimary);
+	SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+	             "display %" PRIu32 ": measured %" PRId32 "x%" PRId32 " by a window in %" PRIu64
+	             " ms (created in %" PRIu64 " ms)",
+	             id, monitor.width, monitor.height, SDL_GetTicks() - start, created - start);
+	return monitor;
 }
 
 SDL_Rect SdlWindow::rect(SDL_DisplayID id, bool forceAsPrimary)
