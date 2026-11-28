@@ -17,6 +17,8 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.net.Uri;
+import android.text.Spanned;
+import android.text.style.CharacterStyle;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -31,6 +33,8 @@ public abstract class ClipboardManagerProxy
 
 	public abstract void setClipboardData(String data);
 
+	public abstract void setClipboardHtml(String text, String html);
+
 	public abstract void setClipboardImage(byte[] pngData);
 
 	public abstract void addClipboardChangedListener(OnClipboardChangedListener listener);
@@ -42,6 +46,8 @@ public abstract class ClipboardManagerProxy
 	public interface OnClipboardChangedListener
 	{
 		void onClipboardChanged(String data);
+
+		void onClipboardHtmlChanged(String text, String html);
 
 		void onClipboardImageChanged(byte[] data, String mimeType);
 	}
@@ -64,6 +70,12 @@ public abstract class ClipboardManagerProxy
 		{
 			mClipboardManager.setPrimaryClip(
 			    ClipData.newPlainText(mLabel, data == null ? "" : data));
+		}
+
+		@Override public void setClipboardHtml(String text, String html)
+		{
+			mClipboardManager.setPrimaryClip(
+			    ClipData.newHtmlText(mLabel, text == null ? "" : text, html));
 		}
 
 		@Override public void setClipboardImage(byte[] pngData)
@@ -90,7 +102,10 @@ public abstract class ClipboardManagerProxy
 			CharSequence cs = item.getText();
 			if (cs != null)
 			{
-				if (mListener != null)
+				final String html = getHtml(item, cs);
+				if (mListener != null && html != null)
+					mListener.onClipboardHtmlChanged(cs.toString(), html);
+				else if (mListener != null)
 					mListener.onClipboardChanged(cs.toString());
 				return;
 			}
@@ -120,6 +135,18 @@ public abstract class ClipboardManagerProxy
 					}
 				}
 			}
+		}
+
+		// styled text without an HTML part keeps its formatting as HTML
+		private String getHtml(ClipData.Item item, CharSequence text)
+		{
+			final String html = item.getHtmlText();
+			if (html != null || !(text instanceof Spanned))
+				return html;
+			final Spanned spanned = (Spanned)text;
+			if (spanned.getSpans(0, spanned.length(), CharacterStyle.class).length == 0)
+				return null;
+			return item.coerceToHtmlText(mContext);
 		}
 
 		@Override public void addClipboardChangedListener(OnClipboardChangedListener listener)
