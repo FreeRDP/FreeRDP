@@ -24,6 +24,7 @@
 #include "sdl_window.hpp"
 #include "sdl_utils.hpp"
 #include "sdl_overlay.hpp"
+#include "sdl_probe_events.hpp"
 
 #include <freerdp/utils/string.h>
 
@@ -1020,9 +1021,7 @@ rdpMonitor SdlWindow::query(SDL_DisplayID id, bool forceAsPrimary)
 	if (!SDL_SyncWindow(window.get()))
 		return {};
 
-	SDL_Event event{};
-	while (SDL_PollEvent(&event))
-		;
+	sdl::probe::flushEvents();
 
 	return query(window.get(), id, forceAsPrimary);
 }
@@ -1039,9 +1038,7 @@ SDL_Rect SdlWindow::rect(SDL_DisplayID id, bool forceAsPrimary)
 	if (!SDL_SyncWindow(window.get()))
 		return {};
 
-	SDL_Event event{};
-	while (SDL_PollEvent(&event))
-		;
+	sdl::probe::flushEvents();
 
 	return rect(window.get(), forceAsPrimary);
 }
