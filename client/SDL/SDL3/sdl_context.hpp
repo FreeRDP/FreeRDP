@@ -36,6 +36,7 @@
 
 #include <sdl_common_utils.hpp>
 
+#include "sdl_input_mapping.hpp"
 #include "sdl_window.hpp"
 #include "sdl_disp.hpp"
 #include "sdl_clip.hpp"
@@ -185,6 +186,17 @@ class SdlContext
 	 * RemoteApp windows: translate through the window's server rect.
 	 * Returns false for windows that are neither. */
 	[[nodiscard]] bool screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint& rpos);
+
+	/* Mouse input origin: top left of the bounding box of the monitor layout sent to the server. */
+	[[nodiscard]] SDL_Point inputOrigin() const;
+	/* The session's windows for pointer mapping: desktop and RemoteApp windows alike. source is
+	 * set to the index of window id, or left empty if id is not a session window. Hidden windows
+	 * other than id are left out. */
+	[[nodiscard]] std::vector<SdlInputWindow> inputWindows(SDL_WindowID id,
+	                                                       std::optional<size_t>& source);
+	/* Local bounds and pixel density of an SDL window, for pointer mapping. */
+	[[nodiscard]] static SdlInputWindow inputWindowGeometry(SDL_Window* window,
+	                                                        SDL_Renderer* renderer);
 
 	[[nodiscard]] SDL_FPoint pixelToScreen(SDL_WindowID id, const SDL_FPoint& pos);
 	[[nodiscard]] SDL_FRect pixelToScreen(SDL_WindowID id, const SDL_FRect& pos,

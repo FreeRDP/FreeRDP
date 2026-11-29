@@ -438,6 +438,16 @@ bool SdlRail::translateToServer(SDL_WindowID id, float& x, float& y)
 	SDL_FPoint rpos = { x, y };
 	if (auto* renderer = appWindow->renderer())
 		(void)SDL_RenderCoordinatesFromWindow(renderer, x, y, &rpos.x, &rpos.y);
+	const SDL_Point origin = inputLayoutPosition(appWindow);
+	/* Input is relative to the top left of the remote desktop, not to the primary monitor. */
+	x = rpos.x + static_cast<float>(origin.x - _inputOrigin.x);
+	y = rpos.y + static_cast<float>(origin.y - _inputOrigin.y);
+	return true;
+}
+
+SDL_Point SdlRail::inputLayoutPosition(SdlRailWindow* appWindow)
+{
+	WINPR_ASSERT(appWindow);
 	/* Window-local to server-absolute, aligned with surface blit anchor. */
 	SDL_Point origin = appWindow->serverOrigin();
 	SDL_Point rel{};
@@ -451,10 +461,30 @@ bool SdlRail::translateToServer(SDL_WindowID id, float& x, float& y)
 			origin = { pr.x + rel.x, pr.y + rel.y };
 		}
 	}
-	/* Input is relative to the top left of the remote desktop, not to the primary monitor. */
-	x = rpos.x + static_cast<float>(origin.x - _inputOrigin.x);
-	y = rpos.y + static_cast<float>(origin.y - _inputOrigin.y);
-	return true;
+	return origin;
+}
+
+void SdlRail::inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
+                           std::optional<size_t>& source)
+{
+	std::unique_lock lock(_windowsLock);
+	for (auto& entry : _windows)
+	{
+		auto& appWindow = entry.second;
+		auto* window = appWindow.window();
+		if (!window)
+			continue;
+		const auto isSource = (SDL_GetWindowID(window) == id);
+		if (!isSource && ((SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) != 0))
+			continue;
+
+		/* RemoteApp windows are drawn 1:1, without local scaling. */
+		auto input = SdlContext::inputWindowGeometry(window, appWindow.renderer());
+		input.layout = inputLayoutPosition(&appWindow);
+		if (isSource)
+			source = windows.size();
+		windows.push_back(input);
+	}
 }
 
 void SdlRail::notePopupMoved(SDL_WindowID id)

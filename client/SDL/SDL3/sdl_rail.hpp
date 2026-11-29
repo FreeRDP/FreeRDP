@@ -22,6 +22,7 @@
 #include <map>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -31,6 +32,7 @@
 #include <freerdp/gdi/gfx.h>
 #include <freerdp/update.h>
 
+#include "sdl_input_mapping.hpp"
 #include "sdl_rail_window.hpp"
 
 class SdlContext;
@@ -96,6 +98,9 @@ class SdlRail
 	void ensureActive(SDL_WindowID id);
 	/* Rewrite window-local (x,y) to server-absolute; false if id is not a RAIL window. */
 	bool translateToServer(SDL_WindowID id, float& x, float& y);
+	/* Append the visible RemoteApp windows for pointer mapping; see SdlContext::inputWindows. */
+	void inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
+	                  std::optional<size_t>& source);
 	void notePopupMoved(SDL_WindowID id);
 	/* Record position of last left button-down. */
 	void noteLeftPress(float x, float y)
@@ -147,6 +152,8 @@ class SdlRail
 	/* _windows helpers: callers must hold _windowsLock. */
 	[[nodiscard]] SdlRailWindow* getWindow(uint64_t id);
 	[[nodiscard]] SdlRailWindow* getWindowBySdlId(SDL_WindowID id);
+	/* Server coordinate for window-local (0,0), including Wayland popup placement. */
+	[[nodiscard]] SDL_Point inputLayoutPosition(SdlRailWindow* appWindow);
 	/* Send RAIL_ACTIVATE_ORDER and track _clientActiveId; caller holds _windowsLock. */
 	void sendClientActivate(uint32_t wid, bool enabled);
 	SdlRailWindow* addWindow(uint64_t id, const SDL_Rect& rect);

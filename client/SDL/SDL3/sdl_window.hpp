@@ -65,6 +65,10 @@ class SdlWindow
 	void setOffsetY(Sint32 y);
 	[[nodiscard]] Sint32 offsetY() const;
 
+	/* Top left of the area this window shows, in the monitor layout sent to the server. */
+	[[nodiscard]] SDL_Point layoutPosition() const;
+	void setLayoutPosition(const SDL_Point& pos);
+
 	[[nodiscard]] rdpMonitor monitor(bool isPrimary) const;
 	void setMonitor(rdpMonitor monitor);
 
@@ -165,6 +169,7 @@ class SdlWindow
 	int _initialW = 0;
 	int _initialH = 0;
 	SDL_DisplayID _displayID = 0;
+	SDL_Point _layoutPosition{};
 	Sint32 _offset_x = 0;
 	Sint32 _offset_y = 0;
 	rdpMonitor _monitor{};
