@@ -31,6 +31,7 @@
 #include "sdl_pointer.hpp"
 #include "sdl_touch.hpp"
 #include "sdl_prefs.hpp"
+#include "sdl_utils.hpp"
 
 #include <sdl_common_utils.hpp>
 #include <scoped_guard.hpp>
@@ -566,6 +567,7 @@ bool SdlContext::createWindows()
 		{
 			window.setOffsetX(originX - monitor->x);
 			window.setOffsetY(originY - monitor->y);
+			window.setLayoutPosition({ monitor->x, monitor->y });
 		}
 
 		_windows.insert({ window.id(), std::move(window) });
@@ -1772,6 +1774,73 @@ bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint&
 	}
 	applyMonitorOffset(target->id(), rpos.x, rpos.y);
 	return true;
+}
+
+SDL_Point SdlContext::inputOrigin() const
+{
+	auto settings = context()->settings;
+	const auto count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	std::vector<SDL_Rect> layout;
+	layout.reserve(count);
+	for (UINT32 x = 0; x < count; x++)
+	{
+		const auto* monitor = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
+		if (monitor)
+			layout.push_back({ monitor->x, monitor->y, monitor->width, monitor->height });
+	}
+	return sdl_layout_input_origin(layout);
+}
+
+SdlInputWindow SdlContext::inputWindowGeometry(SDL_Window* window, SDL_Renderer* renderer)
+{
+	SdlInputWindow input{};
+	if (!window)
+		return input;
+
+	/* Wayland cannot report window positions; such windows keep their own mapping. */
+	if (!sdl::utils::isWaylandDriver())
+	{
+		SDL_Rect bounds{};
+		if (SDL_GetWindowPosition(window, &bounds.x, &bounds.y) &&
+		    SDL_GetWindowSize(window, &bounds.w, &bounds.h))
+			input.local = bounds;
+	}
+
+	/* Without a renderer, positions are used as they are. */
+	if (renderer)
+		input.density = SDL_GetWindowPixelDensity(window);
+	return input;
+}
+
+std::vector<SdlInputWindow> SdlContext::inputWindows(SDL_WindowID id, std::optional<size_t>& source)
+{
+	source.reset();
+	std::vector<SdlInputWindow> windows;
+	windows.reserve(_windows.size());
+
+	const auto multimon = freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon);
+	for (auto& entry : _windows)
+	{
+		auto& window = entry.second;
+		const auto isSource = (entry.first == id);
+		/* The RemoteApp desktop window is hidden unless needed. */
+		if (!isSource && ((SDL_GetWindowFlags(window.window()) & SDL_WINDOW_HIDDEN) != 0))
+			continue;
+
+		auto input = inputWindowGeometry(window.window(), window.renderer());
+		if (window.renderer() && useLocalScale())
+			input.scale = _localScale;
+		/* Without /multimon the single window is the only 'monitor', at the layout origin. */
+		if (multimon)
+			input.layout = window.layoutPosition();
+		if (isSource)
+			source = windows.size();
+		windows.push_back(input);
+	}
+
+	_rail.inputWindows(id, windows, source);
+	return windows;
 }
 
 SDL_FPoint SdlContext::pixelToScreen(SDL_WindowID id, const SDL_FPoint& pos)
