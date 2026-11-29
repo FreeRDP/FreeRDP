@@ -12,6 +12,7 @@ set(TESTS
     TestFreeRDPCodecColor.c
     TestFreeRDPCodecZGfx.c
     TestFreeRDPCodecPlanar.c
+    TestFreeRDPCodecPlanarBuffers.c
     TestFreeRDPCodecCopy.c
     TestFreeRDPCodecYuv.c
     TestFreeRDPCodecCursor.c
