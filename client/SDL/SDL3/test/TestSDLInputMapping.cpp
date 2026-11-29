@@ -154,10 +154,35 @@ static bool testWindowToInput()
 	return ok;
 }
 
+static bool expectDelta(const char* name, const SdlInputWindow& window, const SDL_FPoint& delta,
+                        const SDL_FPoint& expected)
+{
+	const auto result = sdl_window_delta_to_input(window, delta);
+	if ((std::fabs(result.x - expected.x) < 0.001f) && (std::fabs(result.y - expected.y) < 0.001f))
+		return true;
+	std::cerr << name << " failed: got " << result.x << "," << result.y << "\n";
+	return false;
+}
+
+static bool testDeltaToInput()
+{
+	bool ok = true;
+	SdlInputWindow window{ { 100, 100, 1024, 768 }, 1.0f, { 1.0f, 1.0f }, { -1920, 0 } };
+	ok &= expectDelta("plain delta", window, { 3, -2 }, { 3, -2 });
+	window.density = 2.0f;
+	ok &= expectDelta("HiDPI delta", window, { 3, -2 }, { 6, -4 });
+	window.scale = { 0.5f, 0.25f };
+	ok &= expectDelta("smart-sizing delta", window, { 3, -2 }, { 12, -16 });
+	window.density = 0.0f;
+	ok &= expectDelta("invalid density delta", window, { 3, -2 }, { 3, -2 });
+	return ok;
+}
+
 int main()
 {
 	bool mapping = testLayoutOrigin();
 	mapping &= testWindowToInput();
+	mapping &= testDeltaToInput();
 
 	const SDL_Rect dell{ 0, -1080, 1920, 1080 };
 	const SDL_Rect m27{ 1920, -1080, 1920, 1080 };

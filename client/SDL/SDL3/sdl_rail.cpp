@@ -426,25 +426,6 @@ void SdlRail::ensureActive(SDL_WindowID id)
 	sendClientActivate(wid, true);
 }
 
-bool SdlRail::translateToServer(SDL_WindowID id, float& x, float& y)
-{
-	std::unique_lock lock(_windowsLock);
-	auto* appWindow = getWindowBySdlId(id);
-	if (!appWindow)
-		return false;
-	/* Input is translated with the server rect: move first. */
-	if (!appWindow->effectivelyMaximized())
-		followDisplay(appWindow, true);
-	SDL_FPoint rpos = { x, y };
-	if (auto* renderer = appWindow->renderer())
-		(void)SDL_RenderCoordinatesFromWindow(renderer, x, y, &rpos.x, &rpos.y);
-	const SDL_Point origin = inputLayoutPosition(appWindow);
-	/* Input is relative to the top left of the remote desktop, not to the primary monitor. */
-	x = rpos.x + static_cast<float>(origin.x - _inputOrigin.x);
-	y = rpos.y + static_cast<float>(origin.y - _inputOrigin.y);
-	return true;
-}
-
 SDL_Point SdlRail::inputLayoutPosition(SdlRailWindow* appWindow)
 {
 	WINPR_ASSERT(appWindow);
@@ -477,6 +458,9 @@ void SdlRail::inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows
 		const auto isSource = (SDL_GetWindowID(window) == id);
 		if (!isSource && ((SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) != 0))
 			continue;
+		/* Input is mapped with the server rect: the source window follows its display first. */
+		if (isSource && !appWindow.effectivelyMaximized())
+			followDisplay(&appWindow, true);
 
 		/* RemoteApp windows are drawn 1:1, without local scaling. */
 		auto input = SdlContext::inputWindowGeometry(window, appWindow.renderer());
@@ -526,20 +510,9 @@ void SdlRail::updateCoordinates()
 	_displayShift = { freerdp_settings_get_int32(settings, FreeRDP_MonitorLocalShiftX),
 		              freerdp_settings_get_int32(settings, FreeRDP_MonitorLocalShiftY) };
 	_localShift = railPlatformCaps().supportsWindowPositions ? _displayShift : SDL_Point{ 0, 0 };
-	_inputOrigin = { 0, 0 };
-	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
-	for (UINT32 x = 0; x < count; x++)
-	{
-		const auto* mon = static_cast<const rdpMonitor*>(
-		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
-		if (!mon)
-			continue;
-		_inputOrigin.x = std::min(_inputOrigin.x, mon->x);
-		_inputOrigin.y = std::min(_inputOrigin.y, mon->y);
-	}
+	const auto origin = _context->inputOrigin();
 	WLog_DBG(TAG, "coordinates: display shift %d,%d window shift %d,%d input origin %d,%d",
-	         _displayShift.x, _displayShift.y, _localShift.x, _localShift.y, _inputOrigin.x,
-	         _inputOrigin.y);
+	         _displayShift.x, _displayShift.y, _localShift.x, _localShift.y, origin.x, origin.y);
 }
 
 void SdlRail::enableRemoteAppMode(bool enable)
@@ -1469,7 +1442,8 @@ void SdlRail::clampIntoDesktop(const SdlRailWindow& appWindow, int& x, int& y, i
 	const int dh = static_cast<int>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
 	/* Clamp the content rect to the remote desktop; the resize band may extend outside. */
 	const SDL_Rect s = appWindow.serverRect({ x, y, w, h });
-	SDL_Rect area = { _inputOrigin.x, _inputOrigin.y, dw, dh };
+	const auto origin = _context->inputOrigin();
+	SDL_Rect area = { origin.x, origin.y, dw, dh };
 	/* Wayland: keep the window on its monitor if it fits. */
 	SDL_Rect mon{};
 	if (!railPlatformCaps().supportsWindowPositions &&
