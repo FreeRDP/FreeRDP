@@ -113,3 +113,14 @@ sdl_window_to_input(const std::vector<SdlInputWindow>& windows, size_t source,
 	               local.y * target->density / target->scale.y;
 	return SDL_FPoint{ x, y };
 }
+
+/* Map a relative motion in window points to mouse input units, with the window's pixel density
+ * and local scaling. */
+[[nodiscard]] inline SDL_FPoint sdl_window_delta_to_input(const SdlInputWindow& window,
+                                                          const SDL_FPoint& delta)
+{
+	if ((window.density <= 0.0f) || (window.scale.x <= 0.0f) || (window.scale.y <= 0.0f))
+		return delta;
+	return SDL_FPoint{ delta.x * window.density / window.scale.x,
+		               delta.y * window.density / window.scale.y };
+}

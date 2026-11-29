@@ -96,9 +96,8 @@ class SdlRail
 	void updateCoordinates();
 	/* Activate window on server if not already active. */
 	void ensureActive(SDL_WindowID id);
-	/* Rewrite window-local (x,y) to server-absolute; false if id is not a RAIL window. */
-	bool translateToServer(SDL_WindowID id, float& x, float& y);
-	/* Append the visible RemoteApp windows for pointer mapping; see SdlContext::inputWindows. */
+	/* Append the visible RemoteApp windows for pointer mapping; see SdlContext::inputWindows.
+	 * Window id follows its display first, so its server rect is current. */
 	void inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
 	                  std::optional<size_t>& source);
 	void notePopupMoved(SDL_WindowID id);
@@ -184,7 +183,6 @@ class SdlRail
 	 * top left of the remote desktop. */
 	SDL_Point _displayShift = { 0, 0 }; /* local display minus server coordinates */
 	SDL_Point _localShift = { 0, 0 };   /* applied to local windows where positions work */
-	SDL_Point _inputOrigin = { 0, 0 };  /* top left of the remote desktop */
 
 	/* --- RAIL server callbacks (static, dispatched to the instance) --- */
 	static UINT server_app_id(RailClientContext* context,
