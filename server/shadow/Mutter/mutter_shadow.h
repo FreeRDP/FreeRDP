@@ -147,6 +147,8 @@ struct mutter_shadow_subsystem
 	HANDLE clientsEvent;
 
 	void* volatile sizeClient; /* the newest client, only ever compared */
+	/* subsystem thread: said once that this GNOME cannot lock (no screen shield: no GDM) */
+	BOOL noShieldSaid;
 
 	HANDLE thread;
 	HANDLE stopEvent;
