@@ -630,11 +630,11 @@ static BOOL x11_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 	if (!surface)
 		return FALSE;
 
+	XLockDisplay(x11->display);
 	EnterCriticalSection(&surface->lock);
 	x11->lastMouseClient = client;
 	x += surface->x;
 	y += surface->y;
-	XLockDisplay(x11->display);
 	XTestGrabControl(x11->display, True);
 
 	if (flags & PTR_FLAGS_WHEEL)
@@ -680,8 +680,8 @@ static BOOL x11_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 
 	XTestGrabControl(x11->display, False);
 	XFlush(x11->display);
-	XUnlockDisplay(x11->display);
 	LeaveCriticalSection(&surface->lock);
+	XUnlockDisplay(x11->display);
 #else
 	WLog_WARN(TAG, "MouseEvent not supported by backend, ignoring");
 #endif
@@ -712,10 +712,10 @@ static BOOL x11_shadow_input_rel_mouse_event(rdpShadowSubsystem* subsystem, rdpS
 	if (!surface)
 		return FALSE;
 
+	XLockDisplay(x11->display);
 	EnterCriticalSection(&surface->lock);
 	x11->lastMouseClient = client;
 
-	XLockDisplay(x11->display);
 	XTestGrabControl(x11->display, True);
 
 	if (flags & PTR_FLAGS_MOVE)
@@ -740,8 +740,8 @@ static BOOL x11_shadow_input_rel_mouse_event(rdpShadowSubsystem* subsystem, rdpS
 
 	XTestGrabControl(x11->display, False);
 	XFlush(x11->display);
-	XUnlockDisplay(x11->display);
 	LeaveCriticalSection(&surface->lock);
+	XUnlockDisplay(x11->display);
 #else
 	WLog_WARN(TAG, "RelMouseEvent not supported by backend, ignoring");
 #endif
@@ -771,11 +771,11 @@ static BOOL x11_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 	if (!surface)
 		return FALSE;
 
+	XLockDisplay(x11->display);
 	EnterCriticalSection(&surface->lock);
 	x11->lastMouseClient = client;
 	x += surface->x;
 	y += surface->y;
-	XLockDisplay(x11->display);
 	XTestGrabControl(x11->display, True);
 	XTestFakeMotionEvent(x11->display, 0, x, y, CurrentTime);
 
@@ -792,8 +792,8 @@ static BOOL x11_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 
 	XTestGrabControl(x11->display, False);
 	XFlush(x11->display);
-	XUnlockDisplay(x11->display);
 	LeaveCriticalSection(&surface->lock);
+	XUnlockDisplay(x11->display);
 #else
 	WLog_WARN(TAG, "ExtendedMouseEvent not supported by backend, ignoring");
 #endif
