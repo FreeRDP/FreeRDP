@@ -418,10 +418,11 @@ ios_cliprdr_server_format_data_response(CliprdrClientContext *cliprdr,
 	if ((formatId == CF_TEXT) || (formatId == CF_UNICODETEXT))
 	{
 		const UINT32 utf8 = ClipboardRegisterFormat(afc->clipboard, "UTF8_STRING");
-		char *data = (BYTE *)ClipboardGetData(afc->clipboard, utf8, &size);
+		UINT32 slen = size;
+		char *data = ClipboardGetData(afc->clipboard, utf8, &slen);
 		if (data)
 		{
-			const size_t len = strnlen(data, size);
+			const size_t len = strnlen(data, slen);
 			ios_ui_set_clipboard_text(&afc->_p, data, len);
 		}
 		free(data);

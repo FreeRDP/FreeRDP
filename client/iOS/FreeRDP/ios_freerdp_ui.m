@@ -246,7 +246,7 @@ BOOL ios_ui_resize_window(rdpContext *context)
 #pragma mark -
 #pragma mark Clipboard
 
-void ios_ui_set_clipboard_text(rdpContext *context, const char *text, UINT32 size)
+void ios_ui_set_clipboard_text(rdpContext *context, const char *text, size_t size)
 {
 	WINPR_ASSERT(context);
 
