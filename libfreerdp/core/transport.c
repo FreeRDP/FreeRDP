@@ -25,6 +25,7 @@
 
 #include <winpr/crt.h>
 #include <winpr/synch.h>
+#include <winpr/sysinfo.h>
 #include <winpr/print.h>
 #include <winpr/stream.h>
 #include <winpr/winsock.h>
@@ -1234,6 +1235,10 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 	if (!rdp)
 		goto fail;
 
+	WINPR_ASSERT(context->settings);
+	const UINT32 writeTimeout =
+	    freerdp_settings_get_uint32(context->settings, FreeRDP_TcpAckTimeout);
+
 	EnterCriticalSection(&(transport->WriteLock));
 	if (!transport->frontBio)
 		goto out_cleanup;
@@ -1248,6 +1253,11 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 			rdp->outBytes += length;
 			WLog_Packet(transport->log, WLOG_TRACE, Stream_Buffer(s), length, WLOG_PACKET_OUTBOUND);
 		}
+
+		/* Half-dead connections (no RST, peer receive window stuck at zero)
+		 * make blocking writes retry forever in the loop below. Use the TCP ACK
+		 * timeout as the no-progress deadline so the connection can be torn down. */
+		UINT64 writeLastProgress = GetTickCount64();
 
 		while (length > 0)
 		{
@@ -1301,8 +1311,20 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 					goto out_cleanup;
 				}
 
+				if ((GetTickCount64() - writeLastProgress) > writeTimeout)
+				{
+					WLog_Print(transport->log, WLOG_ERROR,
+					           "write stalled for over %" PRIu32
+					           " ms without progress, treating connection as broken",
+					           writeTimeout);
+					status = -1;
+					goto out_cleanup;
+				}
+
 				continue;
 			}
+
+			writeLastProgress = GetTickCount64();
 
 			WINPR_ASSERT(context->settings);
 			if (transport->blocking || context->settings->WaitForOutputBufferFlush)
@@ -1318,6 +1340,16 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 					if (BIO_wait_write(transport->frontBio, 100) < 0)
 					{
 						WLog_Print(transport->log, WLOG_ERROR, "error when selecting for write");
+						status = -1;
+						goto out_cleanup;
+					}
+
+					if ((GetTickCount64() - writeLastProgress) > writeTimeout)
+					{
+						WLog_Print(transport->log, WLOG_ERROR,
+						           "write flush stalled for over %" PRIu32
+						           " ms, treating connection as broken",
+						           writeTimeout);
 						status = -1;
 						goto out_cleanup;
 					}
