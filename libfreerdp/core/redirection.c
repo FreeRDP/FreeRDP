@@ -483,6 +483,7 @@ BOOL rdp_set_target_certificate(rdpSettings* settings, const rdpCertificate* tce
 			                                   (UINT32)length);
 	}
 	free(pem);
+	freerdp_certificate_free(cert);
 	return pres;
 }
 

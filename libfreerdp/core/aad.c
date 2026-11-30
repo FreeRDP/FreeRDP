@@ -394,6 +394,7 @@ static char* aad_create_jws_payload(rdpAad* aad, const char* ts_nonce)
 	size_t bufferlen = 0;
 	char* buffer = nullptr;
 	char* jws_payload = nullptr;
+	char* claimstr = nullptr;
 	/* Construct the base64url encoded JWS payload */
 	WINPR_JSON* json = WINPR_JSON_CreateObject();
 	if (!json)
@@ -409,18 +410,23 @@ static char* aad_create_jws_payload(rdpAad* aad, const char* ts_nonce)
 		goto fail;
 
 	WINPR_JSON* cnf = WINPR_JSON_AddObjectToObject(json, "cnf");
-	WINPR_JSON* claims = WINPR_JSON_AddObjectToObject(json, "client_claims");
+	WINPR_JSON* claims = WINPR_JSON_CreateObject();
 	if (!cnf || !claims)
 		goto fail;
 	if (!WINPR_JSON_AddStringToObject(claims, "aad_nonce", aad->nonce))
 		goto fail;
 
+	claimstr = WINPR_JSON_PrintUnformatted(claims);
+	if (!claimstr)
+		goto fail;
+	if (!WINPR_JSON_AddStringToObject(json, "client_claims", claimstr))
+		goto fail;
 	WINPR_JSON* jwk = WINPR_JSON_AddObjectToObject(cnf, "jwk");
 	if (!jwk)
 		goto fail;
 	if (!WINPR_JSON_AddStringToObject(jwk, "kty", "RSA"))
 		goto fail;
-	if (!WINPR_JSON_AddStringToObject(jwk, "e", "e"))
+	if (!WINPR_JSON_AddStringToObject(jwk, "e", e))
 		goto fail;
 	if (!WINPR_JSON_AddStringToObject(jwk, "n", n))
 		goto fail;
@@ -436,6 +442,7 @@ fail:
 	winpr_znfree(buffer, bufferlen);
 	winpr_zfree(e);
 	winpr_zfree(n);
+	winpr_zfree(claimstr);
 	return jws_payload;
 }
 
