@@ -2836,9 +2836,23 @@ static void mutter_unlock_screen(mutterShadowSubsystem* mutter)
 	}
 	if (rc < 0)
 	{
+		/* GNOME Shell makes its screen shield (org.gnome.Shell.ScreenShield, which
+		 * org.gnome.ScreenSaver forwards to) only with GDM on the system bus (gnome-shell
+		 * js/ui/main.js, LoginManager.canLock()): without GDM nothing can lock, so there is
+		 * nothing to unlock. Said once at INFO, then at DEBUG: no warning on every login. */
+		const BOOL noShield = sd_bus_error_has_name(&err, SD_BUS_ERROR_SERVICE_UNKNOWN) ||
+		                      (err.message && strstr(err.message, "org.gnome.Shell.ScreenShield"));
 		char buffer[128] = WINPR_C_ARRAY_INIT;
-		WLog_WARN(TAG, "the screen stays as it is: %s",
-		          err.message ? err.message : winpr_strerror(-rc, buffer, sizeof(buffer)));
+		const char* why = err.message ? err.message : winpr_strerror(-rc, buffer, sizeof(buffer));
+		if (noShield && !mutter->noShieldSaid)
+		{
+			WLog_INFO(TAG, "this GNOME can't lock (no GDM): nothing to unlock (%s)", why);
+			mutter->noShieldSaid = TRUE;
+		}
+		else if (noShield)
+			WLog_DBG(TAG, "this GNOME can't lock (no GDM): nothing to unlock");
+		else
+			WLog_WARN(TAG, "the screen stays as it is: %s", why);
 	}
 	sd_bus_error_free(&err);
 }
