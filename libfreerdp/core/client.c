@@ -933,6 +933,12 @@ static BOOL freerdp_channels_process_message(freerdp* instance, wMessage* messag
 		rdpMcsChannel* channel = freerdp_channels_find_channel_by_name(
 		    instance->context->rdp, pChannelOpenData->stats.channelName);
 
+		/* rdp_client_disconnect() disconnects the channels before rdp_reset() empties rdp->mcs,
+		 * so the channel is still found there although the transport is gone: the message is
+		 * completed without being sent. */
+		if (rdp_get_state(instance->context->rdp) == CONNECTION_STATE_INITIAL)
+			channel = nullptr;
+
 #if defined(WITH_RDPEUDP)
 		/* a dynamic channel that carries the static channel sends it instead */
 		if (channel_bridge_send(pChannelOpenData, item, &ret))
@@ -1134,6 +1140,33 @@ SSIZE_T freerdp_client_channel_get_registered_event_handles(rdpChannels* channel
 	return rc;
 }
 
+/* tell one library we are shutting down */
+static UINT freerdp_channels_disconnect_client(rdpChannels* channels, freerdp* instance, int index)
+{
+	ChannelDisconnectedEventArgs e = WINPR_C_ARRAY_INIT;
+	CHANNEL_CLIENT_DATA* pChannelClientData = &channels->clientDataList[index];
+
+	if (pChannelClientData->pChannelInitEventProc)
+	{
+		pChannelClientData->pChannelInitEventProc(pChannelClientData->pInitHandle,
+		                                          CHANNEL_EVENT_DISCONNECTED, nullptr, 0);
+	}
+	else if (pChannelClientData->pChannelInitEventProcEx)
+	{
+		pChannelClientData->pChannelInitEventProcEx(pChannelClientData->lpUserParam,
+		                                            pChannelClientData->pInitHandle,
+		                                            CHANNEL_EVENT_DISCONNECTED, nullptr, 0);
+	}
+
+	CHANNEL_OPEN_DATA* pChannelOpenData = &channels->openDataList[index];
+	EventArgsInit(&e, "freerdp");
+	e.name = pChannelOpenData->stats.channelName;
+	e.pInterface = pChannelOpenData->pInterface;
+	if (PubSub_OnChannelDisconnected(instance->context->pubSub, instance->context, &e) < 0)
+		return ERROR_INTERNAL_ERROR;
+	return CHANNEL_RC_OK;
+}
+
 UINT freerdp_channels_disconnect(rdpChannels* channels, freerdp* instance)
 {
 	UINT error = CHANNEL_RC_OK;
@@ -1145,29 +1178,28 @@ UINT freerdp_channels_disconnect(rdpChannels* channels, freerdp* instance)
 
 	freerdp_channels_check_fds(channels, instance);
 
-	/* tell all libraries we are shutting down */
+	/* drdynvc goes first. Its thread hands the data of a dynamic channel that carries a static
+	 * channel to that channel's library (freerdp_channels_data_bridge) and is only joined when
+	 * drdynvc disconnects, so it must be gone before the library it delivers to shuts down. */
+	int drdynvc = -1;
 	for (int index = 0; index < channels->clientDataCount; index++)
 	{
-		ChannelDisconnectedEventArgs e = WINPR_C_ARRAY_INIT;
-		CHANNEL_CLIENT_DATA* pChannelClientData = &channels->clientDataList[index];
+		const CHANNEL_OPEN_DATA* pChannelOpenData = &channels->openDataList[index];
 
-		if (pChannelClientData->pChannelInitEventProc)
-		{
-			pChannelClientData->pChannelInitEventProc(pChannelClientData->pInitHandle,
-			                                          CHANNEL_EVENT_DISCONNECTED, nullptr, 0);
-		}
-		else if (pChannelClientData->pChannelInitEventProcEx)
-		{
-			pChannelClientData->pChannelInitEventProcEx(pChannelClientData->lpUserParam,
-			                                            pChannelClientData->pInitHandle,
-			                                            CHANNEL_EVENT_DISCONNECTED, nullptr, 0);
-		}
+		if (strncmp(DRDYNVC_SVC_CHANNEL_NAME, pChannelOpenData->stats.channelName,
+		            CHANNEL_NAME_LEN + 1) == 0)
+			drdynvc = index;
+	}
+	if (drdynvc >= 0)
+		error = freerdp_channels_disconnect_client(channels, instance, drdynvc);
 
-		CHANNEL_OPEN_DATA* pChannelOpenData = &channels->openDataList[index];
-		EventArgsInit(&e, "freerdp");
-		e.name = pChannelOpenData->stats.channelName;
-		e.pInterface = pChannelOpenData->pInterface;
-		if (PubSub_OnChannelDisconnected(instance->context->pubSub, instance->context, &e) < 0)
+	/* tell all other libraries we are shutting down */
+	for (int index = 0; index < channels->clientDataCount; index++)
+	{
+		if (index == drdynvc)
+			continue;
+
+		if (freerdp_channels_disconnect_client(channels, instance, index) != CHANNEL_RC_OK)
 			error = ERROR_INTERNAL_ERROR;
 	}
 
