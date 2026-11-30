@@ -1927,7 +1927,10 @@ BOOL freerdp_dsp_context_reset(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 		soxr_io_spec_t iospec = soxr_io_spec(SOXR_INT16, SOXR_INT16);
 		soxr_error_t error = nullptr;
 
-		if (context->common.format.wBitsPerSample != 16)
+		/* SOXR operates on 16 bit PCM samples only. Variable-length codecs like GSM610 have no
+		 * sample width and report wBitsPerSample == 0, they must not be rejected here. */
+		if ((context->common.format.wBitsPerSample != 16) &&
+		    (context->common.format.wBitsPerSample != 0))
 			return FALSE;
 
 		soxr_delete(context->sox);
