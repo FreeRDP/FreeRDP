@@ -400,24 +400,21 @@ BOOL detect_changes(BOOL firstFrameDone, UINT32 QP, const RECTANGLE_16* regionRe
 	rectangles = calloc(wc * hc, sizeof(RECTANGLE_16));
 	if (!rectangles)
 		return FALSE;
-	if (!firstFrameDone)
-	{
-		rectangles[0] = *regionRect;
-		count = 1;
-	}
-	else
+
+	if (firstFrameDone)
 	{
 		for (size_t y = 0; y < regionRect->bottom - regionRect->top; y += 64)
 		{
 			for (size_t x = 0; x < regionRect->right - regionRect->left; x += 64)
 			{
-				RECTANGLE_16 rect;
-				rect.left = (UINT16)MIN(UINT16_MAX, regionRect->left + x);
-				rect.top = (UINT16)MIN(UINT16_MAX, regionRect->top + y);
-				rect.right =
-				    (UINT16)MIN(UINT16_MAX, MIN(regionRect->left + x + 64, regionRect->right));
-				rect.bottom =
-				    (UINT16)MIN(UINT16_MAX, MIN(regionRect->top + y + 64, regionRect->bottom));
+				RECTANGLE_16 rect = {
+					.left = (UINT16)MIN(UINT16_MAX, regionRect->left + x),
+					.top = (UINT16)MIN(UINT16_MAX, regionRect->top + y),
+					.right =
+					    (UINT16)MIN(UINT16_MAX, MIN(regionRect->left + x + 64, regionRect->right)),
+					.bottom =
+					    (UINT16)MIN(UINT16_MAX, MIN(regionRect->top + y + 64, regionRect->bottom))
+				};
 				const BOOL changed =
 				    v2AuxWidth
 				        ? diff_tile_avc444v2_aux(&rect, v2AuxWidth, pYUVData, pOldYUVData, iStride)
@@ -426,6 +423,11 @@ BOOL detect_changes(BOOL firstFrameDone, UINT32 QP, const RECTANGLE_16* regionRe
 					rectangles[count++] = rect;
 			}
 		}
+	}
+	if (!firstFrameDone || (count > 1080))
+	{
+		rectangles[0] = *regionRect;
+		count = 1;
 	}
 	if (!allocate_h264_metablock(QP, rectangles, meta, count))
 		return FALSE;
