@@ -101,13 +101,7 @@ typedef struct
 
 	/* hotplug support */
 	HANDLE hotplugThread;
-#ifdef _WIN32
-	HWND hotplug_wnd;
-	HINSTANCE hotplug_class;
-#endif
-#ifndef _WIN32
 	HANDLE stopEvent;
-#endif
 	rdpContext* rdpcontext;
 	wStreamPool* pool;
 	wLog* log;
