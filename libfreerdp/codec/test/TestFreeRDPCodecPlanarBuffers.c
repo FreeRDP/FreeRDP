@@ -19,6 +19,9 @@
 #define DST_Y 3
 #define UNTOUCHED_BYTE 0xCD
 #define OPAQUE_ALPHA 0xFF
+#define NONEMPTY_SIZE 3
+#define ENCODER_CONTEXT_SIZE 64
+#define ENCODE_BITMAP_SIZE 128
 
 /* Color loss level in the format header; nonzero selects YCoCg. */
 #define YCOCG_COLOR_LOSS_LEVEL 1
@@ -143,6 +146,92 @@ static BOOL check_decode(BITMAP_PLANAR_CONTEXT* context, UINT32 width, UINT32 he
 	return TRUE;
 }
 
+/* Empty source or destination rectangles are successful no-ops, without
+ * reading a format header or touching a destination buffer. */
+static BOOL check_empty_rects(BITMAP_PLANAR_CONTEXT* context)
+{
+	const struct
+	{
+		UINT32 srcWidth;
+		UINT32 srcHeight;
+		UINT32 dstWidth;
+		UINT32 dstHeight;
+	} emptyRects[] = { { 0, NONEMPTY_SIZE, NONEMPTY_SIZE, NONEMPTY_SIZE },
+		               { NONEMPTY_SIZE, 0, NONEMPTY_SIZE, NONEMPTY_SIZE },
+		               { NONEMPTY_SIZE, NONEMPTY_SIZE, 0, NONEMPTY_SIZE },
+		               { NONEMPTY_SIZE, NONEMPTY_SIZE, NONEMPTY_SIZE, 0 },
+		               { 0, 0, 0, 0 } };
+	for (size_t i = 0; i < ARRAYSIZE(emptyRects); i++)
+	{
+		if (!freerdp_bitmap_decompress_planar(context, nullptr, 0, emptyRects[i].srcWidth,
+		                                      emptyRects[i].srcHeight, nullptr, PIXEL_FORMAT_BGRA32,
+		                                      0, 0, 0, emptyRects[i].dstWidth,
+		                                      emptyRects[i].dstHeight, FALSE))
+		{
+			(void)fprintf(stderr, "Empty Planar rectangle failed: case=%zu\n", i);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* The encoder sizes its buffers to the bitmap, so a bitmap larger than the
+ * context size encodes, twice to reuse the grown buffers, and decodes
+ * back unchanged. */
+static BOOL check_encode_beyond_context_size(DWORD encoderFlags)
+{
+	const size_t bitmapSize = 1ull * ENCODE_BITMAP_SIZE * ENCODE_BITMAP_SIZE * BYTES_PER_PIXEL;
+	const UINT32 stride = ENCODE_BITMAP_SIZE * BYTES_PER_PIXEL;
+	BOOL ok = FALSE;
+	BYTE* bitmap = calloc(1, bitmapSize);
+	BYTE* decoded = calloc(1, bitmapSize);
+	BITMAP_PLANAR_CONTEXT* encoder =
+	    freerdp_bitmap_planar_context_new(encoderFlags, ENCODER_CONTEXT_SIZE, ENCODER_CONTEXT_SIZE);
+	BITMAP_PLANAR_CONTEXT* decoder =
+	    freerdp_bitmap_planar_context_new(0, ENCODE_BITMAP_SIZE, ENCODE_BITMAP_SIZE);
+	if (!bitmap || !decoded || !encoder || !decoder)
+		goto out;
+
+	for (UINT32 y = 0; y < ENCODE_BITMAP_SIZE; y++)
+	{
+		for (UINT32 x = 0; x < ENCODE_BITMAP_SIZE; x++)
+		{
+			BYTE* pixel = bitmap + 1ull * y * stride + 1ull * x * BYTES_PER_PIXEL;
+			pixel[0] = (BYTE)x;
+			pixel[1] = (BYTE)y;
+			pixel[2] = (BYTE)(x + y);
+			pixel[3] = OPAQUE_ALPHA;
+		}
+	}
+
+	for (size_t attempt = 0; attempt < 2; attempt++)
+	{
+		UINT32 packetSize = 0;
+		BYTE* packet =
+		    freerdp_bitmap_compress_planar(encoder, bitmap, PIXEL_FORMAT_BGRA32, ENCODE_BITMAP_SIZE,
+		                                   ENCODE_BITMAP_SIZE, stride, nullptr, &packetSize);
+		if (!packet)
+			goto out;
+		const BOOL decodedOk = freerdp_bitmap_decompress_planar(
+		    decoder, packet, packetSize, ENCODE_BITMAP_SIZE, ENCODE_BITMAP_SIZE, decoded,
+		    PIXEL_FORMAT_BGRA32, stride, 0, 0, ENCODE_BITMAP_SIZE, ENCODE_BITMAP_SIZE, TRUE);
+		free(packet);
+		if (!decodedOk || (memcmp(bitmap, decoded, bitmapSize) != 0))
+			goto out;
+	}
+	ok = TRUE;
+
+out:
+	if (!ok)
+		(void)fprintf(stderr, "Planar encode beyond context size failed: flags=0x%08" PRIx32 "\n",
+		              encoderFlags);
+	freerdp_bitmap_planar_context_free(decoder);
+	freerdp_bitmap_planar_context_free(encoder);
+	free(decoded);
+	free(bitmap);
+	return ok;
+}
+
 int TestFreeRDPCodecPlanarBuffers(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -158,6 +247,11 @@ int TestFreeRDPCodecPlanarBuffers(int argc, char* argv[])
 	    freerdp_bitmap_planar_context_new(0, DESKTOP_WIDTH, DESKTOP_HEIGHT);
 	if (!context)
 		return -1;
+	if (!check_empty_rects(context))
+	{
+		freerdp_bitmap_planar_context_free(context);
+		return -4;
+	}
 	for (size_t pass = 0; pass < ARRAYSIZE(passes); pass++)
 	{
 		for (UINT32 caseFlags = 0; caseFlags < CASE_COUNT; caseFlags++)
@@ -181,5 +275,8 @@ int TestFreeRDPCodecPlanarBuffers(int argc, char* argv[])
 		}
 	}
 	freerdp_bitmap_planar_context_free(context);
+	if (!check_encode_beyond_context_size(0) ||
+	    !check_encode_beyond_context_size(PLANAR_FORMAT_HEADER_RLE))
+		return -5;
 	return 0;
 }
