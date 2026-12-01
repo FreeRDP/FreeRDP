@@ -771,7 +771,7 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 	else
 	{
 		/* Transparent hides the band ring; a native frame needs a framed window. */
-		Uint32 flags = SDL_WINDOW_HIDDEN;
+		Uint32 flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 		if (_isPopup || (caps.band != RailBandMechanism::NativeFrame))
 			flags |= SDL_WINDOW_BORDERLESS;
 		if (caps.supportsTransparentWindows)
