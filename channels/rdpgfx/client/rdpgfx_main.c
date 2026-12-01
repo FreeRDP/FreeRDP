@@ -710,6 +710,17 @@ static UINT rdpgfx_send_supported_caps(GENERIC_CHANNEL_CALLBACK* callback)
 	return IFCALLRESULT(ERROR_BAD_CONFIGURATION, context->CapsAdvertise, context, &pdu);
 }
 
+/* The bitmap cache the server may use under the confirmed capability set: 4096 slots with a
+ * small cache, 25600 otherwise. In 8.0 the thin client flag implies a small cache. */
+static UINT16 rdpgfx_max_cache_slots(const RDPGFX_CAPSET* capsSet)
+{
+	WINPR_ASSERT(capsSet);
+	UINT32 smallCache = RDPGFX_CAPS_FLAG_SMALL_CACHE;
+	if (capsSet->version == RDPGFX_CAPVERSION_8)
+		smallCache |= RDPGFX_CAPS_FLAG_THINCLIENT;
+	return ((capsSet->flags & smallCache) != 0) ? 4096 : 25600;
+}
+
 /**
  * Function description
  *
@@ -736,6 +747,19 @@ static UINT rdpgfx_recv_caps_confirm_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
 	gfx->ConnectionCaps = capsSet;
 	if (context)
 		context->ConfirmedCaps = capsSet;
+
+	/* The slot limit follows what the server confirmed, not FreeRDP_GfxSmallCache: not every
+	 * capability set we advertise carries RDPGFX_CAPS_FLAG_SMALL_CACHE (10.3 never does), and a
+	 * server that confirmed one without it uses slots above 4096. */
+	const UINT16 maxCacheSlots = rdpgfx_max_cache_slots(&capsSet);
+	if (maxCacheSlots != gfx->MaxCacheSlots)
+	{
+		const UINT rc = evict_cache_slots(context, gfx->MaxCacheSlots, gfx->CacheSlots);
+		if (rc != CHANNEL_RC_OK)
+			WLog_Print(gfx->base.log, WLOG_WARN, "evict_cache_slots failed with error %" PRIu32 "",
+			           rc);
+		gfx->MaxCacheSlots = maxCacheSlots;
+	}
 	{
 		char buffer[128] = WINPR_C_ARRAY_INIT;
 
