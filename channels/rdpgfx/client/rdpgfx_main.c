@@ -475,15 +475,24 @@ static UINT rdpgfx_send_supported_caps(GENERIC_CHANNEL_CALLBACK* callback)
 		if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxH264) &&
 		    freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AVC420, FALSE))
 			capsSet->flags |= RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+
+		/* [MS-RDPEGFX] 2.2.3.2 RDPGFX_CAPSET_VERSION81 does not allow both flags if no AVC420 is
+		 * enabled. prefer RDPGFX_CAPS_FLAG_THINCLIENT in that case. */
+		if ((capsSet->flags & RDPGFX_CAPS_FLAG_AVC420_ENABLED) == 0)
+		{
+			const UINT32 mask = RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_THINCLIENT;
+			if ((capsSet->flags & mask) == mask)
+				capsSet->flags &= ~RDPGFX_CAPS_FLAG_SMALL_CACHE;
+		}
 	}
 
 	UINT32 caps10Flags = 0;
+	if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache))
+		caps10Flags |= RDPGFX_CAPS_FLAG_SMALL_CACHE;
+
 	if (!freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxH264) ||
 	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxAVC444))
 	{
-		if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache))
-			caps10Flags |= RDPGFX_CAPS_FLAG_SMALL_CACHE;
-
 		if (!freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxAVC444) ||
 		    !freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AVC444, FALSE))
 			caps10Flags |= RDPGFX_CAPS_FLAG_AVC_DISABLED;
@@ -744,6 +753,26 @@ static UINT rdpgfx_recv_caps_confirm_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
 		           rdpgfx_caps_version_str(capsSet.version), capsSet.version,
 		           rdpgfx_caps_flags_str(capsSet.flags, buffer, sizeof(buffer)));
 	}
+
+	const BOOL smallcache =
+	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache);
+	const BOOL thinclient =
+	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxThinClient);
+	if (smallcache || thinclient)
+	{
+		if ((capsSet.flags & (RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_AVC_THINCLIENT)) == 0)
+		{
+			char buffer[128] = WINPR_C_ARRAY_INIT;
+			WLog_Print(gfx->base.log, WLOG_ERROR,
+			           "local flags SmallCache=%s, ThinClient=%s but remote does not confirm them, "
+			           "got version: %s [0x%08" PRIX32 "] flags: %s. aborting.",
+			           smallcache ? "true" : "false", thinclient ? "true" : "false",
+			           rdpgfx_caps_version_str(capsSet.version), capsSet.version,
+			           rdpgfx_caps_flags_str(capsSet.flags, buffer, sizeof(buffer)));
+			return ERROR_INVALID_DATA;
+		}
+	}
+
 	memset(gfx->allowedCodecs, TRUE, sizeof(gfx->allowedCodecs));
 
 	gfx->allowedCodecs[RDPGFX_CODECID_AVC420] = FALSE;
