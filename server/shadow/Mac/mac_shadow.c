@@ -60,6 +60,8 @@
 #define MAC_SHADOW_CURSOR_QUIET_MS 500
 /* the largest cursor sent, in points */
 #define MAC_SHADOW_CURSOR_MAX 96
+/* how often to read the Accessibility pointer size again */
+#define MAC_SHADOW_CURSOR_SCALE_MS 1000
 /* how often the sound statistics are logged (debug level) */
 #define MAC_SHADOW_AUDIO_LOG_MS 5000
 
@@ -938,8 +940,19 @@ static void mac_shadow_cursor_update(macShadowSubsystem* mac, UINT64 now)
 		return;
 	mac->cursorNext = now + MAC_SHADOW_CURSOR_MS;
 
+	/* the cursor is sent as large as the Mac shows it: a new size is a new shape */
+	if ((mac->cursorScale <= 0.0) || (now - mac->cursorScaleRead >= MAC_SHADOW_CURSOR_SCALE_MS))
+	{
+		const double scale = mac_cursor_scale();
+		if (fabs(scale - mac->cursorScale) > 0.001)
+			WLog_INFO(TAG, "pointer size %.2f: the cursor is sent at that size, at most %d points",
+			          scale, MAC_SHADOW_CURSOR_MAX);
+		mac->cursorScale = scale;
+		mac->cursorScaleRead = now;
+	}
+
 	macCursorImage image = WINPR_C_ARRAY_INIT;
-	if (mac_cursor_get(&image, MAC_SHADOW_CURSOR_MAX))
+	if (mac_cursor_get(&image, mac->cursorScale, MAC_SHADOW_CURSOR_MAX))
 	{
 		EnterCriticalSection(&mac->clientLock);
 		const BOOL resend = mac->cursorResend;
