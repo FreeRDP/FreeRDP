@@ -2768,8 +2768,16 @@ static BOOL test_context_lifecycle(xfContext* xfc)
 		CHECK(xfc->xfRail->geometryPending != &pending);
 		xf_rail_cancel_geometry(&other, &pending);
 		CHECK(!other.xfRail->geometryPending && !pending.geometryQueued);
+		const WINDOW_ORDER_INFO desktopInfo = {
+			.fieldFlags = WINDOW_ORDER_TYPE_DESKTOP | WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND
+		};
+		const MONITORED_DESKTOP_ORDER desktop = { .activeWindowId = 0x300d0 };
+		CHECK(windows.MonitoredDesktop(&other.common.context, &desktopInfo, &desktop));
+		CHECK(other.xfRail->activeWindowId == 0x300d0);
 		CHECK(xf_rail_uninit(&other, &rail));
 		CHECK(!other.xfRail && !other.rail && !rail.custom && !other.appWindow);
+		/* Update callbacks outlive the channel; a late order must not use its context. */
+		CHECK(windows.MonitoredDesktop(&other.common.context, &desktopInfo, &desktop));
 		CHECK(xf_rail_geometry_event(&other) == nullptr);
 		CHECK(xf_rail_check_local_move(&other));
 		xf_rail_flush_configure_geometry(&other);

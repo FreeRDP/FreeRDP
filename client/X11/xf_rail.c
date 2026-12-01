@@ -2003,8 +2003,13 @@ xf_rail_monitored_desktop(WINPR_ATTR_UNUSED rdpContext* context,
 	}
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND)
 	{
-		/* Cache only server-confirmed activation, not an optimistic client echo. */
-		xfc->xfRail->activeWindowId = monitoredDesktop->activeWindowId;
+		/* Cache only server-confirmed activation, not an optimistic client echo.
+		 * The update callbacks outlive the channel's private context, which is
+		 * published and released under the X11 lock. */
+		xf_lock_x11(xfc);
+		if (xfc->xfRail)
+			xfc->xfRail->activeWindowId = monitoredDesktop->activeWindowId;
+		xf_unlock_x11(xfc);
 	}
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER)
 	{
