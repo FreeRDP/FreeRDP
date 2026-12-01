@@ -25,8 +25,9 @@
  *
  * Each channel message is written to its socket as a 32-bit big-endian length
  * followed by the payload; frames read from the socket are sent back to the
- * server the same way.  While the socket is unreachable, server messages are
- * dropped and the connection is retried every second.
+ * server the same way.  Socket I/O never blocks: a server message is dropped
+ * while the socket is unreachable or full, and the connection is retried every
+ * second.
  *
  * Socket paths default to $XDG_RUNTIME_DIR/rdaccess/{speech,braille}.sock and
  * can be set with /dvc:rdaccess,speech:<path>,braille:<path>.
@@ -38,10 +39,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <winpr/assert.h>
+#include <winpr/cast.h>
 #include <winpr/crt.h>
 #include <winpr/endian.h>
 #include <winpr/print.h>
@@ -50,12 +53,15 @@
 #include <winpr/synch.h>
 #include <winpr/thread.h>
 
+#include <freerdp/freerdp.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/channels/log.h>
 
 #define TAG CHANNELS_TAG("rdaccess.client")
 
+#define RDACCESS_HEADER_SIZE 4
 #define RDACCESS_MAX_FRAME_SIZE (16UL * 1024UL * 1024UL)
+#define RDACCESS_READ_BLOCK 4096
 #define RDACCESS_RETRY_DELAY_MS 1000
 
 typedef struct
@@ -74,6 +80,7 @@ typedef struct
 {
 	GENERIC_DYNVC_PLUGIN base;
 	char* socketPath;
+	HANDLE abortEvent;
 } RDACCESS_PLUGIN;
 
 /* socket is shared between the channel thread (on_data_received) and the
@@ -85,55 +92,21 @@ typedef struct
 	int socket;
 	HANDLE stopEvent;
 	HANDLE thread;
+	wStream* rx;
 } RDACCESS_CHANNEL_CALLBACK;
+
+typedef enum
+{
+	RDACCESS_WAIT_READY,
+	RDACCESS_WAIT_TIMEOUT,
+	RDACCESS_WAIT_STOP
+} RDACCESS_WAIT;
 
 static RDACCESS_PLUGIN* rdaccess_plugin(RDACCESS_CHANNEL_CALLBACK* callback)
 {
 	WINPR_ASSERT(callback);
 	WINPR_ASSERT(callback->base.plugin);
 	return (RDACCESS_PLUGIN*)callback->base.plugin;
-}
-
-static BOOL rdaccess_send_all(int fd, const void* buffer, size_t size)
-{
-	const BYTE* pos = buffer;
-
-	while (size > 0)
-	{
-		const ssize_t rc = send(fd, pos, size, MSG_NOSIGNAL);
-		if (rc < 0)
-		{
-			if (errno == EINTR)
-				continue;
-			return FALSE;
-		}
-		if (rc == 0)
-			return FALSE;
-		pos += rc;
-		size -= (size_t)rc;
-	}
-	return TRUE;
-}
-
-static BOOL rdaccess_recv_all(int fd, void* buffer, size_t size)
-{
-	BYTE* pos = buffer;
-
-	while (size > 0)
-	{
-		const ssize_t rc = recv(fd, pos, size, 0);
-		if (rc < 0)
-		{
-			if (errno == EINTR)
-				continue;
-			return FALSE;
-		}
-		if (rc == 0)
-			return FALSE;
-		pos += rc;
-		size -= (size_t)rc;
-	}
-	return TRUE;
 }
 
 static int rdaccess_connect(const char* path)
@@ -144,7 +117,7 @@ static int rdaccess_connect(const char* path)
 	addr.sun_family = AF_UNIX;
 	(void)strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 
-	const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return -1;
 	if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0)
@@ -152,14 +125,6 @@ static int rdaccess_connect(const char* path)
 		close(fd);
 		return -1;
 	}
-	return fd;
-}
-
-static int rdaccess_get_socket(RDACCESS_CHANNEL_CALLBACK* callback)
-{
-	EnterCriticalSection(&callback->lock);
-	const int fd = callback->socket;
-	LeaveCriticalSection(&callback->lock);
 	return fd;
 }
 
@@ -185,66 +150,113 @@ static void rdaccess_drop_socket(RDACCESS_CHANNEL_CALLBACK* callback)
 		close(callback->socket);
 	callback->socket = -1;
 	LeaveCriticalSection(&callback->lock);
+	Stream_ResetPosition(callback->rx);
 }
 
-/* Forward socket frames to the channel until the socket fails.  Only a
- * channel write error is returned: reconnecting is then pointless. */
-static UINT rdaccess_forward_frames(RDACCESS_CHANNEL_CALLBACK* callback, int fd)
+/* Waits for the channel to close, the session to abort, or fdEvent. */
+static RDACCESS_WAIT rdaccess_wait(RDACCESS_CHANNEL_CALLBACK* callback, HANDLE fdEvent,
+                                   DWORD timeout)
+{
+	HANDLE handles[3] = WINPR_C_ARRAY_INIT;
+	DWORD count = 0;
+
+	handles[count++] = callback->stopEvent;
+	if (rdaccess_plugin(callback)->abortEvent)
+		handles[count++] = rdaccess_plugin(callback)->abortEvent;
+	if (fdEvent)
+		handles[count++] = fdEvent;
+
+	const DWORD rc = WaitForMultipleObjects(count, handles, FALSE, timeout);
+	if (rc == WAIT_TIMEOUT)
+		return RDACCESS_WAIT_TIMEOUT;
+	if (fdEvent && (rc == WAIT_OBJECT_0 + count - 1))
+		return RDACCESS_WAIT_READY;
+	return RDACCESS_WAIT_STOP;
+}
+
+/* Sends every complete frame of rx to the channel and keeps the rest. */
+static UINT rdaccess_forward_frames(RDACCESS_CHANNEL_CALLBACK* callback, BOOL* lost)
 {
 	wLog* log = rdaccess_plugin(callback)->base.log;
+	BYTE* buffer = Stream_Buffer(callback->rx);
+	const size_t filled = Stream_GetPosition(callback->rx);
+	size_t offset = 0;
 
-	for (;;)
+	while (filled - offset >= RDACCESS_HEADER_SIZE)
 	{
-		BYTE header[4] = WINPR_C_ARRAY_INIT;
-		if (!rdaccess_recv_all(fd, header, sizeof(header)))
-			return CHANNEL_RC_OK;
-
-		const UINT32 size = winpr_Data_Get_UINT32_BE(header);
+		const UINT32 size = winpr_Data_Get_UINT32_BE(&buffer[offset]);
 		if (size > RDACCESS_MAX_FRAME_SIZE)
 		{
 			WLog_Print(log, WLOG_ERROR, "rejecting oversized frame of %" PRIu32 " bytes", size);
+			*lost = TRUE;
 			return CHANNEL_RC_OK;
 		}
-
-		BYTE* payload = nullptr;
-		if (size > 0)
-		{
-			payload = malloc(size);
-			if (!payload)
-				return CHANNEL_RC_NO_MEMORY;
-			if (!rdaccess_recv_all(fd, payload, size))
-			{
-				free(payload);
-				return CHANNEL_RC_OK;
-			}
-		}
+		if (filled - offset - RDACCESS_HEADER_SIZE < size)
+			break;
 
 		IWTSVirtualChannel* channel = callback->base.channel;
 		WINPR_ASSERT(channel);
-		const UINT rc = channel->Write(channel, size, payload, nullptr);
-		free(payload);
+		const UINT rc =
+		    channel->Write(channel, size, &buffer[offset + RDACCESS_HEADER_SIZE], nullptr);
 		if (rc != CHANNEL_RC_OK)
 		{
 			WLog_Print(log, WLOG_ERROR, "channel write failed with error %" PRIu32, rc);
 			return rc;
 		}
+		offset += RDACCESS_HEADER_SIZE + size;
 	}
+
+	memmove(buffer, &buffer[offset], filled - offset);
+	Stream_SetPosition(callback->rx, filled - offset);
+	return CHANNEL_RC_OK;
+}
+
+/* Reads what the socket has, without blocking.  lost is set when the socket
+ * must be reconnected; only a channel error is returned. */
+static UINT rdaccess_read_socket(RDACCESS_CHANNEL_CALLBACK* callback, int fd, BOOL* lost)
+{
+	wStream* rx = callback->rx;
+
+	if (!Stream_EnsureRemainingCapacity(rx, RDACCESS_READ_BLOCK))
+		return CHANNEL_RC_NO_MEMORY;
+
+	const ssize_t count =
+	    recv(fd, Stream_Pointer(rx), Stream_GetRemainingCapacity(rx), MSG_DONTWAIT);
+	if (count < 0)
+	{
+		if ((errno != EAGAIN) && (errno != EWOULDBLOCK) && (errno != EINTR))
+			*lost = TRUE;
+		return CHANNEL_RC_OK;
+	}
+	if (count == 0)
+	{
+		*lost = TRUE;
+		return CHANNEL_RC_OK;
+	}
+
+	Stream_Seek(rx, (size_t)count);
+	return rdaccess_forward_frames(callback, lost);
 }
 
 /* Owns the receiving side of the socket; reconnects when the local program
- * goes away (e.g. a service restart), until on_close sets stopEvent. */
+ * goes away (e.g. a service restart), until the channel closes or the session
+ * aborts. */
 static DWORD WINAPI rdaccess_reader_thread(LPVOID arg)
 {
 	RDACCESS_CHANNEL_CALLBACK* callback = arg;
 	RDACCESS_PLUGIN* plugin = rdaccess_plugin(callback);
+	HANDLE fdEvent = nullptr;
 	UINT status = CHANNEL_RC_OK;
+
+	EnterCriticalSection(&callback->lock);
+	int fd = callback->socket;
+	LeaveCriticalSection(&callback->lock);
 
 	for (;;)
 	{
-		int fd = rdaccess_get_socket(callback);
 		if (fd < 0)
 		{
-			if (WaitForSingleObject(callback->stopEvent, RDACCESS_RETRY_DELAY_MS) != WAIT_TIMEOUT)
+			if (rdaccess_wait(callback, nullptr, RDACCESS_RETRY_DELAY_MS) != RDACCESS_WAIT_TIMEOUT)
 				break;
 			fd = rdaccess_connect(plugin->socketPath);
 			if (fd < 0)
@@ -258,16 +270,36 @@ static DWORD WINAPI rdaccess_reader_thread(LPVOID arg)
 			           plugin->socketPath);
 		}
 
-		status = rdaccess_forward_frames(callback, fd);
+		if (!fdEvent)
+		{
+			fdEvent = CreateFileDescriptorEvent(nullptr, FALSE, FALSE, fd, WINPR_FD_READ);
+			if (!fdEvent)
+			{
+				status = CHANNEL_RC_NO_MEMORY;
+				break;
+			}
+		}
+
+		if (rdaccess_wait(callback, fdEvent, INFINITE) != RDACCESS_WAIT_READY)
+			break;
+
+		BOOL lost = FALSE;
+		status = rdaccess_read_socket(callback, fd, &lost);
 		if (status != CHANNEL_RC_OK)
 			break;
-		if (WaitForSingleObject(callback->stopEvent, 0) != WAIT_TIMEOUT)
-			break;
+		if (!lost)
+			continue;
+
+		(void)CloseHandle(fdEvent);
+		fdEvent = nullptr;
 		rdaccess_drop_socket(callback);
+		fd = -1;
 		WLog_Print(plugin->base.log, WLOG_WARN, "[%s] lost %s, reconnecting",
 		           plugin->base.dynvc_name, plugin->socketPath);
 	}
 
+	if (fdEvent)
+		(void)CloseHandle(fdEvent);
 	ExitThread(status);
 	return status;
 }
@@ -289,16 +321,26 @@ static UINT rdaccess_on_data_received(IWTSVirtualChannelCallback* pChannelCallba
 	if (WLog_IsLevelActive(log, WLOG_TRACE))
 		winpr_HexLogDump(log, WLOG_TRACE, data, size);
 
-	BYTE header[4] = WINPR_C_ARRAY_INIT;
+	BYTE header[RDACCESS_HEADER_SIZE] = WINPR_C_ARRAY_INIT;
 	winpr_Data_Write_UINT32_BE(header, (UINT32)size);
+	struct iovec iov[2] = { { header, sizeof(header) },
+		                    { WINPR_CAST_CONST_PTR_AWAY(data, BYTE*), size } };
+	struct msghdr msg = WINPR_C_ARRAY_INIT;
+	msg.msg_iov = iov;
+	msg.msg_iovlen = ARRAYSIZE(iov);
 
-	/* Dropped while the local program is unreachable: it restarts the
-	 * RDAccess handshake when it comes back.  On failure the socket is only
-	 * shut down; the reader thread then reconnects. */
+	/* A message is dropped while the local program is unreachable or not
+	 * reading: it restarts the RDAccess handshake when it recovers.  A partial
+	 * frame breaks the framing, so the socket is shut down and reconnected. */
 	EnterCriticalSection(&callback->lock);
-	if ((callback->socket >= 0) && (!rdaccess_send_all(callback->socket, header, sizeof(header)) ||
-	                                !rdaccess_send_all(callback->socket, data, size)))
-		shutdown(callback->socket, SHUT_RDWR);
+	if (callback->socket >= 0)
+	{
+		const ssize_t sent = sendmsg(callback->socket, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+		if ((sent < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK) || (errno == EINTR)))
+			WLog_Print(log, WLOG_WARN, "socket full, dropping %" PRIuz " bytes", size);
+		else if ((sent < 0) || ((size_t)sent != sizeof(header) + size))
+			shutdown(callback->socket, SHUT_RDWR);
+	}
 	LeaveCriticalSection(&callback->lock);
 
 	Stream_Seek(s, size);
@@ -318,6 +360,9 @@ static UINT rdaccess_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 		WLog_Print(plugin->base.log, WLOG_INFO, "[%s] connected to %s", plugin->base.dynvc_name,
 		           plugin->socketPath);
 
+	callback->rx = Stream_New(nullptr, RDACCESS_READ_BLOCK);
+	if (!callback->rx)
+		goto fail_stream;
 	if (!InitializeCriticalSectionAndSpinCount(&callback->lock, 0))
 		goto fail_lock;
 	callback->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
@@ -334,6 +379,9 @@ fail_thread:
 fail_event:
 	DeleteCriticalSection(&callback->lock);
 fail_lock:
+	Stream_Free(callback->rx, TRUE);
+	callback->rx = nullptr;
+fail_stream:
 	if (callback->socket >= 0)
 		close(callback->socket);
 	callback->socket = -1;
@@ -347,22 +395,29 @@ static UINT rdaccess_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 
 	if (callback->thread)
 	{
-		/* shutdown() wakes up a recv() blocked in the reader thread. */
 		(void)SetEvent(callback->stopEvent);
-		EnterCriticalSection(&callback->lock);
-		if (callback->socket >= 0)
-			shutdown(callback->socket, SHUT_RDWR);
-		LeaveCriticalSection(&callback->lock);
-
 		(void)WaitForSingleObject(callback->thread, INFINITE);
 		(void)CloseHandle(callback->thread);
 		(void)CloseHandle(callback->stopEvent);
 		DeleteCriticalSection(&callback->lock);
+		Stream_Free(callback->rx, TRUE);
 		if (callback->socket >= 0)
 			close(callback->socket);
 	}
 
 	free(callback);
+	return CHANNEL_RC_OK;
+}
+
+static UINT rdaccess_plugin_init(GENERIC_DYNVC_PLUGIN* base, rdpContext* context,
+                                 rdpSettings* settings)
+{
+	RDACCESS_PLUGIN* plugin = (RDACCESS_PLUGIN*)base;
+	WINPR_ASSERT(plugin);
+	WINPR_UNUSED(settings);
+
+	if (context)
+		plugin->abortEvent = freerdp_abort_event(context);
 	return CHANNEL_RC_OK;
 }
 
@@ -430,7 +485,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE rdaccess_DVCPluginEntry(IDRDYNVC_ENTRY_POINTS
 		const RDACCESS_CHANNEL_CONFIG* config = &rdaccess_channels[i];
 		const UINT rc = freerdp_generic_DVCPluginEntry(
 		    pEntryPoints, TAG, config->channelName, sizeof(RDACCESS_PLUGIN),
-		    sizeof(RDACCESS_CHANNEL_CALLBACK), &rdaccess_callbacks, nullptr,
+		    sizeof(RDACCESS_CHANNEL_CALLBACK), &rdaccess_callbacks, rdaccess_plugin_init,
 		    rdaccess_plugin_terminate);
 		if (rc != CHANNEL_RC_OK)
 			return rc;

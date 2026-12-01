@@ -185,11 +185,16 @@ static BOOL test_expect_written(const char* msg)
 	return (state.writtenLen == strlen(msg)) && (memcmp(state.written, msg, state.writtenLen) == 0);
 }
 
-static BOOL test_deliver(IWTSVirtualChannelCallback* callback, const char* msg)
+static BOOL test_deliver_buffer(IWTSVirtualChannelCallback* callback, const BYTE* data, size_t size)
 {
 	wStream stream = WINPR_C_ARRAY_INIT;
-	wStream* s = Stream_StaticConstInit(&stream, (const BYTE*)msg, strlen(msg));
+	wStream* s = Stream_StaticConstInit(&stream, data, size);
 	return callback->OnDataReceived(callback, s) == CHANNEL_RC_OK;
+}
+
+static BOOL test_deliver(IWTSVirtualChannelCallback* callback, const char* msg)
+{
+	return test_deliver_buffer(callback, (const BYTE*)msg, strlen(msg));
 }
 
 static IWTSVirtualChannelCallback* test_open(size_t index, IWTSVirtualChannel* channel)
@@ -275,8 +280,26 @@ int TestRdaccessRelay(int argc, char* argv[])
 	CHECK(test_deliver(callback, "back"));
 	CHECK(test_read_frame(client, "back"));
 
+	/* A frame split across reads is reassembled. */
+	BYTE header[4] = WINPR_C_ARRAY_INIT;
+	winpr_Data_Write_UINT32_BE(header, 5);
+	CHECK(send(client, header, 3, MSG_NOSIGNAL) == 3);
+	Sleep(100);
+	CHECK(send(client, &header[3], 1, MSG_NOSIGNAL) == 1);
+	CHECK(send(client, "sp", 2, MSG_NOSIGNAL) == 2);
+	Sleep(100);
+	CHECK(send(client, "lit", 3, MSG_NOSIGNAL) == 3);
+	CHECK(test_expect_written("split"));
+
+	/* A local program that stops reading never blocks the channel thread. */
+	static BYTE big[64 * 1024];
+	for (size_t i = 0; i < 256; i++)
+		CHECK(test_deliver_buffer(callback, big, sizeof(big)));
+
 	/* Closing the channel closes the socket. */
 	CHECK(callback->OnClose(callback) == CHANNEL_RC_OK);
+	while (recv(client, big, sizeof(big), 0) > 0)
+		;
 	CHECK(recv(client, &byte, 1, 0) == 0);
 	close(client);
 	client = -1;
