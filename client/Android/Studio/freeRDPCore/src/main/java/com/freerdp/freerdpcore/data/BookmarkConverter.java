@@ -55,6 +55,7 @@ public final class BookmarkConverter
 		adv.setRedirectMicrophone(e.redirectMicrophone);
 		adv.setRedirectCamera(e.redirectCamera);
 		adv.setRedirectPrinter(e.redirectPrinter);
+		adv.setRedirectClipboard(e.redirectClipboard);
 		adv.setSecurity(e.security);
 		adv.setRemoteProgram(e.remoteProgram);
 		adv.setAlternateShell(e.alternateShell);
@@ -122,6 +123,7 @@ public final class BookmarkConverter
 		e.redirectMicrophone = adv.getRedirectMicrophone();
 		e.redirectCamera = adv.getRedirectCamera();
 		e.redirectPrinter = adv.getRedirectPrinter();
+		e.redirectClipboard = adv.getRedirectClipboard();
 		e.security = adv.getSecurity();
 		e.remoteProgram = adv.getRemoteProgram();
 		e.alternateShell = adv.getAlternateShell();

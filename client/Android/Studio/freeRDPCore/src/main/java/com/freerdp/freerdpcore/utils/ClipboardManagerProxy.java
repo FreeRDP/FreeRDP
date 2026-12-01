@@ -13,6 +13,7 @@
 package com.freerdp.freerdpcore.utils;
 
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.net.Uri;
@@ -51,6 +52,7 @@ public abstract class ClipboardManagerProxy
 		private final Context mContext;
 		private final ClipboardManager mClipboardManager;
 		private OnClipboardChangedListener mListener;
+		private final String mLabel = "rdp-clipboard-" + System.identityHashCode(this);
 
 		public HCClipboardManager(Context ctx)
 		{
@@ -61,13 +63,13 @@ public abstract class ClipboardManagerProxy
 		@Override public void setClipboardData(String data)
 		{
 			mClipboardManager.setPrimaryClip(
-			    ClipData.newPlainText("rdp-clipboard", data == null ? "" : data));
+			    ClipData.newPlainText(mLabel, data == null ? "" : data));
 		}
 
 		@Override public void setClipboardImage(byte[] pngData)
 		{
 			ClipboardImageProvider.setImageData(pngData);
-			ClipData clip = new ClipData("rdp-clipboard", new String[] { "image/png" },
+			ClipData clip = new ClipData(mLabel, new String[] { "image/png" },
 			                             new ClipData.Item(ClipboardImageProvider.CONTENT_URI));
 			mClipboardManager.setPrimaryClip(clip);
 		}
@@ -76,6 +78,11 @@ public abstract class ClipboardManagerProxy
 		{
 			ClipData clip = mClipboardManager.getPrimaryClip();
 			if (clip == null || clip.getItemCount() == 0)
+				return;
+
+			// a clip this session wrote came from the server, do not announce it back
+			final ClipDescription description = clip.getDescription();
+			if (description != null && mLabel.contentEquals(String.valueOf(description.getLabel())))
 				return;
 
 			ClipData.Item item = clip.getItemAt(0);

@@ -446,7 +446,7 @@ public class LibFreeRDP
 		{
 			args.add("/load-balance-info:" + info);
 		}
-		args.add("/clipboard");
+		args.add(addFlag("clipboard", advanced.getRedirectClipboard()));
 		args.add("/disp");
 
 		if (advanced.getRedirectPrinter())

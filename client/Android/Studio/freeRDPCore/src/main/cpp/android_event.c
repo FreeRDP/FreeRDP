@@ -194,15 +194,22 @@ static BOOL android_process_event(ANDROID_EVENT_QUEUE* queue, freerdp* inst)
 			{
 				ANDROID_EVENT_CLIPBOARD* clipboard_event = (ANDROID_EVENT_CLIPBOARD*)event;
 				const char* mimeType = clipboard_event->mimeType;
-				UINT32 formatId = ClipboardRegisterFormat(afc->clipboard, mimeType);
 				UINT32 size = clipboard_event->data_length;
 
+				rc = TRUE;
+				if (!afc->cliprdr || !afc->clipboard)
+					break;
+
+				ClipboardLock(afc->clipboard);
+				UINT32 formatId = ClipboardRegisterFormat(afc->clipboard, mimeType);
 				if (size)
 					ClipboardSetData(afc->clipboard, formatId, clipboard_event->data, size);
 				else
 					ClipboardEmpty(afc->clipboard);
+				ClipboardUnlock(afc->clipboard);
 
-				rc = (android_cliprdr_send_client_format_list(afc->cliprdr) == CHANNEL_RC_OK);
+				if (afc->clipboardSync)
+					rc = (android_cliprdr_send_client_format_list(afc->cliprdr) == CHANNEL_RC_OK);
 			}
 			break;
 
