@@ -251,10 +251,16 @@ WINPR_ATTR_NODISCARD
 BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positioned, int rootX,
                                int rootY, BOOL* handled);
 
-/* Forward the release of an unfinished pointer gesture once, then forget the
- * gesture. Returns FALSE if the release could not be sent. */
-WINPR_ATTR_NODISCARD
-BOOL xf_rail_retire_local_move(xfContext* xfc, xfAppWindow* appWindow);
+/* The window's X11 drawable was unmapped or destroyed: finish its pointer
+ * gesture once and discard geometry work that needs the drawable. */
+void xf_rail_window_withdrawn(xfContext* xfc, xfAppWindow* appWindow, BOOL unmapped);
+
+/* The WM reported geometry while a server-initiated gesture was starting. */
+void xf_rail_local_move_configured(xfAppWindow* appWindow);
+
+/* Apply local-move policy to a key press during a gesture. Returns TRUE if the
+ * key must not reach the server. */
+BOOL xf_rail_local_move_key(xfContext* xfc, xfAppWindow* appWindow, KeySym key);
 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_check_local_move(xfContext* xfc);

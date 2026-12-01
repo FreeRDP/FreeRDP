@@ -2778,6 +2778,47 @@ out:
 	return result;
 }
 
+static BOOL test_local_move_key_dispatch(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	freerdp instance = { .context = &xfc->common.context };
+	void* savedRdp = xfc->common.context.rdp;
+	xfc->common.context.rdp = (void*)xfc;
+	const XEvent press = { .xkey = { .type = KeyPress, .window = appWindow.handle } };
+
+	/* Through the real dispatcher, a key during a pointer gesture belongs to
+	 * the WM unless it is a modifier. */
+	reset_completion_fixture(xfc, 0);
+	appWindow.localMoveGeometryTime = 0;
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE };
+	const unsigned moveBefore = moves;
+	lookupKey = XK_f;
+	CHECK(xf_event_process(&instance, &press));
+	CHECK(appWindow.local_move.state == LMS_ACTIVE && moves == moveBefore);
+
+	/* A failed keyboard completion is consumed and ends the connection. */
+	appWindow.local_move = (xfLocalMove){ .state = LMS_ACTIVE,
+		                                  .direction = NET_WM_MOVERESIZE_SIZE_KEYBOARD,
+		                                  .window_x = appWindow.x,
+		                                  .window_y = appWindow.y,
+		                                  .window_width = appWindow.width - 10,
+		                                  .window_height = appWindow.height };
+	moveResult = ERROR_INTERNAL_ERROR;
+	lookupKey = XK_Return;
+	const unsigned abortsBefore = aborts;
+	CHECK(xf_event_process(&instance, &press));
+	CHECK(aborts == abortsBefore + 1 && moves == moveBefore + 1);
+	CHECK(appWindow.local_move.state == LMS_TERMINATING && !appWindow.geometryQueued);
+	result = TRUE;
+out:
+	moveResult = CHANNEL_RC_OK;
+	lookupKey = XK_Return;
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	xfc->common.context.rdp = savedRdp;
+	return result;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2910,6 +2951,7 @@ int main(int argc, char* argv[])
 			{ "missing-move-end", test_missing_move_end },
 			{ "backing-failure-guard", test_backing_failure_guard },
 			{ "show-backing-failure", test_show_backing_failure },
+			{ "key-dispatch", test_local_move_key_dispatch },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */

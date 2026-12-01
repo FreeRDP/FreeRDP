@@ -1259,21 +1259,7 @@ BOOL xf_event_suppress_events(xfContext* xfc, xfAppWindow* appWindow, const XEve
 	if (((event->type == UnmapNotify) && (event->xunmap.window == appWindow->handle)) ||
 	    ((event->type == DestroyNotify) && (event->xdestroywindow.window == appWindow->handle)))
 	{
-		/* Discard completion work when its drawable disappears. */
-		const BOOL retired = xf_rail_retire_local_move(xfc, appWindow);
-		appWindow->configureGeometryPending = FALSE;
-		appWindow->windowGeometryPending = FALSE;
-		appWindow->serverConfigure = FALSE;
-		appWindow->serverMoveActive = FALSE;
-		appWindow->visibilityShapeDeferred = FALSE;
-		if (event->type == UnmapNotify)
-			xf_UpdateWindowVisibilityRects(xfc, appWindow);
-		if (!retired)
-		{
-			WLog_Print(xfc->log, WLOG_ERROR, "Failed to retire hidden window move");
-			if (xfc->common.context.rdp)
-				(void)freerdp_abort_connect_context(&xfc->common.context);
-		}
+		xf_rail_window_withdrawn(xfc, appWindow, event->type == UnmapNotify);
 		return FALSE;
 	}
 
@@ -1300,11 +1286,7 @@ BOOL xf_event_suppress_events(xfContext* xfc, xfAppWindow* appWindow, const XEve
 			switch (event->type)
 			{
 				case ConfigureNotify:
-					/* Starting to see move events from the X server. Local move is now in progress.
-					 */
-					appWindow->local_move.state = LMS_ACTIVE;
-					/* Allow these events to be processed during move to keep our state up to date.
-					 */
+					xf_rail_local_move_configured(appWindow);
 					break;
 
 				default:
@@ -1332,40 +1314,10 @@ BOOL xf_event_suppress_events(xfContext* xfc, xfAppWindow* appWindow, const XEve
 					return TRUE;
 
 				case KeyPress:
-					if ((appWindow->local_move.direction == NET_WM_MOVERESIZE_MOVE_KEYBOARD) ||
-					    (appWindow->local_move.direction == NET_WM_MOVERESIZE_SIZE_KEYBOARD))
-					{
-						XKeyEvent keyEvent = event->xkey;
-						const KeySym key = XLookupKeysym(&keyEvent, 0);
-						if ((key == XK_Return) || (key == XK_KP_Enter))
-						{
-							if (!xf_rail_end_local_move(xfc, appWindow))
-							{
-								/* Suppression is not an error return. Consume a failed
-								 * completion and terminate through the connection path. */
-								appWindow->local_move.completionPending = FALSE;
-								appWindow->local_move.state = LMS_TERMINATING;
-								appWindow->localMoveGeometryTime = 0;
-								xf_rail_cancel_geometry(xfc, appWindow);
-								WLog_Print(xfc->log, WLOG_ERROR,
-								           "Failed to complete keyboard window move");
-								if (xfc->common.context.rdp)
-									(void)freerdp_abort_connect_context(&xfc->common.context);
-								return TRUE;
-							}
-						}
-						else if (key == XK_Escape)
-						{
-							appWindow->local_move.completionPending = FALSE;
-							appWindow->local_move.state = LMS_TERMINATING;
-						}
-						/* Arrow keys and Escape/Enter must reach the server. */
-						return FALSE;
-					}
-					{
-						XKeyEvent keyEvent = event->xkey;
-						return !IsModifierKey(XLookupKeysym(&keyEvent, 0));
-					}
+				{
+					XKeyEvent keyEvent = event->xkey;
+					return xf_rail_local_move_key(xfc, appWindow, XLookupKeysym(&keyEvent, 0));
+				}
 
 				case KeyRelease:
 					/* Balance keys already sent before the WM took the pointer grab. */
