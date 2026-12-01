@@ -59,6 +59,8 @@ static unsigned channelFlushSequence;
 static unsigned buttonSequence;
 static unsigned aborts;
 static unsigned keyReleases;
+static unsigned clientMessages;
+static long lastClientDirection;
 static unsigned shapeRectangles;
 static int shapeX;
 static int shapeY;
@@ -200,6 +202,17 @@ int XUngrabPointer(Display* display, Time time)
 {
 	WINPR_UNUSED(display);
 	WINPR_UNUSED(time);
+	return 1;
+}
+
+Status XSendEvent(Display* display, Window window, Bool propagate, long mask, XEvent* event)
+{
+	WINPR_UNUSED(display);
+	WINPR_UNUSED(window);
+	WINPR_UNUSED(propagate);
+	WINPR_UNUSED(mask);
+	clientMessages++;
+	lastClientDirection = event->xclient.data.l[2];
 	return 1;
 }
 
@@ -2625,6 +2638,55 @@ out:
 	return result;
 }
 
+static BOOL test_missing_move_end(xfContext* xfc)
+{
+	const RAIL_LOCALMOVESIZE_ORDER start = { .windowId = (UINT32)appWindow.windowId,
+		                                     .isMoveSizeStart = 1,
+		                                     .moveSizeType = RAIL_WMSZ_MOVE };
+	const RAIL_LOCALMOVESIZE_ORDER end = { .windowId = (UINT32)appWindow.windowId,
+		                                   .moveSizeType = RAIL_WMSZ_MOVE };
+
+	/* The server's end for a locally completed move is lost. Its next start
+	 * implies that the old move finished and must begin a new gesture. */
+	reset_completion_fixture(xfc, 0);
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_TERMINATING, .direction = NET_WM_MOVERESIZE_MOVE };
+	appWindow.serverMoveActive = TRUE;
+	xfc->xfRail->localMoveWindowId = 0;
+	unsigned messages = clientMessages;
+	CHECK(xfc->rail->ServerLocalMoveSize(xfc->rail, &start) == CHANNEL_RC_OK);
+	CHECK(appWindow.local_move.state == LMS_STARTING);
+	CHECK(xfc->xfRail->localMoveWindowId == appWindow.windowId);
+	CHECK(clientMessages == messages + 1 && lastClientDirection == NET_WM_MOVERESIZE_MOVE);
+	CHECK(complete_server_move(xfc, &end) == CHANNEL_RC_OK);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE && !xfc->xfRail->localMoveWindowId);
+
+	/* Without another gesture, local ownership ends with the completion deadline. */
+	reset_completion_fixture(xfc, 1001);
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_TERMINATING, .direction = NET_WM_MOVERESIZE_MOVE };
+	appWindow.serverMoveActive = TRUE;
+	appWindow.visibilityShapeDeferred = TRUE;
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	BOOL redraw = FALSE;
+	(void)xf_rail_adjust_position(xfc, &appWindow, &redraw);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE && !appWindow.localMoveGeometryTime);
+	CHECK(!xfc->xfRail->localMoveWindowId && !appWindow.visibilityShapeDeferred);
+
+	/* A late end cannot cancel anything; the next gesture still starts and ends. */
+	messages = clientMessages;
+	CHECK(complete_server_move(xfc, &end) == CHANNEL_RC_OK);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE && clientMessages == messages);
+	CHECK(!appWindow.serverMoveActive);
+	CHECK(xfc->rail->ServerLocalMoveSize(xfc->rail, &start) == CHANNEL_RC_OK);
+	CHECK(appWindow.local_move.state == LMS_STARTING && clientMessages == messages + 1);
+	CHECK(complete_server_move(xfc, &end) == CHANNEL_RC_OK);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE && !xfc->xfRail->localMoveWindowId);
+	return TRUE;
+out:
+	return FALSE;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2746,6 +2808,7 @@ int main(int argc, char* argv[])
 			{ "focus-during-move", test_focus_during_move },
 			{ "hidden-move-release", test_hidden_move_release },
 			{ "signed-visibility", test_signed_visibility_offsets },
+			{ "missing-move-end", test_missing_move_end },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */

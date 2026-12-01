@@ -862,6 +862,16 @@ BOOL xf_rail_adjust_position(xfContext* xfc, xfAppWindow* appWindow, BOOL* redra
 			return FALSE;
 		}
 		appWindow->localMoveGeometryTime = 0;
+		if (appWindow->local_move.state == LMS_TERMINATING)
+		{
+			/* The server normally ends its move before this deadline. Do not
+			 * keep the gesture, its rectangular shape and deferred bounds
+			 * forever when that end is missing. RAIL orders are sequential,
+			 * so a late end cannot follow a newer start. */
+			const BOOL repaint = xf_EndLocalMoveSize(xfc, appWindow);
+			if (redraw)
+				*redraw |= repaint;
+		}
 		xf_UpdateWindowVisibilityRects(xfc, appWindow);
 		/* A persistent adjusted reply wins after the bounded conflict interval.
 		 * A rejected/unsafe rectangle must not be sent repeatedly forever. */
@@ -2231,6 +2241,12 @@ static UINT xf_rail_server_local_move_size(RailClientContext* context,
 			return ERROR_INVALID_DATA;
 	}
 
+	/* A new start implies that the server finished its previous move, even
+	 * if that move-end was lost. Do not ignore the new gesture. */
+	BOOL redraw = FALSE;
+	if (appWindow->local_move.state == LMS_TERMINATING)
+		redraw = xf_EndLocalMoveSize(xfc, appWindow);
+
 	appWindow->serverMoveActive = TRUE;
 	appWindow->local_move.positionGeneration = appWindow->serverPositionGeneration;
 	appWindow->local_move.sizeGeneration = appWindow->serverSizeGeneration;
@@ -2248,7 +2264,11 @@ static UINT xf_rail_server_local_move_size(RailClientContext* context,
 	else
 		xf_StartLocalMoveSize(xfc, appWindow, direction, x, y);
 
+	const UINT64 windowId = appWindow->windowId;
+	const UINT32 surfaceId = appWindow->surfaceId;
 	xf_rail_return_window(appWindow, FALSE, FALSE);
+	if (redraw)
+		xf_AppWindowRepaintFromSurface(xfc, windowId, surfaceId, FALSE, FALSE);
 	return CHANNEL_RC_OK;
 }
 
