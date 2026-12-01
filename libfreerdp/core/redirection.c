@@ -462,13 +462,14 @@ static BOOL rdp_redirection_read_target_cert_stream(wStream* s, rdpRedirection* 
 
 BOOL rdp_set_target_certificate(rdpSettings* settings, const rdpCertificate* tcert)
 {
-	rdpCertificate* cert = freerdp_certificate_clone(tcert);
-	if (!freerdp_settings_set_pointer(settings, FreeRDP_RedirectionTargetCertificate, cert))
+	const BOOL rc =
+	    freerdp_settings_set_pointer_len(settings, FreeRDP_RedirectionTargetCertificate, tcert, 1);
+	if (!rc)
 		return FALSE;
 
 	BOOL pres = FALSE;
 	size_t length = 0;
-	char* pem = freerdp_certificate_get_pem(cert, &length);
+	char* pem = freerdp_certificate_get_pem(tcert, &length);
 	if (pem && (length <= UINT32_MAX))
 	{
 		pres =
@@ -747,7 +748,7 @@ static state_run_t rdp_recv_server_redirection_pdu(rdpRdp* rdp, wStream* s)
 	if (redirection->flags & LB_USERNAME)
 	{
 		if (!rdp_redirection_read_unicode_string(s, &(redirection->Username), 512) ||
-		    winpr_str_has_newlines(redirection->Username))
+		    winpr_str_has_control_char(redirection->Username))
 		{
 			WLog_ERR(TAG, "Username: %s invalid", redirection->Username);
 			return STATE_RUN_FAILED;
@@ -758,7 +759,7 @@ static state_run_t rdp_recv_server_redirection_pdu(rdpRdp* rdp, wStream* s)
 	if (redirection->flags & LB_DOMAIN)
 	{
 		if (!rdp_redirection_read_unicode_string(s, &(redirection->Domain), 52) ||
-		    winpr_str_has_newlines(redirection->Domain))
+		    winpr_str_has_control_char(redirection->Domain))
 		{
 			WLog_ERR(TAG, "Domain: %s invalid", redirection->Domain);
 			return STATE_RUN_FAILED;

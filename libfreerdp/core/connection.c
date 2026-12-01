@@ -532,14 +532,17 @@ BOOL rdp_client_disconnect(rdpRdp* rdp)
 	if (!transport_disconnect(rdp->transport))
 		return FALSE;
 
+	/* The channels are disconnected before rdp_reset() frees rdp->mcs: until then the drdynvc
+	 * thread looks up the static channels there whose data a dynamic channel carries. */
+	UINT error = CHANNEL_RC_OK;
+	if (context->channels)
+		error = freerdp_channels_disconnect(context->channels, context->instance);
+
 	if (!rdp_reset(rdp))
 		return FALSE;
 
-	if (context->channels)
-	{
-		if (freerdp_channels_disconnect(context->channels, context->instance) != CHANNEL_RC_OK)
-			return FALSE;
-	}
+	if (error != CHANNEL_RC_OK)
+		return FALSE;
 
 	freerdp_client_codecs_free(context->codecs);
 	context->codecs = nullptr;

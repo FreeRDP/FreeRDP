@@ -1439,8 +1439,8 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 		if (appWindow->is_mapped && appWindow->surfaceStale)
 			return TRUE;
 		/* The pixmap holds what xf_AppUpdateWindowFromSurface() painted last. */
-		else if (!appWindow->surfaceStale && (appWindow->pixmap != 0) && (x >= 0) && (y >= 0) &&
-		         (width > 0) && (height > 0))
+		else if (!appWindow->surfaceStale && (appWindow->pixmap != 0) &&
+		         (appWindow->gc != nullptr) && (x >= 0) && (y >= 0) && (width > 0) && (height > 0))
 		{
 			LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle,
 			                   appWindow->gc, x, y, WINPR_ASSERTING_INT_CAST(uint32_t, width),
@@ -1469,6 +1469,10 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 
 	if (ay + height > appWindow->windowOffsetY + appWindow->height)
 		height = (appWindow->windowOffsetY + appWindow->height - 1) - ay;
+
+	/* The area may lie outside of the window, e.g. an Expose queued before the window shrank. */
+	if ((width <= 0) || (height <= 0))
+		return FALSE;
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 	{
@@ -1858,6 +1862,12 @@ void xfAppWindowsUnlockFrom(xfContext* xfc, BOOL keepX11Lock, WINPR_ATTR_UNUSED 
 		WLog_PrintTextMessage(xfc->log, level, line, file, fkt, "[rails] unocking [%s]", fkt);
 
 	WINPR_ASSERT(xfc->isRailWindowsLocked);
+
+	/* Reset the lock state while the locks are still held, the next owner checks it. */
+	xfc->isRailWindowsLocked = FALSE;
+	xfc->whereFile = nullptr;
+	xfc->whereFkt = nullptr;
+	xfc->whereLine = 0;
 #endif
 
 	if (xfc->railWindows)
@@ -1865,11 +1875,4 @@ void xfAppWindowsUnlockFrom(xfContext* xfc, BOOL keepX11Lock, WINPR_ATTR_UNUSED 
 
 	if (!keepX11Lock)
 		xf_unlock_x11(xfc);
-
-#if defined(WITH_VERBOSE_WINPR_ASSERT)
-	xfc->isRailWindowsLocked = FALSE;
-	xfc->whereFile = nullptr;
-	xfc->whereFkt = nullptr;
-	xfc->whereLine = 0;
-#endif
 }

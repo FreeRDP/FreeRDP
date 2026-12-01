@@ -1122,10 +1122,6 @@ static bool setup(void)
 
 static void wtsCloseVCM(WTSVirtualChannelManager* vcm, bool closeDrdynvc)
 {
-	WINPR_ASSERT(vcm);
-
-	HashTable_Lock(g_ServerHandles);
-
 /* clang analyzer does not like the check for INVALID_HANDLE_VALUE and considers the path not taken,
  * leading to false positives on memory leaks. */
 #ifdef __clang_analyzer__
@@ -1133,8 +1129,12 @@ static void wtsCloseVCM(WTSVirtualChannelManager* vcm, bool closeDrdynvc)
 #else
 	const BOOL valid = (vcm != nullptr) && (vcm != INVALID_HANDLE_VALUE);
 #endif
+
+	/* Closing a handle that was never opened is a no-op. This happens when a peer context is
+	 * freed after its setup failed, g_ServerHandles might not even exist then. */
 	if (valid)
 	{
+		HashTable_Lock(g_ServerHandles);
 		HashTable_Remove(g_ServerHandles, (void*)(UINT_PTR)vcm->SessionId);
 
 		wts_tunnel_free(vcm);
@@ -1150,8 +1150,8 @@ static void wtsCloseVCM(WTSVirtualChannelManager* vcm, bool closeDrdynvc)
 
 		MessageQueue_Free(vcm->queue);
 		free(vcm);
+		HashTable_Unlock(g_ServerHandles);
 	}
-	HashTable_Unlock(g_ServerHandles);
 }
 
 HANDLE WINAPI FreeRDP_WTSOpenServerA(LPSTR pServerName)
@@ -1709,6 +1709,11 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelClose(HANDLE hChannelHandle)
 		}
 		else
 		{
+			/* A write in progress holds this lock and uses the channel until it returns. Wait
+			 * for it in every open state: the client may already have closed the channel.
+			 * Soft-Sync holds this lock while moving the channel to ensure the Close
+			 * Request is sent on the same transport as preceding data. */
+			EnterCriticalSection(&channel->writeLock);
 			if (channel->dvc_open_state == DVC_OPEN_STATE_SUCCEEDED)
 			{
 				ULONG written = 0;
@@ -1725,16 +1730,13 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelClose(HANDLE hChannelHandle)
 
 					const size_t pos = Stream_GetPosition(s);
 					WINPR_ASSERT(pos <= UINT32_MAX);
-					/* Soft-Sync holds this lock while moving the channel to ensure the Close
-					 * Request is sent on the same transport as preceding data. */
-					EnterCriticalSection(&channel->writeLock);
 					if (!wts_tunnel_close_request(channel, Stream_Buffer(s), pos, &ret))
 						ret = WTSVirtualChannelWrite(vcm->drdynvc_channel, Stream_BufferAs(s, char),
 						                             (UINT32)pos, &written);
-					LeaveCriticalSection(&channel->writeLock);
 					Stream_Free(s, TRUE);
 				}
 			}
+			LeaveCriticalSection(&channel->writeLock);
 			/* Soft-Sync waits for channels lacking a Create Response; removing this
 			 * channel may allow it to proceed. */
 			const BOOL waited = (channel->dvc_open_state == DVC_OPEN_STATE_NONE);
@@ -1824,7 +1826,10 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelWrite(HANDLE hChannelHandle, PCHAR Buffer, 
 		CopyMemory(buffer, Buffer, uLength);
 		totalWritten = uLength;
 		if (!wts_queue_send_item(channel, buffer, uLength))
+		{
+			free(buffer);
 			goto fail;
+		}
 	}
 	else if (!channel->vcm->drdynvc_channel || (channel->vcm->drdynvc_state != DRDYNVC_STATE_READY))
 	{
@@ -1879,7 +1884,10 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelWrite(HANDLE hChannelHandle, PCHAR Buffer, 
 			if (!wts_tunnel_queue_send_item(channel, buffer, (UINT32)length, &queued))
 				queued = wts_queue_send_item(channel->vcm->drdynvc_channel, buffer, (UINT32)length);
 			if (!queued)
+			{
+				free(buffer);
 				goto fail;
+			}
 		}
 	}
 

@@ -71,7 +71,6 @@ struct S_BITMAP_PLANAR_CONTEXT
 {
 	UINT32 maxWidth;
 	UINT32 maxHeight;
-	UINT32 maxPlaneSize;
 
 	BOOL AllowSkipAlpha;
 	BOOL AllowRunLengthEncoding;
@@ -90,11 +89,46 @@ struct S_BITMAP_PLANAR_CONTEXT
 	BYTE* rlePlanesBuffer;
 
 	BYTE* pTempData;
-	UINT32 nTempStep;
+
+	size_t planesCapacity;
+	size_t deltaCapacity;
+	size_t rleCapacity;
+	size_t tempCapacity;
 
 	BOOL bgr;
 	BOOL topdown;
 };
+
+/* Scratch buffers are sized to the bitmap being processed, not to the desktop.
+ * Allocate before freeing so a failed growth leaves the old buffer intact. */
+static BOOL planar_reserve(BYTE** buffer, size_t* capacity, size_t size)
+{
+	WINPR_ASSERT(buffer);
+	WINPR_ASSERT(capacity);
+
+	if (size <= *capacity)
+		return TRUE;
+
+	BYTE* tmp = winpr_aligned_calloc(size, 1, 32);
+	if (!tmp)
+		return FALSE;
+
+	winpr_aligned_free(*buffer);
+	*buffer = tmp;
+	*capacity = size;
+	return TRUE;
+}
+
+static BOOL planar_pixel_count(UINT32 width, UINT32 height, size_t* pixels)
+{
+	WINPR_ASSERT(pixels);
+
+	/* 4 bytes per pixel must fit the UINT32 strides and offsets used below */
+	if (!width || !height || (width > UINT32_MAX / 4 / height))
+		return FALSE;
+	*pixels = 1ull * width * height;
+	return TRUE;
+}
 
 static inline BYTE PLANAR_CONTROL_BYTE(UINT32 nRunLength, UINT32 cRawBytes)
 {
@@ -741,6 +775,9 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 	WINPR_ASSERT(planar);
 	WINPR_ASSERT(prims);
 
+	if (!w || !h)
+		return TRUE;
+
 	if (planar->maxWidth < nSrcWidth)
 	{
 		WLog_ERR(TAG, "planar->maxWidth %" PRIu32 " < nSrcWidth %" PRIu32, planar->maxWidth,
@@ -753,6 +790,10 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		         nSrcHeight);
 		return FALSE;
 	}
+
+	size_t pixels = 0;
+	if (!planar_pixel_count(nSrcWidth, nSrcHeight, &pixels))
+		return FALSE;
 
 	const UINT32 bpp = FreeRDPGetBytesPerPixel(DstFormat);
 	if (nDstStep <= 0)
@@ -948,6 +989,8 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		BYTE* pTempData = pDstData;
 		UINT32 nTempStep = nDstStep;
 		UINT32 nTotalHeight = nYDst + nDstHeight;
+		UINT32 nXTemp = nXDst;
+		UINT32 nYTemp = nYDst;
 
 		if (useAlpha)
 			TempFormat = PIXEL_FORMAT_BGRA32;
@@ -958,15 +1001,19 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 
 		if ((TempFormat != DstFormat) || (nSrcWidth != nDstWidth) || (nSrcHeight != nDstHeight))
 		{
+			if (!planar_reserve(&planar->pTempData, &planar->tempCapacity, pixels * 4))
+				return FALSE;
 			pTempData = planar->pTempData;
-			nTempStep = planar->nTempStep;
-			nTotalHeight = planar->maxHeight;
+			nTempStep = nSrcWidth * 4;
+			nTotalHeight = nSrcHeight;
+			nXTemp = 0;
+			nYTemp = 0;
 		}
 
 		if (!rle) /* RAW */
 		{
-			if (!planar_decompress_planes_raw(planes, pTempData, TempFormat, nTempStep, nXDst,
-			                                  nYDst, nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
+			if (!planar_decompress_planes_raw(planes, pTempData, TempFormat, nTempStep, nXTemp,
+			                                  nYTemp, nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
 				return FALSE;
 
 			if (alpha)
@@ -979,41 +1026,41 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		}
 		else /* RLE */
 		{
-			if (nYDst + nSrcHeight > nTotalHeight)
+			if (nYTemp + nSrcHeight > nTotalHeight)
 			{
 				WLog_ERR(TAG,
 				         "planar plane destination Y %" PRIu32 " + height %" PRIu32
 				         " exceeds totalHeight %" PRIu32,
-				         nYDst, nSrcHeight, nTotalHeight);
+				         nYTemp, nSrcHeight, nTotalHeight);
 				return FALSE;
 			}
 
-			if ((nXDst + nSrcWidth) * bpp > nTempStep)
+			if ((nXTemp + nSrcWidth) * bpp > nTempStep)
 			{
 				WLog_ERR(TAG,
 				         "planar plane destination (X %" PRIu32 " + width %" PRIu32
 				         ") * bpp %" PRIu32 " exceeds stride %" PRIu32,
-				         nXDst, nSrcWidth, bpp, nTempStep);
+				         nXTemp, nSrcWidth, bpp, nTempStep);
 				return FALSE;
 			}
 
 			status = planar_decompress_plane_rle(
 			    planes[0], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[0]), pTempData, nTempStep,
-			    nXDst, nYDst, nSrcWidth, nSrcHeight, 2, vFlip); /* RedPlane */
+			    nXTemp, nYTemp, nSrcWidth, nSrcHeight, 2, vFlip); /* RedPlane */
 
 			if (status < 0)
 				return FALSE;
 
 			status = planar_decompress_plane_rle(
 			    planes[1], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[1]), pTempData, nTempStep,
-			    nXDst, nYDst, nSrcWidth, nSrcHeight, 1, vFlip); /* GreenPlane */
+			    nXTemp, nYTemp, nSrcWidth, nSrcHeight, 1, vFlip); /* GreenPlane */
 
 			if (status < 0)
 				return FALSE;
 
 			status = planar_decompress_plane_rle(
 			    planes[2], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[2]), pTempData, nTempStep,
-			    nXDst, nYDst, nSrcWidth, nSrcHeight, 0, vFlip); /* BluePlane */
+			    nXTemp, nYTemp, nSrcWidth, nSrcHeight, 0, vFlip); /* BluePlane */
 
 			if (status < 0)
 				return FALSE;
@@ -1024,10 +1071,10 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 			{
 				status = planar_decompress_plane_rle(
 				    planes[3], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[3]), pTempData,
-				    nTempStep, nXDst, nYDst, nSrcWidth, nSrcHeight, 3, vFlip); /* AlphaPlane */
+				    nTempStep, nXTemp, nYTemp, nSrcWidth, nSrcHeight, 3, vFlip); /* AlphaPlane */
 			}
 			else
-				status = planar_set_plane(0xFF, pTempData, nTempStep, nXDst, nYDst, nSrcWidth,
+				status = planar_set_plane(0xFF, pTempData, nTempStep, nXTemp, nYTemp, nSrcWidth,
 				                          nSrcHeight, 3, vFlip);
 
 			if (status < 0)
@@ -1040,7 +1087,7 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		if (pTempData != pDstData)
 		{
 			if (!freerdp_image_copy_no_overlap(pDstData, DstFormat, nDstStep, nXDst, nYDst, w, h,
-			                                   pTempData, TempFormat, nTempStep, nXDst, nYDst,
+			                                   pTempData, TempFormat, nTempStep, nXTemp, nYTemp,
 			                                   nullptr, FREERDP_FLIP_NONE))
 			{
 				WLog_ERR(TAG, "planar image copy failed");
@@ -1051,9 +1098,8 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 	else /* YCoCg */
 	{
 		UINT32 TempFormat = 0;
-		BYTE* pTempData = planar->pTempData;
-		UINT32 nTempStep = planar->nTempStep;
-		UINT32 nTotalHeight = planar->maxHeight;
+		const UINT32 nTempStep = nSrcWidth * 4;
+		const UINT32 nTotalHeight = nSrcHeight;
 		BYTE* dst = &pDstData[nXDst * FreeRDPGetBytesPerPixel(DstFormat) + nYDst * nDstStep];
 
 		if (useAlpha)
@@ -1061,21 +1107,16 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		else
 			TempFormat = PIXEL_FORMAT_BGRX32;
 
-		if (!pTempData)
-		{
-			WLog_ERR(TAG, "pTempData == NULL");
+		if (!planar_reserve(&planar->pTempData, &planar->tempCapacity, pixels * 4))
 			return FALSE;
-		}
+		BYTE* pTempData = planar->pTempData;
 
 		if (rle) /* RLE encoded data. Decode and handle it like raw data. */
 		{
 			BYTE* rleBuffer[4] = WINPR_C_ARRAY_INIT;
 
-			if (!planar->rlePlanesBuffer)
-			{
-				WLog_ERR(TAG, "planar->rlePlanesBuffer == NULL");
+			if (!planar_reserve(&planar->rlePlanesBuffer, &planar->rleCapacity, pixels * 4))
 				return FALSE;
-			}
 
 			rleBuffer[3] = planar->rlePlanesBuffer;  /* AlphaPlane */
 			rleBuffer[0] = rleBuffer[3] + planeSize; /* LumaOrRedPlane */
@@ -1127,6 +1168,11 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 			{ /* Chroma subsampling for Co and Cg:
 			   * Each pixel contains the value that should be expanded to
 			   * [2x,2y;2x+1,2y;2x+1,2y+1;2x;2y+1] */
+				if (!planar_reserve(&planar->deltaPlanesBuffer, &planar->deltaCapacity, pixels * 2))
+					return FALSE;
+				planar->deltaPlanes[0] = planar->deltaPlanesBuffer;
+				planar->deltaPlanes[1] = planar->deltaPlanesBuffer + pixels;
+
 				if (!planar_subsample_expand(planes[1], rawSizes[1], nSrcWidth, nSrcHeight,
 				                             rawWidths[1], rawHeights[1], planar->deltaPlanes[0]))
 					return FALSE;
@@ -1146,8 +1192,8 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 				rawHeights[2] = nSrcHeight;
 			}
 
-			if (!planar_decompress_planes_raw(planes, pTempData, TempFormat, nTempStep, nXDst,
-			                                  nYDst, nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
+			if (!planar_decompress_planes_raw(planes, pTempData, TempFormat, nTempStep, 0, 0,
+			                                  nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
 				return FALSE;
 
 			if (alpha)
@@ -1561,8 +1607,23 @@ BYTE* freerdp_bitmap_compress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT conte
 	UINT32 dstSizes[4] = WINPR_C_ARRAY_INIT;
 	BYTE FormatHeader = 0;
 
-	if (!context || !context->rlePlanesBuffer)
+	size_t pixels = 0;
+	if (!context || !planar_pixel_count(width, height, &pixels))
 		return nullptr;
+
+	if (!planar_reserve(&context->planesBuffer, &context->planesCapacity, pixels * 4))
+		return nullptr;
+	for (size_t i = 0; i < 4; i++)
+		context->planes[i] = &context->planesBuffer[pixels * i];
+
+	if (context->AllowRunLengthEncoding)
+	{
+		if (!planar_reserve(&context->deltaPlanesBuffer, &context->deltaCapacity, pixels * 4) ||
+		    !planar_reserve(&context->rlePlanesBuffer, &context->rleCapacity, pixels * 4))
+			return nullptr;
+		for (size_t i = 0; i < 4; i++)
+			context->deltaPlanes[i] = &context->deltaPlanesBuffer[pixels * i];
+	}
 
 	if (context->AllowSkipAlpha)
 		FormatHeader |= PLANAR_FORMAT_HEADER_NA;
@@ -1740,70 +1801,28 @@ BOOL freerdp_bitmap_planar_context_reset(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT c
 	context->bgr = FALSE;
 	const UINT32 maxWidth = PLANAR_ALIGN(width, 4);
 	const UINT32 maxHeight = PLANAR_ALIGN(height, 4);
-	UINT32 maxPlaneSize = 0;
-	{
-		const UINT64 tmp = 1ull * maxWidth * maxHeight;
-		if (tmp > UINT32_MAX)
-			return FALSE;
-		maxPlaneSize = (UINT32)tmp;
-	}
-
-	if (maxWidth > UINT32_MAX / 4)
+	if (1ull * maxWidth * maxHeight > UINT32_MAX)
 		return FALSE;
-	const UINT32 nTempStep = maxWidth * 4ull;
 
 	memset((void*)context->planes, 0, sizeof(context->planes));
 	memset((void*)context->rlePlanes, 0, sizeof(context->rlePlanes));
 	memset((void*)context->deltaPlanes, 0, sizeof(context->deltaPlanes));
 
-	void* tmp1 = nullptr;
-	void* tmp2 = nullptr;
-	void* tmp3 = nullptr;
-	void* tmp4 = nullptr;
-	if (maxPlaneSize > 0)
-	{
-		tmp1 = winpr_aligned_calloc(maxPlaneSize, 4, 32);
-		tmp2 = winpr_aligned_calloc(maxPlaneSize, 6, 32);
-		tmp3 = winpr_aligned_calloc(maxPlaneSize, 4, 32);
-		tmp4 = winpr_aligned_calloc(maxPlaneSize, 4, 32);
-		if (!tmp1 || !tmp2 || !tmp3 || !tmp4)
-		{
-			winpr_aligned_free(tmp1);
-			winpr_aligned_free(tmp2);
-			winpr_aligned_free(tmp3);
-			winpr_aligned_free(tmp4);
-			return FALSE;
-		}
-	}
-
 	winpr_aligned_free(context->planesBuffer);
-	context->planesBuffer = tmp1;
-
 	winpr_aligned_free(context->pTempData);
-	context->pTempData = tmp2;
-
 	winpr_aligned_free(context->deltaPlanesBuffer);
-	context->deltaPlanesBuffer = tmp3;
-
 	winpr_aligned_free(context->rlePlanesBuffer);
-	context->rlePlanesBuffer = tmp4;
+	context->planesBuffer = nullptr;
+	context->pTempData = nullptr;
+	context->deltaPlanesBuffer = nullptr;
+	context->rlePlanesBuffer = nullptr;
+	context->planesCapacity = 0;
+	context->tempCapacity = 0;
+	context->deltaCapacity = 0;
+	context->rleCapacity = 0;
 
 	context->maxWidth = maxWidth;
 	context->maxHeight = maxHeight;
-	context->maxPlaneSize = maxPlaneSize;
-	context->nTempStep = nTempStep;
-
-	if (context->maxPlaneSize > 0)
-	{
-		context->planes[0] = &context->planesBuffer[0ULL * context->maxPlaneSize];
-		context->planes[1] = &context->planesBuffer[1ULL * context->maxPlaneSize];
-		context->planes[2] = &context->planesBuffer[2ULL * context->maxPlaneSize];
-		context->planes[3] = &context->planesBuffer[3ULL * context->maxPlaneSize];
-		context->deltaPlanes[0] = &context->deltaPlanesBuffer[0ULL * context->maxPlaneSize];
-		context->deltaPlanes[1] = &context->deltaPlanesBuffer[1ULL * context->maxPlaneSize];
-		context->deltaPlanes[2] = &context->deltaPlanesBuffer[2ULL * context->maxPlaneSize];
-		context->deltaPlanes[3] = &context->deltaPlanesBuffer[3ULL * context->maxPlaneSize];
-	}
 	return TRUE;
 }
 

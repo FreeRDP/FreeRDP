@@ -22,6 +22,8 @@ import com.freerdp.freerdpcore.application.SessionState;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.presentation.ApplicationSettingsActivity;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -502,7 +504,10 @@ public class LibFreeRDP
 		}
 
 		args.add("/kbd:unicode:on");
-		args.add("/cert:ignore");
+		if (ApplicationSettingsActivity.getAcceptAllCertificates(context))
+		{
+			args.add("/cert:ignore");
+		}
 		args.add("/log-level:" + debug.getDebugLevel());
 		String[] arrayArgs = args.toArray(new String[0]);
 		return freerdp_parse_arguments(inst, arrayArgs);
@@ -563,8 +568,24 @@ public class LibFreeRDP
 				if (key.equals("drive") && value.equals("sdcard"))
 				{
 					// Special for sdcard redirect
-					String path = android.os.Environment.getExternalStorageDirectory().getPath();
+					final String path =
+					    android.os.Environment.getExternalStorageDirectory().getPath();
 					value = "sdcard," + path;
+				}
+				else if (key.equals("drive"))
+				{
+					final File fpath = android.os.Environment.getDataDirectory();
+					final File val = new File(value);
+					try
+					{
+						if ((val.compareTo(fpath) == 0) ||
+						    val.getCanonicalPath().contains(fpath.getCanonicalPath()))
+							return false;
+					}
+					catch (IOException e)
+					{
+						return false;
+					}
 				}
 
 				args.add("/" + key + ":" + value);
