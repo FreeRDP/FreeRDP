@@ -1927,9 +1927,16 @@ static BOOL nla_encode_ts_credentials(rdpNla* nla)
 	rdpSettings* settings = nla->rdpcontext->settings;
 	WINPR_ASSERT(settings);
 
+	/* TSSmartCardCreds always carry the PIN. With restricted admin mode or disabled
+	 * credential delegation send the (then empty) TSPasswordCreds instead, see
+	 * [MS-RDPBCGR] 2.2.1.1.1 RESTRICTED_ADMIN_MODE_REQUIRED */
+	const BOOL delegate =
+	    !freerdp_settings_get_bool(settings, FreeRDP_DisableCredentialsDelegation) &&
+	    !freerdp_settings_get_bool(settings, FreeRDP_RestrictedAdminModeRequired);
+
 	if (settings->RemoteCredentialGuard)
 		credType = TSCREDS_REMOTEGUARD;
-	else if (settings->SmartcardLogon)
+	else if (settings->SmartcardLogon && delegate)
 		credType = TSCREDS_SMARTCARD;
 	else
 		credType = TSCREDS_USER_PASSWD;

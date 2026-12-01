@@ -1470,6 +1470,10 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 	if (ay + height > appWindow->windowOffsetY + appWindow->height)
 		height = (appWindow->windowOffsetY + appWindow->height - 1) - ay;
 
+	/* The area may lie outside of the window, e.g. an Expose queued before the window shrank. */
+	if ((width <= 0) || (height <= 0))
+		return FALSE;
+
 	if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 	{
 		LogDynAndXPutImage(xfc->log, xfc->display, appWindow->pixmap, appWindow->gc, xfc->image, ax,

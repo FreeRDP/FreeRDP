@@ -1826,7 +1826,10 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelWrite(HANDLE hChannelHandle, PCHAR Buffer, 
 		CopyMemory(buffer, Buffer, uLength);
 		totalWritten = uLength;
 		if (!wts_queue_send_item(channel, buffer, uLength))
+		{
+			free(buffer);
 			goto fail;
+		}
 	}
 	else if (!channel->vcm->drdynvc_channel || (channel->vcm->drdynvc_state != DRDYNVC_STATE_READY))
 	{
@@ -1881,7 +1884,10 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelWrite(HANDLE hChannelHandle, PCHAR Buffer, 
 			if (!wts_tunnel_queue_send_item(channel, buffer, (UINT32)length, &queued))
 				queued = wts_queue_send_item(channel->vcm->drdynvc_channel, buffer, (UINT32)length);
 			if (!queued)
+			{
+				free(buffer);
 				goto fail;
+			}
 		}
 	}
 
