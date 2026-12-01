@@ -86,7 +86,7 @@ static BOOL json_get_object(wLog* wlog, WINPR_JSON* json, const char* key, WINPR
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL json_get_number(wLog* wlog, WINPR_JSON* json, const char* key, UINT64* result)
+static BOOL json_get_number(wLog* wlog, WINPR_JSON* json, const char* key, INT64* result)
 {
 	BOOL rc = FALSE;
 	WINPR_JSON* prop = nullptr;
@@ -99,7 +99,7 @@ static BOOL json_get_number(wLog* wlog, WINPR_JSON* json, const char* key, UINT6
 		goto fail;
 	}
 
-	*result = WINPR_JSON_GetUIntegerValue(prop);
+	*result = WINPR_JSON_GetIntegerValue(prop);
 
 	rc = TRUE;
 fail:
@@ -663,8 +663,7 @@ WINPR_ATTR_NODISCARD
 static int aad_parse_state_auth(rdpAad* aad, wStream* s)
 {
 	int rc = -1;
-	UINT64 result = 0;
-	DWORD error_code = 0;
+	INT64 result = 0;
 	WINPR_JSON* json = nullptr;
 	const char* jstr = Stream_PointerAs(s, char);
 	const size_t jlength = Stream_GetRemainingLength(s);
@@ -682,8 +681,14 @@ static int aad_parse_state_auth(rdpAad* aad, wStream* s)
 
 	if (!json_get_number(aad->log, json, "authentication_result", &result))
 		goto fail;
-	error_code = (DWORD)result;
 
+	if ((result > INT32_MAX) || (result < INT32_MIN))
+	{
+		WLog_Print(aad->log, WLOG_ERROR, "Authentication result out of range: %" PRId64, result);
+		goto fail;
+	}
+
+	const DWORD error_code = (DWORD)result;
 	if (error_code != S_OK)
 	{
 		WLog_Print(aad->log, WLOG_ERROR, "Authentication result: %s (0x%08" PRIx32 ")",
@@ -807,11 +812,14 @@ static char* json_rsa_param(const char* e, const char* n)
 	if (!json)
 		return nullptr;
 
+	/* RFC 7638 JWK thumbprint: members MUST be in lexicographic order (e, kty, n).
+	 * cJSON and json-c serialize in insertion order, so any other order produces a
+	 * kid the server cannot match to the assertion's jwk and AAD auth is rejected. */
 	if (!WINPR_JSON_AddStringToObject(json, "e", e))
 		goto fail;
-	if (!WINPR_JSON_AddStringToObject(json, "n", n))
-		goto fail;
 	if (!WINPR_JSON_AddStringToObject(json, "kty", "RSA"))
+		goto fail;
+	if (!WINPR_JSON_AddStringToObject(json, "n", n))
 		goto fail;
 	str = WINPR_JSON_PrintUnformatted(json);
 fail:
