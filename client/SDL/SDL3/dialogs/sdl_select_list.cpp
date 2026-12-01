@@ -140,8 +140,6 @@ int SdlSelectList::run()
 						res = INPUT_BUTTON_CANCEL;
 						running = false;
 						break;
-					case SDL_EVENT_WINDOW_OCCLUDED:
-					case SDL_EVENT_WINDOW_MINIMIZED:
 					case SDL_EVENT_WINDOW_DESTROYED:
 						/* Only events of our own window cancel the dialog, see
 						 * SdlInputWidgetPairList::run() */
