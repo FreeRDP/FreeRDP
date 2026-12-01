@@ -1316,8 +1316,9 @@ static BOOL shadow_server_read_pem(rdpShadowServer* server)
 	rc = TRUE;
 
 out_fail:
-	WLog_ERR(TAG, "Certificate PEM %s valid, but some properties failed to be extracted",
-	         server->CertificateFile);
+	if (!rc)
+		WLog_ERR(TAG, "Certificate PEM %s valid, but some properties failed to be extracted",
+		         server->CertificateFile);
 	return rc;
 }
 
