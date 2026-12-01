@@ -1776,11 +1776,9 @@ static BOOL shadow_client_send_rfx(rdpShadowClient* client, const BYTE* pSrcData
 			/* Every tile of this frame is byte-identical to the last encoded
 			 * content: skip the whole frame (no surface command: StartFrame/
 			 * EndFrame are sent paired with SurfaceFrameCommand, so no
-			 * dangling frame semantics). Give the frame id back to the
-			 * encoder: skipped frames are never acknowledged by the client,
-			 * not returning it would permanently inflate the in-flight depth
-			 * and stall the preferred_fps backpressure. */
-			encoder->frameId--;
+			 * dangling frame semantics). The frame has no frame id yet:
+			 * wrapRdpgfxSurfaceFrameCommand assigns one only to a frame it
+			 * sends. */
 			Stream_Free(s, TRUE);
 			free(rects);
 			return TRUE;
