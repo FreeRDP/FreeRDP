@@ -1827,9 +1827,10 @@ void xf_UpdateWindowVisibilityRects(xfContext* xfc, xfAppWindow* appWindow)
 	    appWindow->visibleOffsetX - (appWindow->clientOffsetX - appWindow->windowClientDeltaX);
 	const INT32 y =
 	    appWindow->visibleOffsetY - (appWindow->clientOffsetY - appWindow->windowClientDeltaY);
-	xf_SetWindowVisibilityRects(xfc, appWindow, WINPR_ASSERTING_INT_CAST(uint32_t, x),
-	                            WINPR_ASSERTING_INT_CAST(uint32_t, y), appWindow->visibilityRects,
-	                            WINPR_ASSERTING_INT_CAST(int, appWindow->numVisibilityRects));
+	/* Relative shape offsets are signed: a visible region can start left of
+	 * or above the window origin. */
+	xf_SetWindowVisibilityRects(xfc, appWindow, x, y, appWindow->visibilityRects,
+	                            appWindow->numVisibilityRects);
 }
 
 BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, int width,

@@ -59,6 +59,10 @@ static unsigned channelFlushSequence;
 static unsigned buttonSequence;
 static unsigned aborts;
 static unsigned keyReleases;
+static unsigned shapeRectangles;
+static int shapeX;
+static int shapeY;
+static int shapeCount;
 
 BOOL freerdp_abort_connect_context(rdpContext* context)
 {
@@ -217,12 +221,13 @@ void XShapeCombineRectangles(Display* display, Window window, int kind, int x, i
 	WINPR_UNUSED(display);
 	WINPR_UNUSED(window);
 	WINPR_UNUSED(kind);
-	WINPR_UNUSED(x);
-	WINPR_UNUSED(y);
 	WINPR_UNUSED(rectangles);
-	WINPR_UNUSED(count);
 	WINPR_UNUSED(operation);
 	WINPR_UNUSED(ordering);
+	shapeRectangles++;
+	shapeX = x;
+	shapeY = y;
+	shapeCount = count;
 }
 
 void XShapeCombineMask(Display* display, Window window, int kind, int x, int y, Pixmap pixmap,
@@ -2550,6 +2555,76 @@ out:
 	return result;
 }
 
+static BOOL test_signed_visibility_offsets(xfContext* xfc)
+{
+	BOOL result = FALSE;
+#ifdef WITH_XEXT
+	RECTANGLE_16 rect = { .left = 0, .top = 0, .right = 300, .bottom = 200 };
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	appWindow.localMoveGeometryTime = 0;
+	appWindow.visibilityShapeDeferred = FALSE;
+	appWindow.rail_state = WINDOW_SHOW;
+	appWindow.dwStyle = WS_VISIBLE | WS_SIZEBOX;
+	appWindow.windowWidth = (UINT32)appWindow.width;
+	appWindow.windowHeight = (UINT32)appWindow.height;
+	appWindow.visibilityRects = &rect;
+	appWindow.numVisibilityRects = 1;
+	/* Shape offsets are relative to the window origin and may be negative. */
+	const struct
+	{
+		INT32 visibleX;
+		INT32 visibleY;
+		INT32 clientX;
+		INT32 clientY;
+		INT32 deltaX;
+		INT32 deltaY;
+		int x;
+		int y;
+	} cases[] = { { 100, 50, 108, 81, 0, 0, -8, -31 },
+		          { 100, 50, 92, 81, 0, 0, 8, -31 },
+		          { 100, 50, 100, 50, 0, 0, 0, 0 },
+		          { -20, -10, -12, -2, 0, 0, -8, -8 },
+		          { 100, 50, 120, 60, 7, 3, -13, -7 } };
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		appWindow.visibleOffsetX = cases[i].visibleX;
+		appWindow.visibleOffsetY = cases[i].visibleY;
+		appWindow.clientOffsetX = cases[i].clientX;
+		appWindow.clientOffsetY = cases[i].clientY;
+		appWindow.windowClientDeltaX = cases[i].deltaX;
+		appWindow.windowClientDeltaY = cases[i].deltaY;
+		const unsigned calls = shapeRectangles;
+		xf_UpdateWindowVisibilityRects(xfc, &appWindow);
+		CHECK(shapeRectangles == calls + 1 && shapeCount == 1);
+		CHECK(shapeX == cases[i].x && shapeY == cases[i].y);
+	}
+
+	/* A gesture defers the shape; it is applied with its signed offset afterwards. */
+	appWindow.local_move.state = LMS_ACTIVE;
+	unsigned calls = shapeRectangles;
+	xf_UpdateWindowVisibilityRects(xfc, &appWindow);
+	CHECK(shapeRectangles == calls && appWindow.visibilityShapeDeferred);
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	xf_UpdateWindowVisibilityRects(xfc, &appWindow);
+	CHECK(shapeRectangles == calls + 1 && !appWindow.visibilityShapeDeferred);
+	CHECK(shapeX == -13 && shapeY == -7);
+
+	/* Maximized windows publish their full bounds without frame offsets. */
+	appWindow.dwStyle |= WS_MAXIMIZE;
+	calls = shapeRectangles;
+	xf_UpdateWindowVisibilityRects(xfc, &appWindow);
+	CHECK(shapeRectangles == calls + 1 && shapeX == 0 && shapeY == 0 && shapeCount == 1);
+#endif
+	result = TRUE;
+#ifdef WITH_XEXT
+out:
+	appWindow.visibilityRects = nullptr;
+	appWindow.numVisibilityRects = 0;
+	appWindow.dwStyle = WS_VISIBLE | WS_SIZEBOX;
+#endif
+	return result;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2670,6 +2745,7 @@ int main(int argc, char* argv[])
 			{ "invalid-mode", test_unknown_move_type },
 			{ "focus-during-move", test_focus_during_move },
 			{ "hidden-move-release", test_hidden_move_release },
+			{ "signed-visibility", test_signed_visibility_offsets },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */
