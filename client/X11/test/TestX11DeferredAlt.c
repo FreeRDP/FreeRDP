@@ -613,7 +613,7 @@ static BOOL test_move_modifiers(xfContext* xfc)
 			return FALSE;
 		key(xfc, XK_f, TRUE);
 		key(xfc, XK_f, FALSE);
-		if (strcmp(trace + 4, "F+F-"))
+		if (strcmp(trace + 4, "F+F-") != 0)
 			return FALSE;
 		/* Recover a release consumed by the WM exactly once. */
 		used = 0;
@@ -730,10 +730,10 @@ int main(int argc, char* argv[])
 	xfc.KeyboardState[50] = TRUE;
 	physical[50 / 8] |= 1U << (50 % 8);
 	xf_keyboard_reconcile(&xfc);
-	if (strcmp(trace, "C-") || xfc.KeyboardState[37] || !xfc.KeyboardState[50])
+	if (strcmp(trace, "C-") != 0 || xfc.KeyboardState[37] || !xfc.KeyboardState[50])
 		goto out;
 	xf_keyboard_reconcile(&xfc);
-	if (strcmp(trace, "C-"))
+	if (strcmp(trace, "C-") != 0)
 		goto out;
 	if (!test_move_modifiers(&xfc))
 		goto out;

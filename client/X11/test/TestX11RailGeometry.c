@@ -1923,7 +1923,7 @@ static BOOL test_late_reply_before_tile(xfContext* xfc)
 			{
 				const unsigned before = moves;
 				xf_rail_cancel_geometry(xfc, &appWindow);
-				xfc->focused = focused;
+				xfc->focused = focused != 0;
 				appWindow.local_move.state = LMS_TERMINATING;
 				appWindow.localMoveGeometryTime = winpr_GetTickCount64NS() - ages[age] * 1000000ULL;
 				appWindow.completionGeometryReported = FALSE;
@@ -1934,8 +1934,10 @@ static BOOL test_late_reply_before_tile(xfContext* xfc)
 				appWindow.surfaceStale = FALSE;
 				appWindow.x = appWindow.windowOffsetX = 1668;
 				appWindow.y = appWindow.windowOffsetY = 389;
-				appWindow.width = appWindow.windowWidth = 927;
-				appWindow.height = appWindow.windowHeight = 1168;
+				appWindow.width = 927;
+				appWindow.windowWidth = 927;
+				appWindow.height = 1168;
+				appWindow.windowHeight = 1168;
 				const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
 					                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 					                                           WINDOW_ORDER_FIELD_WND_SIZE };
@@ -2003,8 +2005,10 @@ static void reset_completion_fixture(xfContext* xfc, UINT64 age)
 	appWindow.resizeMarginTop = appWindow.resizeMarginBottom = 0;
 	appWindow.x = appWindow.windowOffsetX = 1668;
 	appWindow.y = appWindow.windowOffsetY = 389;
-	appWindow.width = appWindow.windowWidth = currentWidth = 927;
-	appWindow.height = appWindow.windowHeight = currentHeight = 1168;
+	appWindow.width = currentWidth = 927;
+	appWindow.windowWidth = 927;
+	appWindow.height = currentHeight = 1168;
+	appWindow.windowHeight = 1168;
 	appWindow.completionGeometry =
 	    (xfWindowGeometry){ .x = 1668, .y = 389, .width = 927, .height = 1168 };
 }
@@ -2018,8 +2022,8 @@ static BOOL test_completed_server_move(xfContext* xfc)
 			for (unsigned focused = 0; focused < 2; focused++)
 			{
 				reset_completion_fixture(xfc, 30);
-				xfc->focused = focused;
-				appWindow.completionGeometryReported = reported;
+				xfc->focused = focused != 0;
+				appWindow.completionGeometryReported = reported != 0;
 				const unsigned before = moves;
 				const WINDOW_ORDER_INFO matchInfo = { .windowId = appWindow.windowId,
 					                                  .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
