@@ -1,4 +1,21 @@
-# 2026-11-30 Version 3.34.0
+# 2026-12-01 Version 3.34.1
+
+Minor bug and regression fix
+
+## What's Changed
+* [codec,dsp] fix GSM610 context reset with SOXR (#14361)
+* antropic11 (#14359)
+* [channels,rdpdr] fix windows hotplug for more than one connection (#14362)
+* [server,shadow] log the certificate error only on failure (#14365)
+* [client,android] clipboard fixes and a per-bookmark option (#14350)
+* Aad error code signed, JWT parameter order, sdl rail SDL_WINDOW_HIGH_PIXEL_DENSITY (#14368)
+* [client,X11] Relay clipboard files between FreeRDP clients (#14297)
+
+## New Contributors
+* @LiveForToday made their first contribution in #14365
+
+For a complete and detailed change log since the last release run:
+git log 3.34.1...3.34.0
 
 Major feature & bugfix release.
 

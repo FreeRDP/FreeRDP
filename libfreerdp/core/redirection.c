@@ -462,8 +462,8 @@ static BOOL rdp_redirection_read_target_cert_stream(wStream* s, rdpRedirection* 
 
 BOOL rdp_set_target_certificate(rdpSettings* settings, const rdpCertificate* tcert)
 {
-	const BOOL rc =
-	    freerdp_settings_set_pointer_len(settings, FreeRDP_RedirectionTargetCertificate, tcert, 1);
+	const BOOL rc = freerdp_settings_set_pointer_len(settings, FreeRDP_RedirectionTargetCertificate,
+	                                                 tcert, tcert ? 1 : 0);
 	if (!rc)
 		return FALSE;
 
