@@ -594,7 +594,12 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 		if (!window->is_mapped)
 		{
 			window->configureGeometryPending = FALSE;
-			window->local_move.completionPending = FALSE;
+			if (!xf_rail_retire_local_move(xfc, window))
+			{
+				WLog_Print(xfc->log, WLOG_ERROR, "Failed to retire hidden window move");
+				if (xfc->common.context.rdp)
+					(void)freerdp_abort_connect_context(&xfc->common.context);
+			}
 		}
 		else if (window->stateGeometryPending && now >= window->stateGeometryDeadline &&
 		         !(window->dwStyle & WS_MINIMIZE) && window->rail_state != WINDOW_SHOW_MINIMIZED)
@@ -927,7 +932,18 @@ BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positi
                                int rootY, BOOL* handled)
 {
 	*handled = FALSE;
-	if (!xfc->remote_app || !xfc->xfRail || !xfc->xfRail->localMoveWindowId)
+	if (!xfc->remote_app || !xfc->xfRail)
+		return TRUE;
+	if (xfc->xfRail->retiredPointerHeld && ((type == ButtonPress) || (type == ButtonRelease)) &&
+	    (detail == Button1))
+	{
+		/* The release was already forwarded when the gesture was retired.
+		 * A new press starts a different gesture. */
+		xfc->xfRail->retiredPointerHeld = FALSE;
+		*handled = type == ButtonRelease;
+		return TRUE;
+	}
+	if (!xfc->xfRail->localMoveWindowId)
 		return TRUE;
 	xfAppWindow* owner = xf_rail_get_window(xfc, xfc->xfRail->localMoveWindowId, FALSE, FALSE);
 	if (!owner)
@@ -999,6 +1015,60 @@ BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positi
 	}
 out:
 	xf_rail_return_window(owner, FALSE, FALSE);
+	return rc;
+}
+
+BOOL xf_rail_retire_local_move(xfContext* xfc, xfAppWindow* appWindow)
+{
+	WINPR_ASSERT(xfc);
+	WINPR_ASSERT(appWindow);
+	BOOL rc = TRUE;
+	const BOOL active = (appWindow->local_move.state == LMS_STARTING) ||
+	                    (appWindow->local_move.state == LMS_ACTIVE);
+	const BOOL pointer = (appWindow->local_move.direction != NET_WM_MOVERESIZE_MOVE_KEYBOARD) &&
+	                     (appWindow->local_move.direction != NET_WM_MOVERESIZE_SIZE_KEYBOARD);
+	/* The server finishes a mouse move only after a button release. Without
+	 * one it can remain in its modal loop after the window disappeared.
+	 * A terminating gesture already forwarded its release. */
+	if (active && pointer)
+	{
+		int x = appWindow->local_move.release_x;
+		int y = appWindow->local_move.release_y;
+		BOOL held = FALSE;
+		if (!appWindow->local_move.completionPending)
+		{
+			/* The window may already be destroyed. Query relative to the root. */
+			Window root = None;
+			Window child = None;
+			int rootX = 0;
+			int rootY = 0;
+			int childX = 0;
+			int childY = 0;
+			unsigned int mask = 0;
+			x = appWindow->local_move.root_x;
+			y = appWindow->local_move.root_y;
+			held = TRUE;
+			if (XQueryPointer(xfc->display, RootWindowOfScreen(xfc->screen), &root, &child, &rootX,
+			                  &rootY, &childX, &childY, &mask))
+			{
+				x = rootX;
+				y = rootY;
+				held = (mask & Button1Mask) != 0;
+			}
+		}
+		WLog_Print(xfc->log, WLOG_DEBUG,
+		           "[rail-geometry] retire pointer move windowId=0x%08" PRIx64
+		           " release=%d,%d held=%d",
+		           appWindow->windowId, x, y, held);
+		rc = freerdp_client_send_button_event(&xfc->common, FALSE, PTR_FLAGS_BUTTON1, x, y);
+		if (rc && xfc->xfRail)
+			xfc->xfRail->retiredPointerHeld = held;
+	}
+	appWindow->local_move.state = LMS_NOT_ACTIVE;
+	appWindow->local_move.completionPending = FALSE;
+	appWindow->localMoveGeometryTime = 0;
+	if (xfc->xfRail && (xfc->xfRail->localMoveWindowId == appWindow->windowId))
+		xfc->xfRail->localMoveWindowId = 0;
 	return rc;
 }
 

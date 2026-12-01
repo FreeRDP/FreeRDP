@@ -201,6 +201,8 @@ typedef struct
 	xfAppWindow* geometryPending;
 	UINT32 activeWindowId;
 	UINT64 localMoveWindowId;
+	/* A retired pointer gesture was still held: its later release is not new input. */
+	BOOL retiredPointerHeld;
 #if defined(WITH_VERBOSE_WINPR_ASSERT)
 	BOOL windowsLocked;
 	const char* whereFkt;
@@ -248,6 +250,11 @@ BOOL xf_rail_sync_configure_geometry(xfContext* xfc, xfAppWindow* appWindow);
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positioned, int rootX,
                                int rootY, BOOL* handled);
+
+/* Forward the release of an unfinished pointer gesture once, then forget the
+ * gesture. Returns FALSE if the release could not be sent. */
+WINPR_ATTR_NODISCARD
+BOOL xf_rail_retire_local_move(xfContext* xfc, xfAppWindow* appWindow);
 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_check_local_move(xfContext* xfc);

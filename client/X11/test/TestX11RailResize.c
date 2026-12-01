@@ -291,7 +291,8 @@ static BOOL cancel_resize(xfContext* xfc, xfAppWindow* window)
 	CHECK(has_shape(xfc->display, window->handle, visible.right, visible.bottom));
 	CHECK(window->local_move.state == LMS_NOT_ACTIVE && releases == before && moves == beforeMoves);
 
-	/* An unmap aborts a local gesture without sending a stale completion. */
+	/* An unmap retires a local gesture with its single release, but never
+	 * reports the stale local geometry. */
 	xf_StartLocalMoveSize(xfc, window, NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT, 100, 100);
 	XUnmapWindow(xfc->display, window->handle);
 	XSync(xfc->display, False);
@@ -299,7 +300,7 @@ static BOOL cancel_resize(xfContext* xfc, xfAppWindow* window)
 	CHECK(!xf_event_suppress_events(xfc, window, &unmap));
 	CHECK(window->local_move.state == LMS_NOT_ACTIVE);
 	CHECK(has_shape(xfc->display, window->handle, visible.right, visible.bottom));
-	CHECK(releases == before && moves == beforeMoves);
+	CHECK(releases == before + 1 && moves == beforeMoves);
 	return TRUE;
 out:
 	return FALSE;

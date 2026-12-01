@@ -1053,6 +1053,7 @@ static BOOL test_cancel_pending_completion(xfContext* xfc)
 	for (size_t i = 0; i < ARRAYSIZE(events); i++)
 	{
 		appWindow.local_move.state = LMS_ACTIVE;
+		appWindow.local_move.direction = NET_WM_MOVERESIZE_MOVE;
 		appWindow.local_move.completionPending = TRUE;
 		appWindow.configureGeometryPending = TRUE;
 		appWindow.visibilityShapeDeferred = TRUE;
@@ -1065,8 +1066,9 @@ static BOOL test_cancel_pending_completion(xfContext* xfc)
 		CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE);
 		CHECK(!appWindow.local_move.completionPending && !appWindow.configureGeometryPending);
 		CHECK(!appWindow.visibilityShapeDeferred);
+		/* The received release is forwarded once; no geometry is reported. */
 		flush_fixture_geometry(xfc);
-		CHECK(releases == before && moves == beforeMoves);
+		CHECK(releases == before + i + 1 && moves == beforeMoves);
 	}
 	return TRUE;
 out:
@@ -2419,6 +2421,135 @@ out:
 	return result;
 }
 
+static BOOL test_hidden_move_release(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	freerdp instance = { .context = &xfc->common.context };
+	void* savedRdp = xfc->common.context.rdp;
+	const button_map savedMap = xfc->button_map[0];
+	xfc->common.context.rdp = (void*)xfc;
+	xfc->button_map[0] = (button_map){ .button = Button1, .flags = PTR_FLAGS_BUTTON1 };
+	const XEvent unmap = { .xunmap = { .type = UnmapNotify, .window = appWindow.handle } };
+	const XEvent destroy = { .xdestroywindow = { .type = DestroyNotify,
+		                                         .window = appWindow.handle } };
+	const XEvent up = {
+		.xbutton = { .type = ButtonRelease, .window = appWindow.handle, .button = Button1 }
+	};
+	appWindow.is_mapped = TRUE;
+
+	/* The WM consumed the release before the window disappeared: forward it once. */
+	appWindow.local_move = (xfLocalMove){
+		.state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE, .root_x = 10, .root_y = 20
+	};
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	pointerMask = 0;
+	rootX = 640;
+	rootY = 360;
+	unsigned before = releases;
+	CHECK(!xf_event_suppress_events(xfc, &appWindow, &unmap));
+	CHECK(releases == before + 1 && releaseX == 640 && releaseY == 360);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE && !xfc->xfRail->localMoveWindowId);
+	CHECK(!xfc->xfRail->retiredPointerHeld);
+	CHECK(!xf_event_suppress_events(xfc, &appWindow, &unmap));
+	CHECK(releases == before + 1);
+
+	/* A held button is released now; its later physical release is not repeated. */
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_STARTING, .direction = NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	pointerMask = Button1Mask;
+	before = releases;
+	CHECK(!xf_event_suppress_events(xfc, &appWindow, &destroy));
+	CHECK(releases == before + 1 && xfc->xfRail->retiredPointerHeld);
+	CHECK(xf_event_process(&instance, &up));
+	CHECK(releases == before + 1 && !xfc->xfRail->retiredPointerHeld);
+	CHECK(xf_event_process(&instance, &up));
+	CHECK(releases == before + 2);
+
+	/* A new press starts another gesture even if the old release was never seen. */
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	CHECK(!xf_event_suppress_events(xfc, &appWindow, &unmap));
+	CHECK(xfc->xfRail->retiredPointerHeld);
+	BOOL handled = TRUE;
+	CHECK(xf_rail_handle_local_move(xfc, ButtonPress, Button3, TRUE, 0, 0, &handled));
+	CHECK(!handled && xfc->xfRail->retiredPointerHeld);
+	CHECK(xf_rail_handle_local_move(xfc, ButtonPress, Button1, TRUE, 0, 0, &handled));
+	CHECK(!handled && !xfc->xfRail->retiredPointerHeld);
+
+	/* A deferred physical release keeps its own coordinates. */
+	appWindow.local_move = (xfLocalMove){ .state = LMS_ACTIVE,
+		                                  .direction = NET_WM_MOVERESIZE_MOVE,
+		                                  .completionPending = TRUE,
+		                                  .release_x = 71,
+		                                  .release_y = 72 };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	before = releases;
+	CHECK(!xf_event_suppress_events(xfc, &appWindow, &unmap));
+	CHECK(releases == before + 1 && releaseX == 71 && releaseY == 72);
+	CHECK(!xfc->xfRail->retiredPointerHeld);
+
+	/* Forwarded releases, keyboard gestures and idle windows send nothing. */
+	const xfLocalMove quiet[] = {
+		{ .state = LMS_TERMINATING, .direction = NET_WM_MOVERESIZE_MOVE },
+		{ .state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE_KEYBOARD },
+		{ .state = LMS_STARTING, .direction = NET_WM_MOVERESIZE_SIZE_KEYBOARD },
+		{ .state = LMS_NOT_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE },
+	};
+	for (size_t i = 0; i < ARRAYSIZE(quiet); i++)
+	{
+		appWindow.local_move = quiet[i];
+		xfc->xfRail->localMoveWindowId = appWindow.windowId;
+		before = releases;
+		CHECK(!xf_event_suppress_events(xfc, &appWindow, &unmap));
+		CHECK(releases == before && appWindow.local_move.state == LMS_NOT_ACTIVE);
+		CHECK(!xfc->xfRail->localMoveWindowId && !xfc->xfRail->retiredPointerHeld);
+	}
+
+	/* Another window disappearing does not retire the owner's gesture. */
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	XEvent other = unmap;
+	other.xunmap.window = appWindow.handle + 1;
+	before = releases;
+	CHECK(xf_event_suppress_events(xfc, &appWindow, &other));
+	CHECK(releases == before && appWindow.local_move.state == LMS_ACTIVE);
+	CHECK(xfc->xfRail->localMoveWindowId == appWindow.windowId);
+
+	/* A failed send is terminal, and the gesture is still forgotten. */
+	pointerMask = 0;
+	inputSuccess = FALSE;
+	const unsigned abortsBefore = aborts;
+	CHECK(!xf_event_suppress_events(xfc, &appWindow, &unmap));
+	inputSuccess = TRUE;
+	CHECK(aborts == abortsBefore + 1 && appWindow.local_move.state == LMS_NOT_ACTIVE);
+	CHECK(!xfc->xfRail->localMoveWindowId);
+
+	/* Deferred geometry work for an unmapped window retires its gesture the same way. */
+	appWindow.local_move = (xfLocalMove){ .state = LMS_ACTIVE,
+		                                  .direction = NET_WM_MOVERESIZE_MOVE,
+		                                  .completionPending = TRUE,
+		                                  .release_x = 81,
+		                                  .release_y = 82 };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	appWindow.is_mapped = FALSE;
+	before = releases;
+	flush_fixture_geometry(xfc);
+	CHECK(releases == before + 1 && releaseX == 81 && releaseY == 82);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE && !xfc->xfRail->localMoveWindowId);
+	result = TRUE;
+out:
+	appWindow.is_mapped = TRUE;
+	inputSuccess = TRUE;
+	pointerMask = 0;
+	xfc->xfRail->retiredPointerHeld = FALSE;
+	xfc->button_map[0] = savedMap;
+	xfc->common.context.rdp = savedRdp;
+	return result;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2538,6 +2669,7 @@ int main(int argc, char* argv[])
 			{ "mouse-modifiers", test_mouse_modifier_balance },
 			{ "invalid-mode", test_unknown_move_type },
 			{ "focus-during-move", test_focus_during_move },
+			{ "hidden-move-release", test_hidden_move_release },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */

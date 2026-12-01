@@ -1260,18 +1260,20 @@ BOOL xf_event_suppress_events(xfContext* xfc, xfAppWindow* appWindow, const XEve
 	    ((event->type == DestroyNotify) && (event->xdestroywindow.window == appWindow->handle)))
 	{
 		/* Discard completion work when its drawable disappears. */
-		appWindow->local_move.state = LMS_NOT_ACTIVE;
-		appWindow->local_move.completionPending = FALSE;
+		const BOOL retired = xf_rail_retire_local_move(xfc, appWindow);
 		appWindow->configureGeometryPending = FALSE;
 		appWindow->windowGeometryPending = FALSE;
 		appWindow->serverConfigure = FALSE;
 		appWindow->serverMoveActive = FALSE;
-		appWindow->localMoveGeometryTime = 0;
 		appWindow->visibilityShapeDeferred = FALSE;
-		if (xfc->xfRail->localMoveWindowId == appWindow->windowId)
-			xfc->xfRail->localMoveWindowId = 0;
 		if (event->type == UnmapNotify)
 			xf_UpdateWindowVisibilityRects(xfc, appWindow);
+		if (!retired)
+		{
+			WLog_Print(xfc->log, WLOG_ERROR, "Failed to retire hidden window move");
+			if (xfc->common.context.rdp)
+				(void)freerdp_abort_connect_context(&xfc->common.context);
+		}
 		return FALSE;
 	}
 
