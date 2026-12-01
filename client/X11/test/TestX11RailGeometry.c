@@ -2716,6 +2716,68 @@ out:
 	return result;
 }
 
+static BOOL test_show_backing_failure(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	/* An expired show transition overlaps a completed move, and the WM's new
+	 * size cannot get a backing pixmap. Failed or unstable X11 queries are not
+	 * a snapshot and must keep the show guard. */
+	const struct
+	{
+		Status attributes;
+		BOOL changing;
+	} unusable[] = { { 0, FALSE }, { 1, TRUE } };
+	for (size_t i = 0; i < ARRAYSIZE(unusable); i++)
+	{
+		reset_completion_fixture(xfc, 1001);
+		appWindow.stateGeometryPending = TRUE;
+		appWindow.stateGeometryDeadline = winpr_GetTickCount64NS() - 1000000ULL;
+		appWindow.configureGeometryPending = TRUE;
+		attributesSuccess = unusable[i].attributes;
+		changingAttributes = unusable[i].changing;
+		flush_fixture_geometry(xfc);
+		attributesSuccess = 1;
+		changingAttributes = FALSE;
+		CHECK(appWindow.stateGeometryPending && appWindow.geometryQueued);
+	}
+
+	/* A recorded stable snapshot retires both guards despite the failure. */
+	reset_completion_fixture(xfc, 1001);
+	appWindow.stateGeometryPending = TRUE;
+	appWindow.stateGeometryDeadline = winpr_GetTickCount64NS() - 1000000ULL;
+	appWindow.configureGeometryPending = TRUE;
+	appWindow.backingRetryTime = 0;
+	appWindow.backingRetryDelay = 400;
+	currentWidth = 940;
+	pixmapFailure = TRUE;
+	xfc->focused = FALSE;
+	const unsigned allocations = pixmapAllocations;
+	flush_fixture_geometry(xfc);
+	CHECK(!appWindow.stateGeometryPending && !appWindow.localMoveGeometryTime);
+	CHECK(appWindow.width == 940 && appWindow.configureGeometryPending);
+	CHECK(pixmapAllocations == allocations + 1 && appWindow.backingRetryDelay == 800);
+	/* Retries follow the allocation backoff, not the 50 ms guard cadence. */
+	const UINT64 now = winpr_GetTickCount64NS();
+	CHECK(appWindow.geometryQueued && appWindow.geometryDeadline > now + 700ULL * 1000000ULL);
+
+	/* Recovery: the next due retry replaces the backing and ends the retries. */
+	pixmapFailure = FALSE;
+	appWindow.backingRetryTime = 0;
+	flush_fixture_geometry(xfc);
+	CHECK(!appWindow.configureGeometryPending && !appWindow.backingRetryDelay);
+	CHECK(pixmapAllocations == allocations + 2);
+	result = TRUE;
+out:
+	attributesSuccess = 1;
+	changingAttributes = FALSE;
+	pixmapFailure = FALSE;
+	currentWidth = 500;
+	xfc->focused = TRUE;
+	appWindow.stateGeometryPending = FALSE;
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	return result;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2847,6 +2909,7 @@ int main(int argc, char* argv[])
 			{ "signed-visibility", test_signed_visibility_offsets },
 			{ "missing-move-end", test_missing_move_end },
 			{ "backing-failure-guard", test_backing_failure_guard },
+			{ "show-backing-failure", test_show_backing_failure },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */

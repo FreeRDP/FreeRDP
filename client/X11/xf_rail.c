@@ -605,9 +605,13 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 		         !(window->dwStyle & WS_MINIMIZE) && window->rail_state != WINDOW_SHOW_MINIMIZED)
 		{
 			/* A remap/no-op restore need not produce Window Information.
-			 * Only a stable complete snapshot can retire its bounded guard. */
+			 * Only a stable complete snapshot can retire its bounded guard.
+			 * A recorded snapshot qualifies even if its backing replacement
+			 * failed; that retry follows the allocation backoff instead. */
+			const UINT64 observed = window->observedGeometryGeneration;
 			window->configureGeometryPending = TRUE;
-			if (xf_rail_sync_configure_geometry(xfc, window))
+			if (xf_rail_sync_configure_geometry(xfc, window) ||
+			    (observed != window->observedGeometryGeneration))
 			{
 				window->stateGeometryPending = FALSE;
 				window->rail_ignore_configure = FALSE;
