@@ -36,6 +36,7 @@ typedef struct mac_shadow_subsystem macShadowSubsystem;
 #include <IOKit/pwr_mgt/IOPMLib.h>
 
 #include "mac_capture.h"
+#include "mac_clipboard.h"
 #include "mac_cursor.h"
 
 #define MAC_SHADOW_MAX_DISPLAYS 16
@@ -77,6 +78,9 @@ struct mac_shadow_subsystem
 	CGPoint lastClickPoint;
 	int64_t clickCount;
 	INT32 wheelRemainder[2];
+
+	/* the general pasteboard, shared with the clients */
+	macClipboard *clipboard;
 
 	/* sound: samples gathered into messages of 20 ms */
 	wStream *audioStream;

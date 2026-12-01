@@ -1175,6 +1175,33 @@ out:
 	return 0;
 }
 
+/* The clipboard hooks: mac_clipboard.m does the work on a queue of its own */
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_clipboard_offer(rdpShadowSubsystem* subsystem, const char* const* mimeTypes,
+                                       size_t count)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+	return mac_clipboard_offer(mac->clipboard, mimeTypes, count);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_clipboard_read(rdpShadowSubsystem* subsystem, const char* mimeType)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+	return mac_clipboard_read(mac->clipboard, mimeType);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_clipboard_provide(rdpShadowSubsystem* subsystem, UINT32 request,
+                                         const BYTE* data, size_t size)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+	return mac_clipboard_provide(mac->clipboard, request, data, size);
+}
+
 static BOOL mac_shadow_check_input_access(void)
 {
 	/* posting input needs the Accessibility permission; without it the
@@ -1264,6 +1291,17 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	if (!mac->capture)
 		return -1;
 
+	/* without it the rest works: the clients simply get no clipboard channel */
+	mac->clipboard = mac_clipboard_new(subsystem->server);
+	if (mac->clipboard)
+	{
+		subsystem->ClipboardOffer = mac_shadow_clipboard_offer;
+		subsystem->ClipboardRead = mac_shadow_clipboard_read;
+		subsystem->ClipboardProvide = mac_shadow_clipboard_provide;
+	}
+	else
+		WLog_WARN(TAG, "clipboard: cannot watch the pasteboard: no clipboard");
+
 	return 1;
 }
 
@@ -1272,6 +1310,12 @@ static int mac_shadow_subsystem_uninit(rdpShadowSubsystem* subsystem)
 	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
 	if (!mac)
 		return -1;
+
+	subsystem->ClipboardOffer = nullptr;
+	subsystem->ClipboardRead = nullptr;
+	subsystem->ClipboardProvide = nullptr;
+	mac_clipboard_free(mac->clipboard);
+	mac->clipboard = nullptr;
 
 	mac_capture_free(mac->capture);
 	mac->capture = nullptr;
