@@ -47,6 +47,7 @@
 #include <winpr/cast.h>
 #include <winpr/crt.h>
 #include <winpr/endian.h>
+#include <winpr/path.h>
 #include <winpr/print.h>
 #include <winpr/stream.h>
 #include <winpr/string.h>
@@ -444,7 +445,6 @@ WINPR_ATTR_NODISCARD
 static char* rdaccess_socket_path(const ADDIN_ARGV* args, const RDACCESS_CHANNEL_CONFIG* config)
 {
 	char* path = nullptr;
-	size_t len = 0;
 
 	for (int i = 1; args && (i < args->argc); i++)
 	{
@@ -459,19 +459,17 @@ static char* rdaccess_socket_path(const ADDIN_ARGV* args, const RDACCESS_CHANNEL
 
 	if (!path)
 	{
-		// NOLINTNEXTLINE(concurrency-mt-unsafe)
-		const char* runtime = getenv("XDG_RUNTIME_DIR");
-		if (!runtime)
+		path = GetKnownSubPathV(KNOWN_PATH_XDG_RUNTIME_DIR, "rdaccess/%s", config->defaultFile);
+		if (!path)
 		{
-			WLog_ERR(TAG, "[%s] XDG_RUNTIME_DIR undefined, set %s<path>", config->channelName,
+			WLog_ERR(TAG, "[%s] no runtime directory, set %s<path>", config->channelName,
 			         config->option);
 			return nullptr;
 		}
-		(void)winpr_asprintf(&path, &len, "%s/rdaccess/%s", runtime, config->defaultFile);
 	}
 
 	struct sockaddr_un addr = WINPR_C_ARRAY_INIT;
-	if (path && (strlen(path) >= sizeof(addr.sun_path)))
+	if (strlen(path) >= sizeof(addr.sun_path))
 	{
 		WLog_ERR(TAG, "[%s] socket path too long: %s", config->channelName, path);
 		free(path);
