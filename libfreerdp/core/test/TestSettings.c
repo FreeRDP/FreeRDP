@@ -1713,7 +1713,7 @@ static BOOL set_private_key(rdpSettings* src)
 	return freerdp_key_generate(key, "RSA", 1, 4096);
 }
 
-static BOOL set_cert(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key)
+static BOOL set_cert(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key, BOOL takeover)
 {
 	const char pem[] = "-----BEGIN CERTIFICATE-----\n"
 	                   "MIICvTCCAaWgAwIBAgIEZrM9yjANBgkqhkiG9w0BAQsFADAUMRIwEAYDVQQDDAlt\n"
@@ -1736,7 +1736,10 @@ static BOOL set_cert(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key)
 	rdpCertificate* cert = freerdp_certificate_new_from_pem(pem);
 	if (!cert)
 		return FALSE;
-	return freerdp_settings_set_pointer_len(src, key, cert, 1);
+	const BOOL rc = freerdp_settings_set_pointer_len(src, key, cert, 1);
+	if (!takeover)
+		freerdp_certificate_free(cert);
+	return rc;
 }
 
 static BOOL set_string_array(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key, uint32_t max)
@@ -1826,9 +1829,9 @@ static BOOL test_serialize_pointer(DWORD flags)
 
 	if (!set_private_key(src))
 		goto fail;
-	if (!set_cert(src, FreeRDP_RedirectionTargetCertificate))
+	if (!set_cert(src, FreeRDP_RedirectionTargetCertificate, FALSE))
 		goto fail;
-	if (!set_cert(src, FreeRDP_RdpServerCertificate))
+	if (!set_cert(src, FreeRDP_RdpServerCertificate, TRUE))
 		goto fail;
 
 	if (!set_string_array(src, FreeRDP_ServerLicenseProductIssuers, 43))
