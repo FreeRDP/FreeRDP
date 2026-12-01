@@ -95,6 +95,9 @@ struct mac_shadow_subsystem
 	UINT32 cursorHash;
 	BOOL cursorKnown;
 	UINT64 cursorNext;
+	/* the Accessibility pointer size, and when it was last read */
+	double cursorScale;
+	UINT64 cursorScaleRead;
 
 	/* under clientLock: the clients connected (the display stays awake while
 	 * there are any), when one last moved the pointer, and whether a client
