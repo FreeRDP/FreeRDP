@@ -102,6 +102,7 @@ typedef enum
 	RDACCESS_WAIT_STOP
 } RDACCESS_WAIT;
 
+WINPR_ATTR_NODISCARD
 static RDACCESS_PLUGIN* rdaccess_plugin(RDACCESS_CHANNEL_CALLBACK* callback)
 {
 	WINPR_ASSERT(callback);
@@ -109,6 +110,7 @@ static RDACCESS_PLUGIN* rdaccess_plugin(RDACCESS_CHANNEL_CALLBACK* callback)
 	return (RDACCESS_PLUGIN*)callback->base.plugin;
 }
 
+WINPR_ATTR_NODISCARD
 static int rdaccess_connect(const char* path)
 {
 	WINPR_ASSERT(path);
@@ -129,6 +131,7 @@ static int rdaccess_connect(const char* path)
 }
 
 /* Fails once the channel is closing, so on_close never misses a socket. */
+WINPR_ATTR_NODISCARD
 static BOOL rdaccess_set_socket(RDACCESS_CHANNEL_CALLBACK* callback, int fd)
 {
 	BOOL rc = FALSE;
@@ -154,6 +157,7 @@ static void rdaccess_drop_socket(RDACCESS_CHANNEL_CALLBACK* callback)
 }
 
 /* Waits for the channel to close, the session to abort, or fdEvent. */
+WINPR_ATTR_NODISCARD
 static RDACCESS_WAIT rdaccess_wait(RDACCESS_CHANNEL_CALLBACK* callback, HANDLE fdEvent,
                                    DWORD timeout)
 {
@@ -175,6 +179,7 @@ static RDACCESS_WAIT rdaccess_wait(RDACCESS_CHANNEL_CALLBACK* callback, HANDLE f
 }
 
 /* Sends every complete frame of rx to the channel and keeps the rest. */
+WINPR_ATTR_NODISCARD
 static UINT rdaccess_forward_frames(RDACCESS_CHANNEL_CALLBACK* callback, BOOL* lost)
 {
 	wLog* log = rdaccess_plugin(callback)->base.log;
@@ -213,6 +218,7 @@ static UINT rdaccess_forward_frames(RDACCESS_CHANNEL_CALLBACK* callback, BOOL* l
 
 /* Reads what the socket has, without blocking.  lost is set when the socket
  * must be reconnected; only a channel error is returned. */
+WINPR_ATTR_NODISCARD
 static UINT rdaccess_read_socket(RDACCESS_CHANNEL_CALLBACK* callback, int fd, BOOL* lost)
 {
 	wStream* rx = callback->rx;
@@ -304,6 +310,7 @@ static DWORD WINAPI rdaccess_reader_thread(LPVOID arg)
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static UINT rdaccess_on_data_received(IWTSVirtualChannelCallback* pChannelCallback, wStream* s)
 {
 	RDACCESS_CHANNEL_CALLBACK* callback = (RDACCESS_CHANNEL_CALLBACK*)pChannelCallback;
@@ -347,6 +354,7 @@ static UINT rdaccess_on_data_received(IWTSVirtualChannelCallback* pChannelCallba
 	return CHANNEL_RC_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static UINT rdaccess_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 {
 	RDACCESS_CHANNEL_CALLBACK* callback = (RDACCESS_CHANNEL_CALLBACK*)pChannelCallback;
@@ -388,6 +396,7 @@ fail_stream:
 	return CHANNEL_RC_INITIALIZATION_ERROR;
 }
 
+WINPR_ATTR_NODISCARD
 static UINT rdaccess_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 {
 	RDACCESS_CHANNEL_CALLBACK* callback = (RDACCESS_CHANNEL_CALLBACK*)pChannelCallback;
@@ -409,6 +418,7 @@ static UINT rdaccess_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 	return CHANNEL_RC_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static UINT rdaccess_plugin_init(GENERIC_DYNVC_PLUGIN* base, rdpContext* context,
                                  rdpSettings* settings)
 {
@@ -429,6 +439,8 @@ static void rdaccess_plugin_terminate(GENERIC_DYNVC_PLUGIN* base)
 	plugin->socketPath = nullptr;
 }
 
+WINPR_ATTR_MALLOC(free, 1)
+WINPR_ATTR_NODISCARD
 static char* rdaccess_socket_path(const ADDIN_ARGV* args, const RDACCESS_CHANNEL_CONFIG* config)
 {
 	char* path = nullptr;
