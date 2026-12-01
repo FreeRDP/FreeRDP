@@ -1377,6 +1377,12 @@ BOOL xf_event_suppress_events(xfContext* xfc, xfAppWindow* appWindow, const XEve
 					/* Keep us up to date on position */
 					break;
 
+				case FocusIn:
+				case FocusOut:
+					/* Only WM grab transitions belong to the gesture. */
+					return (event->xfocus.mode == NotifyGrab) ||
+					       (event->xfocus.mode == NotifyUngrab);
+
 				default:
 					/* Motion, crossings, grab/focus changes and unrelated buttons
 					 * are normal during local moves. They must neither synthesize
@@ -1436,7 +1442,8 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 		{
 			if (event->type == FocusIn)
 				xf_keyboard_reconcile(xfc);
-			rc = xf_rail_handle_local_move(xfc, event->type, 0, FALSE, 0, 0, &handled);
+			rc = xf_rail_handle_local_move(xfc, event->type, event->xfocus.mode, FALSE, 0, 0,
+			                               &handled);
 		}
 		if (!rc || handled)
 			return rc;

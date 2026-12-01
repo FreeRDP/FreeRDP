@@ -58,6 +58,7 @@ static unsigned activationSequence;
 static unsigned channelFlushSequence;
 static unsigned buttonSequence;
 static unsigned aborts;
+static unsigned keyReleases;
 
 BOOL freerdp_abort_connect_context(rdpContext* context)
 {
@@ -182,6 +183,31 @@ int XFreePixmap(Display* display, Pixmap pixmap)
 	WINPR_UNUSED(display);
 	WINPR_UNUSED(pixmap);
 	return 1;
+}
+
+int XUngrabKeyboard(Display* display, Time time)
+{
+	WINPR_UNUSED(display);
+	WINPR_UNUSED(time);
+	return 1;
+}
+
+int XUngrabPointer(Display* display, Time time)
+{
+	WINPR_UNUSED(display);
+	WINPR_UNUSED(time);
+	return 1;
+}
+
+BOOL freerdp_input_send_keyboard_event_ex(rdpInput* input, BOOL down, BOOL repeat,
+                                          UINT32 rdp_scancode)
+{
+	WINPR_UNUSED(input);
+	WINPR_UNUSED(repeat);
+	WINPR_UNUSED(rdp_scancode);
+	if (!down)
+		keyReleases++;
+	return TRUE;
 }
 
 #ifdef WITH_XEXT
@@ -622,14 +648,23 @@ static BOOL test_native_moves(xfContext* xfc, XConfigureEvent* event)
 	appWindow.local_move.state = LMS_STARTING;
 	appWindow.local_move.direction = NET_WM_MOVERESIZE_MOVE;
 	XEvent input = { 0 };
-	const int incidental[] = { MotionNotify, EnterNotify, LeaveNotify,  FocusIn,
-		                       FocusOut,     ButtonPress, ClientMessage };
+	const int incidental[] = { MotionNotify, EnterNotify, LeaveNotify, ButtonPress, ClientMessage };
 	for (size_t i = 0; i < ARRAYSIZE(incidental); i++)
 	{
 		input.type = incidental[i];
 		CHECK(xf_event_suppress_events(xfc, &appWindow, &input));
 		CHECK(appWindow.local_move.state == LMS_STARTING && releases == 0);
 	}
+	const int grabModes[] = { NotifyGrab, NotifyUngrab };
+	for (size_t i = 0; i < ARRAYSIZE(grabModes); i++)
+	{
+		XEvent grab = { .xfocus = { .type = FocusOut, .mode = grabModes[i] } };
+		CHECK(xf_event_suppress_events(xfc, &appWindow, &grab));
+		grab.xfocus.type = FocusIn;
+		CHECK(xf_event_suppress_events(xfc, &appWindow, &grab));
+		CHECK(appWindow.local_move.state == LMS_STARTING && releases == 0);
+	}
+	input.type = 0;
 	input.type = ConfigureNotify;
 	CHECK(!xf_event_suppress_events(xfc, &appWindow, &input));
 	CHECK(appWindow.local_move.state == LMS_ACTIVE);
@@ -2324,6 +2359,66 @@ out:
 	return result;
 }
 
+static BOOL test_focus_during_move(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	freerdp instance = { .context = &xfc->common.context };
+	rdpInput input = WINPR_C_ARRAY_INIT;
+	rdpInput* savedInput = xfc->common.context.input;
+	const RAIL_LOCALMOVESIZE_ORDER end = { .windowId = (UINT32)appWindow.windowId };
+	const KeyCode shift = 50;
+	xfc->common.context.input = &input;
+	xfc->X11_KEYCODE_TO_VIRTUAL_SCANCODE[shift] = RDP_SCANCODE_LSHIFT;
+	xfc->KeyboardState[shift] = TRUE;
+	xfc->focused = TRUE;
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_MOVE };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	pointerMask = Button1Mask;
+	const unsigned before = releases;
+
+	/* The WM's own move grab belongs to the gesture: held keys stay down. */
+	XEvent focus = { .xfocus = {
+		                 .type = FocusOut, .window = appWindow.handle, .mode = NotifyGrab } };
+	CHECK(xf_event_process(&instance, &focus));
+	focus.xfocus.type = FocusIn;
+	focus.xfocus.mode = NotifyUngrab;
+	CHECK(xf_event_process(&instance, &focus));
+	CHECK(xfc->focused && xfc->KeyboardState[shift] && keyReleases == 0);
+	CHECK(appWindow.local_move.state == LMS_ACTIVE && releases == before);
+
+	/* A genuine focus change reaches the normal focus and keyboard handling. */
+	focus.xfocus.type = FocusOut;
+	focus.xfocus.mode = NotifyNormal;
+	CHECK(xf_event_process(&instance, &focus));
+	CHECK(!xfc->focused && !xfc->KeyboardState[shift] && keyReleases == 1);
+	CHECK(appWindow.local_move.state == LMS_ACTIVE && releases == before);
+	focus.xfocus.type = FocusIn;
+	CHECK(xf_event_process(&instance, &focus));
+	CHECK(xfc->focused && appWindow.local_move.state == LMS_ACTIVE && releases == before);
+
+	/* It still detects a release consumed by the WM, exactly once. */
+	pointerMask = 0;
+	focus.xfocus.type = FocusOut;
+	focus.xfocus.mode = NotifyWhileGrabbed;
+	CHECK(xf_event_process(&instance, &focus));
+	CHECK(!xfc->focused && releases == before + 1);
+	CHECK(appWindow.local_move.state == LMS_TERMINATING);
+	focus.xfocus.type = FocusIn;
+	focus.xfocus.mode = NotifyNormal;
+	CHECK(xf_event_process(&instance, &focus));
+	CHECK(xfc->focused && releases == before + 1 && keyReleases == 1);
+	CHECK(complete_server_move(xfc, &end) == CHANNEL_RC_OK);
+	CHECK(appWindow.local_move.state == LMS_NOT_ACTIVE);
+	result = TRUE;
+out:
+	xfc->common.context.input = savedInput;
+	xfc->KeyboardState[shift] = FALSE;
+	xfc->X11_KEYCODE_TO_VIRTUAL_SCANCODE[shift] = 0;
+	pointerMask = 0;
+	return result;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2442,6 +2537,7 @@ int main(int argc, char* argv[])
 			{ "idle-deadline", test_owned_geometry_deadline },
 			{ "mouse-modifiers", test_mouse_modifier_balance },
 			{ "invalid-mode", test_unknown_move_type },
+			{ "focus-during-move", test_focus_during_move },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */

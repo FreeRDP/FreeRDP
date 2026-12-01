@@ -923,7 +923,7 @@ BOOL xf_rail_adjust_position(xfContext* xfc, xfAppWindow* appWindow, BOOL* redra
 	return TRUE;
 }
 
-BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int button, BOOL positioned, int rootX,
+BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positioned, int rootX,
                                int rootY, BOOL* handled)
 {
 	*handled = FALSE;
@@ -940,7 +940,7 @@ BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int button, BOOL positi
 	{
 		/* A WM ungrab and the selected input path may report the same release.
 		 * A new press starts a different physical gesture and must pass. */
-		*handled = (type == ButtonRelease) && (button == Button1);
+		*handled = (type == ButtonRelease) && (detail == Button1);
 		if (type == ButtonPress)
 			xfc->xfRail->localMoveWindowId = 0;
 		goto out;
@@ -950,14 +950,16 @@ BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int button, BOOL positi
 		xfc->xfRail->localMoveWindowId = 0;
 		goto out;
 	}
+	/* WM grab transitions belong to the gesture. A genuine focus change still
+	 * needs normal focus, keyboard release and pointer ungrab handling. */
+	const BOOL focus = (type == FocusIn) || (type == FocusOut);
 	*handled = (type == MotionNotify) || (type == ButtonPress) || (type == ButtonRelease) ||
-	           (type == FocusIn) || (type == FocusOut);
+	           (focus && ((detail == NotifyGrab) || (detail == NotifyUngrab)));
 	if ((owner->local_move.direction == NET_WM_MOVERESIZE_MOVE_KEYBOARD) ||
 	    (owner->local_move.direction == NET_WM_MOVERESIZE_SIZE_KEYBOARD))
 		goto out;
-	BOOL release = (type == ButtonRelease) && (button == Button1);
-	if ((type == 0) || (type == MotionNotify) || (type == FocusIn) || (type == FocusOut) ||
-	    (release && !positioned))
+	BOOL release = (type == ButtonRelease) && (detail == Button1);
+	if ((type == 0) || (type == MotionNotify) || focus || (release && !positioned))
 	{
 		Window root = None;
 		Window child = None;

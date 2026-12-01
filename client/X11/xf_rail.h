@@ -244,8 +244,9 @@ BOOL xf_rail_update_configure_geometry(xfContext* xfc, xfAppWindow* appWindow,
 
 BOOL xf_rail_sync_configure_geometry(xfContext* xfc, xfAppWindow* appWindow);
 
+/* detail is the X11 button of a button event, or the mode of a focus event. */
 WINPR_ATTR_NODISCARD
-BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int button, BOOL positioned, int rootX,
+BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positioned, int rootX,
                                int rootY, BOOL* handled);
 
 WINPR_ATTR_NODISCARD
