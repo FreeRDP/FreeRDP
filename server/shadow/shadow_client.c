@@ -1498,9 +1498,11 @@ static UINT wrapRdpgfxSurfaceFrameCommand(rdpShadowEncoder* encoder, RdpgfxServe
 	WINPR_ASSERT(endFrame);
 
 	RDPGFX_START_FRAME_PDU start = *startFrame;
+	RDPGFX_END_FRAME_PDU end = *endFrame;
 	start.frameId = shadow_encoder_create_frame_id(encoder);
-	return IFCALLRESULT(CHANNEL_RC_OK, context->SurfaceFrameCommand, context, cmd, &start,
-	                    endFrame);
+	/* the client acknowledges the frame id of the EndFrame PDU */
+	end.frameId = start.frameId;
+	return IFCALLRESULT(CHANNEL_RC_OK, context->SurfaceFrameCommand, context, cmd, &start, &end);
 }
 
 #if defined(WITH_GFX_AZURE)
@@ -2081,7 +2083,6 @@ static BOOL shadow_client_send_surface_gfx(rdpShadowClient* client, const BYTE* 
 	GetSystemTime(&sTime);
 	cmdstart.timestamp = (UINT32)(sTime.wHour << 22U | sTime.wMinute << 16U | sTime.wSecond << 10U |
 	                              sTime.wMilliseconds);
-	cmdend.frameId = cmdstart.frameId;
 	cmd.surfaceId = client->surfaceId;
 	cmd.format = PIXEL_FORMAT_BGRX32;
 	cmd.left = nXSrc;
