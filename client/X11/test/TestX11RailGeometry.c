@@ -2687,6 +2687,35 @@ out:
 	return FALSE;
 }
 
+static BOOL test_backing_failure_guard(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	/* A completed move observes a new WM size whose backing cannot be allocated. */
+	reset_completion_fixture(xfc, 1001);
+	appWindow.configureGeometryPending = TRUE;
+	appWindow.backingRetryTime = 0;
+	appWindow.backingRetryDelay = 400;
+	currentWidth = 940;
+	pixmapFailure = TRUE;
+	xfc->focused = FALSE;
+	const unsigned allocations = pixmapAllocations;
+	flush_fixture_geometry(xfc);
+	/* The observed geometry is kept and the guard expires despite the failure. */
+	CHECK(appWindow.width == 940 && appWindow.configureGeometryPending);
+	CHECK(!appWindow.localMoveGeometryTime && pixmapAllocations == allocations + 1);
+	/* Retries follow the allocation backoff instead of the 50 ms gesture cadence. */
+	CHECK(appWindow.backingRetryDelay == 800 && appWindow.geometryQueued);
+	const UINT64 now = winpr_GetTickCount64NS();
+	CHECK(appWindow.geometryDeadline > now + 700ULL * 1000000ULL);
+	result = TRUE;
+out:
+	pixmapFailure = FALSE;
+	currentWidth = 500;
+	xfc->focused = TRUE;
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	return result;
+}
+
 static BOOL test_context_lifecycle(xfContext* xfc)
 {
 	BOOL result = FALSE;
@@ -2809,6 +2838,7 @@ int main(int argc, char* argv[])
 			{ "hidden-move-release", test_hidden_move_release },
 			{ "signed-visibility", test_signed_visibility_offsets },
 			{ "missing-move-end", test_missing_move_end },
+			{ "backing-failure-guard", test_backing_failure_guard },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */

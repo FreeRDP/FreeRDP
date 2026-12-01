@@ -630,11 +630,18 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 					(void)freerdp_abort_connect_context(&xfc->common.context);
 			}
 		}
-		else if ((!window->configureGeometryPending ||
-		          xf_rail_sync_configure_geometry(xfc, window)) &&
-		         (window->localMoveGeometryTime || window->decorations ||
-		          (xfc->focused && !window->rail_ignore_configure)))
-			(void)xf_rail_adjust_position(xfc, window, &redraw);
+		else
+		{
+			/* A failed backing replacement still records the observed geometry.
+			 * Its bounded retries must not keep the completion guard alive. */
+			const UINT64 observed = window->observedGeometryGeneration;
+			const BOOL geometry = !window->configureGeometryPending ||
+			                      xf_rail_sync_configure_geometry(xfc, window) ||
+			                      (observed != window->observedGeometryGeneration);
+			if (geometry && (window->localMoveGeometryTime || window->decorations ||
+			                 (xfc->focused && !window->rail_ignore_configure)))
+				(void)xf_rail_adjust_position(xfc, window, &redraw);
+		}
 		redraw |= window->surfaceStale && window->is_mapped;
 		if (window->is_mapped &&
 		    (window->configureGeometryPending || window->local_move.completionPending ||
