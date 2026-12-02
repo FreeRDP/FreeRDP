@@ -89,6 +89,7 @@ typedef struct
 typedef struct
 {
 	GENERIC_CHANNEL_CALLBACK base;
+	BOOL initialized;
 	CRITICAL_SECTION lock;
 	int socket;
 	HANDLE stopEvent;
@@ -355,11 +356,41 @@ static UINT rdaccess_on_data_received(IWTSVirtualChannelCallback* pChannelCallba
 	return CHANNEL_RC_OK;
 }
 
+static void rdaccess_channel_uninit(RDACCESS_CHANNEL_CALLBACK* callback)
+{
+	WINPR_ASSERT(callback);
+
+	if (!callback->initialized)
+		return;
+	callback->initialized = FALSE;
+
+	if (callback->thread)
+	{
+		(void)SetEvent(callback->stopEvent);
+		(void)WaitForSingleObject(callback->thread, INFINITE);
+		(void)CloseHandle(callback->thread);
+		callback->thread = nullptr;
+	}
+	if (callback->stopEvent)
+		(void)CloseHandle(callback->stopEvent);
+	callback->stopEvent = nullptr;
+	Stream_Free(callback->rx, TRUE);
+	callback->rx = nullptr;
+	if (callback->socket >= 0)
+		close(callback->socket);
+	callback->socket = -1;
+	DeleteCriticalSection(&callback->lock);
+}
+
 WINPR_ATTR_NODISCARD
 static UINT rdaccess_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 {
 	RDACCESS_CHANNEL_CALLBACK* callback = (RDACCESS_CHANNEL_CALLBACK*)pChannelCallback;
 	RDACCESS_PLUGIN* plugin = rdaccess_plugin(callback);
+
+	if (!InitializeCriticalSectionAndSpinCount(&callback->lock, 0))
+		return CHANNEL_RC_INITIALIZATION_ERROR;
+	callback->initialized = TRUE;
 
 	callback->socket = rdaccess_connect(plugin->socketPath);
 	if (callback->socket < 0)
@@ -371,29 +402,17 @@ static UINT rdaccess_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 
 	callback->rx = Stream_New(nullptr, RDACCESS_READ_BLOCK);
 	if (!callback->rx)
-		goto fail_stream;
-	if (!InitializeCriticalSectionAndSpinCount(&callback->lock, 0))
-		goto fail_lock;
+		goto fail;
 	callback->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 	if (!callback->stopEvent)
-		goto fail_event;
+		goto fail;
 	callback->thread = CreateThread(nullptr, 0, rdaccess_reader_thread, callback, 0, nullptr);
 	if (!callback->thread)
-		goto fail_thread;
+		goto fail;
 	return CHANNEL_RC_OK;
 
-fail_thread:
-	(void)CloseHandle(callback->stopEvent);
-	callback->stopEvent = nullptr;
-fail_event:
-	DeleteCriticalSection(&callback->lock);
-fail_lock:
-	Stream_Free(callback->rx, TRUE);
-	callback->rx = nullptr;
-fail_stream:
-	if (callback->socket >= 0)
-		close(callback->socket);
-	callback->socket = -1;
+fail:
+	rdaccess_channel_uninit(callback);
 	return CHANNEL_RC_INITIALIZATION_ERROR;
 }
 
@@ -401,20 +420,8 @@ WINPR_ATTR_NODISCARD
 static UINT rdaccess_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 {
 	RDACCESS_CHANNEL_CALLBACK* callback = (RDACCESS_CHANNEL_CALLBACK*)pChannelCallback;
-	WINPR_ASSERT(callback);
 
-	if (callback->thread)
-	{
-		(void)SetEvent(callback->stopEvent);
-		(void)WaitForSingleObject(callback->thread, INFINITE);
-		(void)CloseHandle(callback->thread);
-		(void)CloseHandle(callback->stopEvent);
-		DeleteCriticalSection(&callback->lock);
-		Stream_Free(callback->rx, TRUE);
-		if (callback->socket >= 0)
-			close(callback->socket);
-	}
-
+	rdaccess_channel_uninit(callback);
 	free(callback);
 	return CHANNEL_RC_OK;
 }
