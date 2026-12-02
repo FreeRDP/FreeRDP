@@ -1551,8 +1551,10 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 		else if (strncmp(VIDEO_DATA_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(VIDEO_DATA_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->VideoRedirection;
-		else if (strncmp(RDPECAM_DVC_CHANNEL_NAME, channel->channel_name,
-		                 sizeof(RDPECAM_DVC_CHANNEL_NAME)) == 0)
+		/* The per device channels have client chosen names that are only announced on the
+		 * enumerator channel, so filter that one. */
+		else if (strncmp(RDPECAM_CONTROL_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(RDPECAM_CONTROL_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->CameraRedirection;
 	}
 
