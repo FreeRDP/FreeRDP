@@ -257,7 +257,7 @@ namespace sdl_display_offsets
 		std::vector<SDL_DisplayID> next{ primary };
 		for (size_t i = 0; i < next.size(); i++)
 		{
-			const auto more = placeNeighbours(offsets, next[i], placed);
+			const auto more = placeNeighbours(offsets, next.at(i), placed);
 			next.insert(next.end(), more.begin(), more.end());
 		}
 	}
@@ -274,7 +274,7 @@ namespace sdl_display_offsets
 		}
 		for (size_t i = 0; i < ids.size(); i++)
 			for (size_t j = i + 1; j < ids.size(); j++)
-				if (overlap(offsets.at(ids[i]).second, offsets.at(ids[j]).second))
+				if (overlap(offsets.at(ids.at(i)).second, offsets.at(ids.at(j)).second))
 					return false;
 		if (ids.empty())
 			return true;
@@ -282,7 +282,7 @@ namespace sdl_display_offsets
 		std::vector<SDL_DisplayID> reached{ ids.front() };
 		for (size_t i = 0; i < reached.size(); i++)
 		{
-			const auto& a = offsets.at(reached[i]).second;
+			const auto& a = offsets.at(reached.at(i)).second;
 			for (const auto id : ids)
 			{
 				const auto& b = offsets.at(id).second;
