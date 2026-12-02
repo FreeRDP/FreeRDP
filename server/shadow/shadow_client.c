@@ -2147,9 +2147,9 @@ static BOOL shadow_client_send_surface_gfx(rdpShadowClient* client, const BYTE* 
 #endif
 	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteFxCodec) && (id != 0))
 	{
-		/* The RFX source image dims must be the whole surface: the tile grid
-		 * is aligned to absolute surface coordinates and edge tiles are
-		 * truncated at the surface bounds. */
+		/* The RFX source image dims must be those of the image pSrcData
+		 * points to (the surface, or its shared sub rect): the tile grid is
+		 * aligned to that origin and edge tiles are truncated at its bounds. */
 		return shadow_client_send_rfx(client, pSrcData, nSrcStep, SrcFormat, srcWidth, srcHeight,
 		                              &cmd, &cmdstart, &cmdend);
 	}
@@ -2730,6 +2730,10 @@ static BOOL shadow_client_send_surface_update(rdpShadowClient* client, SHADOW_GF
 	{
 		if (!region16_intersect_rect(&invalidRegion, &invalidRegion, &(server->subRect)))
 			goto out;
+
+		/* Only the shared part of the surface is the source image */
+		if (!rectangles_intersection(&surfaceRect, &(server->subRect), &surfaceRect))
+			goto out;
 	}
 
 	if (region16_is_empty(&invalidRegion))
@@ -2818,7 +2822,8 @@ static BOOL shadow_client_send_surface_update(rdpShadowClient* client, SHADOW_GF
 			ret = shadow_client_send_surface_gfx(
 			    client, pSrcData, nSrcStep, SrcFormat, fullframegfx ? 0 : (UINT16)nXSrc,
 			    fullframegfx ? 0 : (UINT16)nYSrc, (UINT16)nWidth, (UINT16)nHeight,
-			    (UINT16)surface->width, (UINT16)surface->height, &damage);
+			    (UINT16)(surfaceRect.right - surfaceRect.left),
+			    (UINT16)(surfaceRect.bottom - surfaceRect.top), &damage);
 		}
 		else
 		{
