@@ -1921,9 +1921,16 @@ BOOL rts_send_flow_control_ack_pdu(rdpRpc* rpc)
 	WLog_DBG(TAG, "Sending FlowControlAck RTS PDU");
 
 	BytesReceived = outChannel->BytesReceived;
-	AvailableWindow = outChannel->AvailableWindowAdvertised;
+
+	/* Only advertise the part of the receive window that is not occupied by data still unread
+	 * in the receive pipe. Advertising the full window every time would not limit the peer. */
+	const size_t unread = rpc_client_receive_pipe_used(rpc->client);
+	if (unread < outChannel->ReceiveWindow)
+		AvailableWindow = outChannel->ReceiveWindow - (UINT32)unread;
+
 	ChannelCookie = (BYTE*)&(outChannel->common.Cookie);
-	outChannel->ReceiverAvailableWindow = outChannel->AvailableWindowAdvertised;
+	outChannel->AvailableWindowAdvertised = AvailableWindow;
+	outChannel->ReceiverAvailableWindow = AvailableWindow;
 	buffer = Stream_New(nullptr, header.header.frag_length);
 
 	if (!buffer)
