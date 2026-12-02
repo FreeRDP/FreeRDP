@@ -419,6 +419,34 @@ static enum AVPixelFormat get_hwctx_image_format(H264_CONTEXT_LIBAVCODEC* sys, w
 	}
 }
 
+/* FFmpeg sets frames of pixFmt up from a device of this type for this decoder (its hw_configs):
+ * a format it offers without one comes back with no hwaccel behind it, and every picture fails
+ * (FFmpeg 8.1's HEVC decoder offers D3D11 frames under hevc_d3d11va but sets them up only with
+ * hevc_d3d11va2) */
+WINPR_ATTR_NODISCARD
+static BOOL decoder_has_hw_config(const AVCodec* codec, enum AVHWDeviceType type,
+                                  enum AVPixelFormat pixFmt)
+{
+	if (!codec)
+		return FALSE;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(58, 18, 100)
+	for (int i = 0;; i++)
+	{
+		const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
+		if (!config)
+			return FALSE;
+		if ((config->device_type == type) && (config->pix_fmt == pixFmt) &&
+		    ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0))
+			return TRUE;
+	}
+#else
+	/* no hw_configs to ask before FFmpeg 4.0 */
+	WINPR_UNUSED(type);
+	WINPR_UNUSED(pixFmt);
+	return TRUE;
+#endif
+}
+
 WINPR_ATTR_NODISCARD
 static const AVCodec* get_hwctx_codec(H264_CONTEXT_LIBAVCODEC* sys, wLog* log,
                                       enum AVHWDeviceType type)
@@ -1609,6 +1637,28 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 			WLog_Print(h264->log, WLOG_DEBUG,
 			           "Skipping hardware backed decoder (useHwDecoder=%s, type=%s)",
 			           bool_to_string(sys->useHwDecoder), av_hwdevice_get_type_name(sys->type));
+
+		if (sys->useHwDecoder && (sys->type != AV_HWDEVICE_TYPE_NONE))
+		{
+			const enum AVPixelFormat hwFmt = get_hwctx_image_format(sys, h264->log);
+			if (!decoder_has_hw_config(sys->codecDecoder, sys->type, hwFmt))
+			{
+				/* "FFmpeg has no d3d11va hwaccel for hevc d3d11 frames" */
+				char why[160] = WINPR_C_ARRAY_INIT;
+				(void)_snprintf(why, sizeof(why), "FFmpeg has no %s hwaccel for %s %s frames",
+				                av_hwdevice_get_type_name(sys->type), avcodec_get_name(codecId),
+				                av_get_pix_fmt_name(hwFmt) ? av_get_pix_fmt_name(hwFmt) : "?");
+#if defined(H264_WITH_D3D11VA)
+				if (sys->requireHw)
+				{
+					d3d11va_declined(h264->log, why);
+					goto EXCEPTION;
+				}
+#endif
+				WLog_Print(h264->log, WLOG_WARN, "%s, decoding in software", why);
+				sys->useHwDecoder = FALSE;
+			}
+		}
 
 		if (sys->useHwDecoder && (sys->type != AV_HWDEVICE_TYPE_NONE))
 		{
