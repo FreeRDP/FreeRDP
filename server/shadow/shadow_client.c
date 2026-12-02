@@ -1353,6 +1353,12 @@ static inline UINT32 rdpgfx_estimate_h264_avc420(RDPGFX_AVC420_BITMAP_STREAM* ha
 	       havc420->length;
 }
 
+WINPR_ATTR_NODISCARD
+static UINT wrapRdpgfxSurfaceFrameCommand(rdpShadowEncoder* encoder, RdpgfxServerContext* context,
+                                          const RDPGFX_SURFACE_COMMAND* cmd,
+                                          const RDPGFX_START_FRAME_PDU* startFrame,
+                                          const RDPGFX_END_FRAME_PDU* endFrame);
+
 #if defined(WITH_GFX_AV1)
 WINPR_ATTR_NODISCARD
 static BOOL shadow_client_av1_enabled(const rdpShadowClient* client)
@@ -1404,8 +1410,8 @@ static BOOL shadow_client_send_av1(rdpShadowClient* client, const BYTE* pSrcData
 		cmd->codecId = RDPGFX_CODECID_AV1;
 		cmd->extra = (void*)&avc420;
 
-		IFCALLRET(client->rdpgfx->SurfaceFrameCommand, error, client->rdpgfx, cmd, cmdstart,
-		          cmdend);
+		error =
+		    wrapRdpgfxSurfaceFrameCommand(client->encoder, client->rdpgfx, cmd, cmdstart, cmdend);
 		cmd->extra = nullptr;
 	}
 	free_h264_metablock(&avc420.meta);
@@ -1470,8 +1476,8 @@ static BOOL shadow_client_send_av2(rdpShadowClient* client, const BYTE* pSrcData
 		cmd->codecId = RDPGFX_CODECID_AV1;
 		cmd->extra = (void*)&avc420;
 
-		IFCALLRET(client->rdpgfx->SurfaceFrameCommand, error, client->rdpgfx, cmd, cmdstart,
-		          cmdend);
+		error =
+		    wrapRdpgfxSurfaceFrameCommand(client->encoder, client->rdpgfx, cmd, cmdstart, cmdend);
 		cmd->extra = nullptr;
 	}
 	free_h264_metablock(&avc420.meta);
@@ -1498,9 +1504,11 @@ static UINT wrapRdpgfxSurfaceFrameCommand(rdpShadowEncoder* encoder, RdpgfxServe
 	WINPR_ASSERT(endFrame);
 
 	RDPGFX_START_FRAME_PDU start = *startFrame;
+	RDPGFX_END_FRAME_PDU end = *endFrame;
 	start.frameId = shadow_encoder_create_frame_id(encoder);
-	return IFCALLRESULT(CHANNEL_RC_OK, context->SurfaceFrameCommand, context, cmd, &start,
-	                    endFrame);
+	/* the client acknowledges the frame id of the EndFrame PDU */
+	end.frameId = start.frameId;
+	return IFCALLRESULT(CHANNEL_RC_OK, context->SurfaceFrameCommand, context, cmd, &start, &end);
 }
 
 #if defined(WITH_GFX_AZURE)
@@ -1774,11 +1782,9 @@ static BOOL shadow_client_send_rfx(rdpShadowClient* client, const BYTE* pSrcData
 			/* Every tile of this frame is byte-identical to the last encoded
 			 * content: skip the whole frame (no surface command: StartFrame/
 			 * EndFrame are sent paired with SurfaceFrameCommand, so no
-			 * dangling frame semantics). Give the frame id back to the
-			 * encoder: skipped frames are never acknowledged by the client,
-			 * not returning it would permanently inflate the in-flight depth
-			 * and stall the preferred_fps backpressure. */
-			encoder->frameId--;
+			 * dangling frame semantics). The frame has no frame id yet:
+			 * wrapRdpgfxSurfaceFrameCommand assigns one only to a frame it
+			 * sends. */
 			Stream_Free(s, TRUE);
 			free(rects);
 			return TRUE;
@@ -2081,7 +2087,6 @@ static BOOL shadow_client_send_surface_gfx(rdpShadowClient* client, const BYTE* 
 	GetSystemTime(&sTime);
 	cmdstart.timestamp = (UINT32)(sTime.wHour << 22U | sTime.wMinute << 16U | sTime.wSecond << 10U |
 	                              sTime.wMilliseconds);
-	cmdend.frameId = cmdstart.frameId;
 	cmd.surfaceId = client->surfaceId;
 	cmd.format = PIXEL_FORMAT_BGRX32;
 	cmd.left = nXSrc;
