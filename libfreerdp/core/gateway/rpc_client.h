@@ -57,6 +57,12 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL int rpc_client_receive_pipe_read(RpcClient* client, BYTE* buffer, size_t length);
 
 WINPR_ATTR_NODISCARD
+FREERDP_LOCAL size_t rpc_client_receive_pipe_used(RpcClient* client);
+
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rpc_client_update_receive_window(rdpRpc* rpc);
+
+WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rpc_client_write_call(rdpRpc* rpc, wStream* s, UINT16 opnum);
 
 FREERDP_LOCAL void rpc_client_free(RpcClient* client);
