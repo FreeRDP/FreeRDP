@@ -1183,14 +1183,14 @@ wStream* rdpewa_fido_get_authenticator_list(void)
 
 	fido_dev_info_t* devlist = fido_dev_info_new(RDPEWA_MAX_DEVICES);
 	if (!devlist)
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 
 	size_t ndevs = 0;
 	int r = fido_dev_info_manifest(devlist, RDPEWA_MAX_DEVICES, &ndevs);
 	if (r != FIDO_OK || ndevs == 0)
 	{
 		fido_dev_info_free(&devlist, RDPEWA_MAX_DEVICES);
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 	}
 
 	/* Build CBOR array of authenticator maps per spec section 2.2.2.3 */
@@ -1305,7 +1305,7 @@ wStream* rdpewa_fido_get_credentials(rdpContext* context, const char* rpId)
 	if (!rpId || !rpId[0])
 	{
 		WLog_WARN(TAG, "GET_CREDENTIALS: no rpId provided");
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 	}
 
 	WLog_DBG(TAG, "GET_CREDENTIALS: querying credentials for rpId '%s'", rpId);
@@ -1315,7 +1315,7 @@ wStream* rdpewa_fido_get_credentials(rdpContext* context, const char* rpId)
 	RDPEWA_DEVICE_INFO devInfo = WINPR_C_ARRAY_INIT;
 	fido_dev_t* dev = rdpewa_fido_open_device(&devInfo, 0, &ndevs);
 	if (!dev)
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 
 	cbor_item_t* arr = cbor_new_definite_array(0);
 	if (!arr)

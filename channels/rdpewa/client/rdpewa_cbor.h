@@ -96,4 +96,12 @@ wStream* rdpewa_cbor_encode_simple_response(HRESULT hresult, UINT32 value);
 WINPR_ATTR_MALLOC(Stream_Free, 1)
 wStream* rdpewa_cbor_encode_hresult_response(HRESULT hresult);
 
+/** @brief Encode an S_OK response carrying an empty CBOR array (no authenticators or
+ *  credentials for GET_AUTHENTICATOR_LIST / GET_CREDENTIALS).
+ *
+ *  @return a new wStream on success (caller frees with Stream_Free(s, TRUE)), nullptr on failure
+ */
+WINPR_ATTR_MALLOC(Stream_Free, 1)
+wStream* rdpewa_cbor_encode_empty_array_response(void);
+
 #endif /* FREERDP_CHANNEL_RDPEWA_CLIENT_CBOR_H */
