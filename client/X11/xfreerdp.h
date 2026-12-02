@@ -218,6 +218,7 @@ struct xf_context
 	int attribs_mask;
 	XSetWindowAttributes attribs;
 	BOOL complex_regions;
+	BOOL detectable_autorepeat;
 	VIRTUAL_SCREEN vscreen;
 #if defined(CHANNEL_TSMF_CLIENT)
 	void* xv_context;
