@@ -19,6 +19,7 @@
     <string name="menu_delete">Delete</string>
     <string name="bookmark_export">Share</string>
     <string name="export_failed">Failed to share bookmark</string>
+    <string name="import_failed">Failed to open the .rdp file</string>
     <!-- Session menu items -->
     <string name="menu_sys_keyboard">Keyboard</string>
     <string name="menu_ext_keyboard">Function Keys</string>
