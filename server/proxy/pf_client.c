@@ -693,6 +693,9 @@ static void pf_client_post_disconnect(freerdp* instance)
 	/* Only close the connection if NLA fallback process is done */
 	if (!pc->allow_next_conn_failure)
 		proxy_data_abort_connect(pdata);
+
+	/* Ensure no more data is accessed from the server end */
+	proxy_data_set_client_context(pdata, nullptr);
 }
 
 WINPR_ATTR_NODISCARD
@@ -868,18 +871,16 @@ out:
 WINPR_ATTR_NODISCARD
 static DWORD WINAPI pf_client_thread_proc(pClientContext* pc)
 {
-	freerdp* instance = nullptr;
-	proxyData* pdata = nullptr;
 	DWORD nCount = 0;
 	DWORD status = 0;
 	HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(pc);
 
-	instance = pc->cctx.context.instance;
+	freerdp* instance = pc->cctx.context.instance;
 	WINPR_ASSERT(instance);
 
-	pdata = pc->pdata;
+	proxyData* pdata = pc->pdata;
 	WINPR_ASSERT(pdata);
 	/*
 	 * during redirection, freerdp's abort event might be overridden (reset) by the library, after
@@ -950,6 +951,7 @@ static DWORD WINAPI pf_client_thread_proc(pClientContext* pc)
 
 end:
 	(void)pf_modules_run_hook(pdata->module, HOOK_TYPE_CLIENT_UNINIT_CONNECT, pdata, pc);
+	proxy_data_set_client_context(pdata, nullptr);
 
 	return 0;
 }
