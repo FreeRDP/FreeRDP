@@ -460,6 +460,8 @@ static char* rdaccess_socket_path(const ADDIN_ARGV* args, const RDACCESS_CHANNEL
 		{
 			free(path);
 			path = _strdup(&arg[optlen]);
+			if (!path)
+				return nullptr;
 		}
 	}
 
