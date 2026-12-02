@@ -1231,9 +1231,11 @@ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1cursor_1event(
 }
 
 static jboolean android_push_clipboard_event(freerdp* inst, const void* data, size_t data_length,
-                                             const char* mimeType)
+                                             const char* mimeType, const char* html,
+                                             size_t html_length)
 {
-	ANDROID_EVENT* event = (ANDROID_EVENT*)android_event_clipboard_new(data, data_length, mimeType);
+	ANDROID_EVENT* event =
+	    (ANDROID_EVENT*)android_event_clipboard_new(data, data_length, mimeType, html, html_length);
 	if (!event)
 		return JNI_FALSE;
 	if (!android_push_event(inst, event))
@@ -1254,13 +1256,33 @@ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1clipboard_1data(
 	freerdp* inst = (freerdp*)instance;
 	const char* data = jdata != nullptr ? (*env)->GetStringUTFChars(env, jdata, nullptr) : nullptr;
 	const size_t data_length = data ? (*env)->GetStringUTFLength(env, jdata) : 0;
-	jboolean ret =
-	    android_push_clipboard_event(inst, data, data_length, "text/plain;charset=utf-8");
+	jboolean ret = android_push_clipboard_event(inst, data, data_length, "text/plain;charset=utf-8",
+	                                            nullptr, 0);
 	WLog_DBG(TAG, "send_clipboard_data: (%s)", data);
 
 	if (data)
 		(*env)->ReleaseStringUTFChars(env, jdata, data);
 
+	return ret;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1clipboard_1html_1data(
+    JNIEnv* env, jclass cls, jlong instance, jstring jtext, jstring jhtml)
+{
+	WINPR_UNUSED(cls);
+	freerdp* inst = (freerdp*)instance;
+	const char* text = jtext ? (*env)->GetStringUTFChars(env, jtext, nullptr) : nullptr;
+	const char* html = jhtml ? (*env)->GetStringUTFChars(env, jhtml, nullptr) : nullptr;
+	const size_t text_length = text ? (size_t)(*env)->GetStringUTFLength(env, jtext) : 0;
+	const size_t html_length = html ? (size_t)(*env)->GetStringUTFLength(env, jhtml) : 0;
+	const jboolean ret = android_push_clipboard_event(
+	    inst, text, text_length, "text/plain;charset=utf-8", html, html_length);
+
+	if (html)
+		(*env)->ReleaseStringUTFChars(env, jhtml, html);
+	if (text)
+		(*env)->ReleaseStringUTFChars(env, jtext, text);
 	return ret;
 }
 
@@ -1288,7 +1310,7 @@ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1clipboard_1image
 	const char* mimeType = jmimeType ? (*env)->GetStringUTFChars(env, jmimeType, nullptr) : nullptr;
 	jboolean ret = JNI_FALSE;
 	if (android_is_image_mime_supported(mimeType))
-		ret = android_push_clipboard_event(inst, data, (size_t)data_length, mimeType);
+		ret = android_push_clipboard_event(inst, data, (size_t)data_length, mimeType, nullptr, 0);
 
 	if (mimeType)
 		(*env)->ReleaseStringUTFChars(env, jmimeType, mimeType);
