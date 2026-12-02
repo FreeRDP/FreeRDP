@@ -449,10 +449,7 @@ android_cliprdr_server_format_data_response(CliprdrClientContext* cliprdr,
 	uint32_t size = formatDataResponse->common.dataLen;
 
 	ClipboardLock(afc->clipboard);
-	UINT32 formatId = format->formatId;
-	if (format->formatName)
-		formatId = ClipboardRegisterFormat(afc->clipboard, format->formatName);
-
+	const UINT32 formatId = format->formatId;
 	const BOOL set =
 	    ClipboardSetData(afc->clipboard, formatId, formatDataResponse->requestedFormatData, size);
 	ClipboardUnlock(afc->clipboard);
