@@ -41,6 +41,7 @@
 #endif
 
 #include "shadow.h"
+#include "shadow_bind.h"
 #include "shadow_cliprdr.h"
 
 #define TAG SERVER_TAG("shadow")
@@ -1025,36 +1026,27 @@ static DWORD WINAPI shadow_server_thread(LPVOID arg)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL open_port(rdpShadowServer* server, char* address)
+static BOOL open_port(rdpShadowServer* server, const char* address)
 {
-	BOOL status = 0;
-	char* modaddr = address;
-
-	if (modaddr)
+	/* no address: every interface */
+	char host[256] = WINPR_C_ARRAY_INIT;
+	if (address && !shadow_bind_address_host(address, host, sizeof(host)))
 	{
-		if (modaddr[0] == '[')
-		{
-			char* end = strchr(address, ']');
-			if (!end)
-			{
-				WLog_ERR(TAG, "Could not parse bind-address %s", address);
-				return -1;
-			}
-			*end++ = '\0';
-			if (strlen(end) > 0)
-			{
-				WLog_ERR(TAG, "Excess data after IPv6 address: '%s'", end);
-				return -1;
-			}
-			modaddr++;
-		}
+		WLog_ERR(TAG,
+		         "bind-address '%s': not an address (an IPv6 one is [<address>], nothing after "
+		         "the ])",
+		         address);
+		return FALSE;
 	}
-	status = server->listener->Open(server->listener, modaddr, (UINT16)server->port);
 
+	const BOOL status =
+	    server->listener->Open(server->listener, address ? host : nullptr, (UINT16)server->port);
 	if (!status)
 	{
 		WLog_ERR(TAG,
-		         "Problem creating TCP listener. (Port already used or insufficient permissions?)");
+		         "Problem creating TCP listener on %s port %" PRIu32
+		         " (Port already used or insufficient permissions?)",
+		         address ? address : "every address", server->port);
 	}
 
 	return status;
