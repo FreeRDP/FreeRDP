@@ -3217,7 +3217,12 @@ static int tsg_read(rdpTsg* tsg, BYTE* data, size_t length)
 		}
 
 		if (status > 0)
+		{
+			/* the data just read may have made room for the receive window to reopen */
+			if (!rpc_client_update_receive_window(rpc))
+				return -1;
 			break;
+		}
 
 		if (transport_get_blocking(rpc->transport))
 		{

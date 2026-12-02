@@ -44,6 +44,11 @@
 
 #define TAG FREERDP_TAG("core.gateway.rpc")
 
+/* Limit for unread data in the receive pipe, in receive windows.
+ * A peer that honours flow control fills at most one window per OUT channel, and there are two
+ * of those while a channel is recycled. Twice that only comes from a peer ignoring the window. */
+#define RPC_RECEIVE_PIPE_MAX_WINDOWS 4
+
 WINPR_ATTR_NODISCARD
 static const char* rpc_client_state_str(RPC_CLIENT_STATE state)
 {
@@ -181,6 +186,38 @@ int rpc_client_receive_pipe_read(RpcClient* client, BYTE* buffer, size_t length)
 	if (status > INT_MAX)
 		return -1;
 	return (int)status;
+}
+
+size_t rpc_client_receive_pipe_used(RpcClient* client)
+{
+	WINPR_ASSERT(client);
+
+	EnterCriticalSection(&(client->PipeLock));
+	const size_t used = ringbuffer_used(&(client->ReceivePipe));
+	LeaveCriticalSection(&(client->PipeLock));
+	return used;
+}
+
+BOOL rpc_client_update_receive_window(rdpRpc* rpc)
+{
+	WINPR_ASSERT(rpc);
+	WINPR_ASSERT(rpc->VirtualConnection);
+
+	const RpcOutChannel* outChannel = rpc->VirtualConnection->DefaultOutChannel;
+	WINPR_ASSERT(outChannel);
+
+	/* The window advertised to the peer is what the unread data in the receive pipe leaves of
+	 * it. Send a FlowControlAck once the peer has used up half of the window, but only if at
+	 * least half of it is free (again), so the window reopens as the pipe is drained. */
+	const UINT32 half = rpc->ReceiveWindow / 2;
+
+	if (outChannel->ReceiverAvailableWindow >= half)
+		return TRUE;
+
+	if (rpc_client_receive_pipe_used(rpc->client) > half)
+		return TRUE;
+
+	return rts_send_flow_control_ack_pdu(rpc);
 }
 
 static int rpc_client_transition_to_state(rdpRpc* rpc, RPC_CLIENT_STATE state)
@@ -400,14 +437,11 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 	{
 		rpc->VirtualConnection->DefaultOutChannel->BytesReceived += header.common.frag_length;
 		rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow -=
-		    header.common.frag_length;
+		    MIN(header.common.frag_length,
+		        rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow);
 
-		if (rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow <
-		    (rpc->ReceiveWindow / 2))
-		{
-			if (!rts_send_flow_control_ack_pdu(rpc))
-				goto fail;
-		}
+		if (!rpc_client_update_receive_window(rpc))
+			goto fail;
 
 		if (!rpc_get_stub_data_info(rpc, &header, &StubOffset, &StubLength))
 		{
@@ -502,6 +536,17 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 				goto fail;
 			if (!Stream_SetPosition(fragment, StubOffset))
 				goto fail;
+
+			const size_t unread = rpc_client_receive_pipe_used(rpc->client);
+			if (unread / RPC_RECEIVE_PIPE_MAX_WINDOWS >= rpc->ReceiveWindow)
+			{
+				WLog_Print(rpc->log, WLOG_ERROR,
+				           "peer ignores the receive window of %" PRIu32 " bytes, %" PRIuz
+				           " bytes are still unread",
+				           rpc->ReceiveWindow, unread);
+				goto fail;
+			}
+
 			if (rpc_client_receive_pipe_write(rpc->client, Stream_ConstPointer(fragment),
 			                                  StubLength) < 0)
 				goto fail;
