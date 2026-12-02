@@ -8,6 +8,9 @@ DEB_SDL3_SUPPORT=$(shell dpkg-query -s libsdl3-dev libsdl3-image-dev libsdl3-ttf
 # Older distributions have no libei-dev: the control file then installs libevdev-dev in its place,
 # nothing here uses that, and the Mutter shadow backend stays off.
 DEB_EI_SUPPORT=$(shell dpkg-query -s libei-dev 2>&1 >/dev/null; echo $$?)
+# The same holds for libsmb2-dev (not in Debian bookworm, Ubuntu 22.04 or 24.04): without it the
+# client has no /shadow option.
+DEB_SMB2_SUPPORT=$(shell dpkg-query -s libsmb2-dev 2>&1 >/dev/null; echo $$?)
 
 ifeq ($(DEB_FDK_SUPPORT),0)
 	AAC_SUPPORT = -DWITH_FDK_AAC=ON
@@ -21,6 +24,11 @@ ifeq ($(DEB_EI_SUPPORT),0)
 	MUTTER_SUPPORT = -DWITH_SHADOW_MUTTER=ON
 else
 	MUTTER_SUPPORT = -DWITH_SHADOW_MUTTER=OFF
+endif
+ifeq ($(DEB_SMB2_SUPPORT),0)
+	SMB2_SUPPORT = -DWITH_LIBSMB2=ON
+else
+	SMB2_SUPPORT = -DWITH_LIBSMB2=OFF
 endif
 SANITIZE_ADDRESS = -DWITH_SANITIZE_ADDRESS=ON
 
@@ -39,6 +47,7 @@ DEB_CMAKE_EXTRA_FLAGS := \
 						  $(AAC_SUPPORT) \
 						  $(SDL3_SUPPORT) \
 						  $(MUTTER_SUPPORT) \
+						  $(SMB2_SUPPORT) \
 						  $(SANITIZE_ADDRESS) \
 						  $(NULL)
 
