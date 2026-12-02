@@ -541,7 +541,8 @@ static BOOL rdp_write_extended_info_packet(rdpRdp* rdp, wStream* s)
 	else if (settings->IPv6Enabled)
 		clientAddressFamily = ADDRESS_FAMILY_INET6;
 
-	WCHAR* clientAddress = ConvertUtf8ToWCharAlloc(settings->ClientAddress, &cbClientAddress);
+	WCHAR* clientAddress =
+	    freerdp_settings_get_string_as_utf16(settings, FreeRDP_ClientAddress, &cbClientAddress);
 
 	if (cbClientAddress > (UINT16_MAX / sizeof(WCHAR)))
 	{
@@ -554,10 +555,11 @@ static BOOL rdp_write_extended_info_packet(rdpRdp* rdp, wStream* s)
 		cbClientAddress = (cbClientAddress + 1) * sizeof(WCHAR);
 		if (cbClientAddress > cbClientAddressMax)
 		{
+			const char* ca = freerdp_settings_get_string(settings, FreeRDP_ClientAddress);
 			WLog_WARN(TAG,
 			          "the client address %s [%" PRIuz "] exceeds the limit of %" PRIuz
 			          ", truncating.",
-			          settings->ClientAddress, cbClientAddress, cbClientAddressMax);
+			          ca, cbClientAddress, cbClientAddressMax);
 
 			clientAddress[(cbClientAddressMax / sizeof(WCHAR)) - 1] = '\0';
 			cbClientAddress = cbClientAddressMax;

@@ -1315,7 +1315,8 @@ static BOOL rpc_client_resolve_gateway(rdpSettings* settings, char** host, UINT1
 			return FALSE;
 
 		*host = freerdp_tcp_address_to_string(
-		    WINPR_PACKED_ALIGN_CAST(const struct sockaddr_storage*, result->ai_addr), nullptr);
+		    WINPR_PACKED_ALIGN_CAST(const struct sockaddr_storage*, result->ai_addr), nullptr,
+		    nullptr, 0);
 		freeaddrinfo(result);
 		return TRUE;
 	}
