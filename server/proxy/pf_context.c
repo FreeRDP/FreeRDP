@@ -73,6 +73,9 @@ static BOOL dyn_intercept(pServerContext* ps, const char* name)
 		return TRUE;
 	if (!cfg->AudioInput)
 		return TRUE;
+	/* Mouse input might also arrive via the ainput dynamic channel */
+	if (!cfg->Mouse)
+		return TRUE;
 	if (!cfg->Multitouch)
 		return TRUE;
 	if (!cfg->VideoRedirection)

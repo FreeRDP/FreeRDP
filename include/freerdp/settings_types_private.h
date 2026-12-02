@@ -227,7 +227,8 @@ struct rdp_settings
 	SETTINGS_DEPRECATED(ALIGN64 char* ClientAddress);    /* 769 */
 	SETTINGS_DEPRECATED(ALIGN64 char* ClientDir);        /* 770 */
 	SETTINGS_DEPRECATED(ALIGN64 UINT32 ClientSessionId); /* 771 */
-	UINT64 padding0832[832 - 772];                       /* 772 */
+	SETTINGS_DEPRECATED(ALIGN64 char* UserSpecifiedClientAddress); /* 772 */
+	UINT64 padding0832[832 - 773];                                 /* 773 */
 
 	/* Client Info (Auto Reconnection) */
 	SETTINGS_DEPRECATED(ALIGN64 BOOL AutoReconnectionEnabled);                     /* 832 */

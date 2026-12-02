@@ -679,7 +679,8 @@ const BIO_METHOD* BIO_s_buffered_socket(void)
 	return bio_methods;
 }
 
-char* freerdp_tcp_address_to_string(const struct sockaddr_storage* addr, BOOL* pIPv6)
+char* freerdp_tcp_address_to_string(const struct sockaddr_storage* addr, BOOL* pIPv6, char* buffer,
+                                    size_t len)
 {
 	char ipAddress[INET6_ADDRSTRLEN + 1] = WINPR_C_ARRAY_INIT;
 	const struct sockaddr_in6* sockaddr_ipv6 = (const struct sockaddr_in6*)addr;
@@ -719,6 +720,11 @@ char* freerdp_tcp_address_to_string(const struct sockaddr_storage* addr, BOOL* p
 		*pIPv6 = (sockaddr_ipv4->sin_family == AF_INET6);
 	}
 
+	if (buffer && (len > 0))
+	{
+		strncpy(buffer, ipAddress, MIN(len, ARRAYSIZE(ipAddress)));
+		return buffer;
+	}
 	return _strdup(ipAddress);
 }
 
@@ -735,8 +741,11 @@ static bool freerdp_tcp_get_ip_address(rdpSettings* settings, int sockfd)
 		return false;
 	if (getsockname(sockfd, (struct sockaddr*)&saddr, &length) != 0)
 		return false;
-	settings->ClientAddress = freerdp_tcp_address_to_string(&saddr, &settings->IPv6Enabled);
-	return settings->ClientAddress != nullptr;
+
+	char buffer[INET6_ADDRSTRLEN + 1] = WINPR_C_ARRAY_INIT;
+	const char* cac =
+	    freerdp_tcp_address_to_string(&saddr, &settings->IPv6Enabled, buffer, ARRAYSIZE(buffer));
+	return freerdp_settings_set_string(settings, FreeRDP_ClientAddress, cac);
 }
 
 char* freerdp_tcp_get_peer_address(SOCKET sockfd)
@@ -749,7 +758,7 @@ char* freerdp_tcp_get_peer_address(SOCKET sockfd)
 		return nullptr;
 	}
 
-	return freerdp_tcp_address_to_string(&saddr, nullptr);
+	return freerdp_tcp_address_to_string(&saddr, nullptr, nullptr, 0);
 }
 
 static int freerdp_uds_connect(const char* path)
@@ -1270,7 +1279,8 @@ static void log_connection_address(const char* hostname, struct addrinfo* addr)
 	WINPR_ASSERT(addr);
 
 	char* peerAddress = freerdp_tcp_address_to_string(
-	    WINPR_PACKED_ALIGN_CAST(const struct sockaddr_storage*, addr->ai_addr), nullptr);
+	    WINPR_PACKED_ALIGN_CAST(const struct sockaddr_storage*, addr->ai_addr), nullptr, nullptr,
+	    0);
 	if (peerAddress)
 		WLog_DBG(TAG, "resolved %s: try to connect to %s", hostname, peerAddress);
 	free(peerAddress);

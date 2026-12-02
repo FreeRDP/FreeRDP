@@ -3180,6 +3180,9 @@ const char* freerdp_settings_get_string(WINPR_ATTR_UNUSED const rdpSettings* set
 		case FreeRDP_TransportDumpFile:
 			return settings->TransportDumpFile;
 
+		case FreeRDP_UserSpecifiedClientAddress:
+			return settings->UserSpecifiedClientAddress;
+
 		case FreeRDP_UserSpecifiedServerName:
 			return settings->UserSpecifiedServerName;
 
@@ -3529,6 +3532,9 @@ char* freerdp_settings_get_string_writable(rdpSettings* settings, FreeRDP_Settin
 
 		case FreeRDP_TransportDumpFile:
 			return settings->TransportDumpFile;
+
+		case FreeRDP_UserSpecifiedClientAddress:
+			return settings->UserSpecifiedClientAddress;
 
 		case FreeRDP_UserSpecifiedServerName:
 			return settings->UserSpecifiedServerName;
@@ -3891,6 +3897,9 @@ BOOL freerdp_settings_set_string_(WINPR_ATTR_UNUSED rdpSettings* settings,
 
 		case FreeRDP_TransportDumpFile:
 			return update_string_(&settings->TransportDumpFile, cnv.c, len);
+
+		case FreeRDP_UserSpecifiedClientAddress:
+			return update_string_(&settings->UserSpecifiedClientAddress, cnv.c, len);
 
 		case FreeRDP_UserSpecifiedServerName:
 			return update_string_(&settings->UserSpecifiedServerName, cnv.c, len);
@@ -4274,6 +4283,9 @@ BOOL freerdp_settings_set_string_copy_(WINPR_ATTR_UNUSED rdpSettings* settings,
 
 		case FreeRDP_TransportDumpFile:
 			return update_string_copy_(&settings->TransportDumpFile, cnv.cc, len, cleanup);
+
+		case FreeRDP_UserSpecifiedClientAddress:
+			return update_string_copy_(&settings->UserSpecifiedClientAddress, cnv.cc, len, cleanup);
 
 		case FreeRDP_UserSpecifiedServerName:
 			return update_string_copy_(&settings->UserSpecifiedServerName, cnv.cc, len, cleanup);

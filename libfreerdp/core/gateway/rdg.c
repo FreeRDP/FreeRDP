@@ -143,6 +143,11 @@ struct rdp_rdg
 	 * without losing it, and the next read goes on from there (rdg_read_data_packet). */
 	BYTE nextHeader[8];
 	size_t nextHeaderLengthRead;
+	/* The same for what follows the header: the payload of a control packet or the length field of
+	 * a data packet. */
+	wStream* nextControlPayload;
+	BYTE nextDataLength[2];
+	size_t nextDataLengthRead;
 };
 
 enum
@@ -1886,59 +1891,57 @@ static BOOL rdg_process_unknown_packet(rdpRdg* rdg, int type)
 	return TRUE;
 }
 
+/* Returns -1 on failure, 0 if the packet did not arrive completely yet (call again once there is
+ * more to read) and 1 if the packet was processed. */
 WINPR_ATTR_NODISCARD
-static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength)
+static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength)
 {
 	wStream* s = nullptr;
-	size_t readCount = 0;
 	int status = 0;
 	size_t payloadSize = packetLength - sizeof(RdgPacketHeader);
 
 	if (packetLength < sizeof(RdgPacketHeader))
-		return FALSE;
+		return -1;
 
 	// NOLINTNEXTLINE(bugprone-sizeof-expression)
 	WINPR_ASSERT(sizeof(RdgPacketHeader) < INT_MAX);
 
 	if (payloadSize)
 	{
-		s = Stream_New(nullptr, payloadSize);
+		if (payloadSize > INT_MAX)
+			return -1;
 
+		/* This runs below a BIO read callback with the lock of the RDP session's TLS layer held, so
+		 * never wait for the rest of the payload here: keep what has arrived in rdg (released in
+		 * rdg_free if the packet never completes) and go on with the next read. */
+		if (!rdg->nextControlPayload)
+			rdg->nextControlPayload = Stream_New(nullptr, payloadSize);
+
+		s = rdg->nextControlPayload;
 		if (!s)
-			return FALSE;
+			return -1;
 
-		while (readCount < payloadSize)
+		while (Stream_GetPosition(s) < payloadSize)
 		{
 			if (rdg_shall_abort(rdg))
-			{
-				Stream_Free(s, TRUE);
-				return FALSE;
-			}
+				return -1;
+
 			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, Stream_Pointer(s),
-			                         payloadSize - readCount, &rdg->transferEncoding);
+			                         payloadSize - Stream_GetPosition(s), &rdg->transferEncoding);
 
 			if (status <= 0)
 			{
 				if (!BIO_should_retry(rdg->tlsOut->bio))
-				{
-					Stream_Free(s, TRUE);
-					return FALSE;
-				}
+					return -1;
 
-				BIO_wait_read(rdg->tlsOut->bio, 50);
-				continue;
+				return 0;
 			}
 
-			Stream_Seek(s, (size_t)status);
-			readCount += (size_t)status;
-
-			if (readCount > INT_MAX)
-			{
-				Stream_Free(s, TRUE);
-				return FALSE;
-			}
+			if (!Stream_SafeSeek(s, (size_t)status))
+				return -1;
 		}
 
+		rdg->nextControlPayload = nullptr;
 		Stream_ResetPosition(s);
 	}
 
@@ -1949,7 +1952,7 @@ static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLengt
 			{
 				WLog_Print(rdg->log, WLOG_ERROR,
 				           "PKT_TYPE_CLOSE_CHANNEL requires payload but none was sent");
-				return FALSE;
+				return -1;
 			}
 			EnterCriticalSection(&rdg->writeSection);
 			status = rdg_process_close_packet(rdg, s);
@@ -1967,7 +1970,7 @@ static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLengt
 			{
 				WLog_Print(rdg->log, WLOG_ERROR,
 				           "PKT_TYPE_SERVICE_MESSAGE requires payload but none was sent");
-				return FALSE;
+				return -1;
 			}
 			status = rdg_process_service_message(rdg, s);
 			break;
@@ -1979,14 +1982,13 @@ static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLengt
 	}
 
 	Stream_Free(s, TRUE);
-	return status;
+	return status ? 1 : -1;
 }
 
 WINPR_ATTR_NODISCARD
 static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 {
 	RdgPacketHeader header = WINPR_C_ARRAY_INIT;
-	size_t readCount = 0;
 	size_t readSize = 0;
 	int status = 0;
 
@@ -2030,35 +2032,39 @@ static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 		{
 			status = rdg_process_control_packet(rdg, header.type, header.packetLength);
 
-			if (!status)
-				return -1;
+			/* the header is still needed as long as the packet is incomplete */
+			if (status <= 0)
+				return status;
 
 			rdg->nextHeaderLengthRead = 0;
 			return 0;
 		}
 
-		readCount = 0;
-
-		while (readCount < 2)
+		while (rdg->nextDataLengthRead < sizeof(rdg->nextDataLength))
 		{
 			if (rdg_shall_abort(rdg))
 				return -1;
-			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context,
-			                         (BYTE*)(&rdg->packetRemainingCount) + readCount, 2 - readCount,
-			                         &rdg->transferEncoding);
+			status = rdg_socket_read(
+			    rdg->tlsOut->bio, rdg->context, &rdg->nextDataLength[rdg->nextDataLengthRead],
+			    sizeof(rdg->nextDataLength) - rdg->nextDataLengthRead, &rdg->transferEncoding);
 
 			if (status <= 0)
 			{
 				if (!BIO_should_retry(rdg->tlsOut->bio))
 					return -1;
 
-				BIO_wait_read(rdg->tlsOut->bio, 50);
-				continue;
+				/* header and partial length stay in rdg for the next read */
+				return 0;
 			}
 
-			readCount += (size_t)status;
+			if ((size_t)status > sizeof(rdg->nextDataLength) - rdg->nextDataLengthRead)
+				return -1;
+			rdg->nextDataLengthRead += (size_t)status;
 		}
 
+		WINPR_STATIC_ASSERT(sizeof(rdg->packetRemainingCount) == sizeof(rdg->nextDataLength));
+		memcpy(&rdg->packetRemainingCount, rdg->nextDataLength, sizeof(rdg->nextDataLength));
+		rdg->nextDataLengthRead = 0;
 		rdg->nextHeaderLengthRead = 0;
 	}
 
@@ -2398,6 +2404,7 @@ void rdg_free(rdpRdg* rdg)
 	smartcardCertInfo_Free(rdg->smartcard);
 
 	websocket_context_free(rdg->transferEncoding.websocket);
+	Stream_Free(rdg->nextControlPayload, TRUE);
 
 	free(rdg);
 }

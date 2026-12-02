@@ -6032,6 +6032,12 @@ static int parse_command_line(rdpSettings* settings, const COMMAND_LINE_ARGUMENT
 			if (!freerdp_settings_set_uint64(settings, FreeRDP_ParentWindowId, (UINT64)val))
 				return fail_at(arg, COMMAND_LINE_ERROR);
 		}
+		CommandLineSwitchCase(arg, "client-address")
+		{
+			if (!freerdp_settings_set_string(settings, FreeRDP_UserSpecifiedClientAddress,
+			                                 arg->Value))
+				return fail_at(arg, COMMAND_LINE_ERROR);
+		}
 		CommandLineSwitchCase(arg, "client-build-number")
 		{
 			const int rc =
