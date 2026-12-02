@@ -294,7 +294,6 @@ static UINT audin_server_recv_format_change(audin_server_context* context, wStre
 
 static DWORD WINAPI audin_server_thread_func(LPVOID arg)
 {
-	wStream* s = nullptr;
 	void* buffer = nullptr;
 	DWORD nCount = 0;
 	HANDLE events[8] = WINPR_C_ARRAY_INIT;
@@ -357,15 +356,6 @@ static DWORD WINAPI audin_server_thread_func(LPVOID arg)
 			break;
 	}
 
-	s = Stream_New(nullptr, 4096);
-
-	if (!s)
-	{
-		WLog_Print(audin->log, WLOG_ERROR, "Stream_New failed!");
-		error = CHANNEL_RC_NO_MEMORY;
-		goto out;
-	}
-
 	if (ready)
 	{
 		SNDIN_VERSION version = WINPR_C_ARRAY_INIT;
@@ -375,7 +365,7 @@ static DWORD WINAPI audin_server_thread_func(LPVOID arg)
 		if ((error = audin->context.SendVersion(&audin->context, &version)))
 		{
 			WLog_Print(audin->log, WLOG_ERROR, "SendVersion failed with error %" PRIu32 "!", error);
-			goto out_capacity;
+			goto out;
 		}
 	}
 
@@ -396,8 +386,6 @@ static DWORD WINAPI audin_server_thread_func(LPVOID arg)
 		if (status == WAIT_OBJECT_0)
 			break;
 
-		Stream_ResetPosition(s);
-
 		if (!WTSVirtualChannelRead(audin->audin_channel, 0, nullptr, 0, &BytesReturned))
 		{
 			WLog_Print(audin->log, WLOG_ERROR, "WTSVirtualChannelRead failed!");
@@ -408,8 +396,14 @@ static DWORD WINAPI audin_server_thread_func(LPVOID arg)
 		if (BytesReturned < 1)
 			continue;
 
-		if (!Stream_EnsureRemainingCapacity(s, BytesReturned))
+		wStream* s = Stream_New(nullptr, BytesReturned);
+
+		if (!s)
+		{
+			WLog_Print(audin->log, WLOG_ERROR, "Stream_New failed!");
+			error = CHANNEL_RC_NO_MEMORY;
 			break;
+		}
 
 		const ULONG len = WINPR_ASSERTING_INT_CAST(ULONG, Stream_Capacity(s));
 		if (WTSVirtualChannelRead(audin->audin_channel, 0, Stream_BufferAs(s, char), len,
@@ -417,66 +411,56 @@ static DWORD WINAPI audin_server_thread_func(LPVOID arg)
 		{
 			WLog_Print(audin->log, WLOG_ERROR, "WTSVirtualChannelRead failed!");
 			error = ERROR_INTERNAL_ERROR;
-			break;
 		}
-
-		if (BytesReturned > len)
+		else if (BytesReturned > len)
 		{
 			WLog_Print(audin->log, WLOG_ERROR,
 			           "WTSVirtualChannelRead returned an invalid length, got %" PRIu32
 			           ", but limit is %" PRIu32,
 			           BytesReturned, len);
 			error = ERROR_INTERNAL_ERROR;
-			break;
 		}
-
-		if (!Stream_SetLength(s, BytesReturned))
-		{
+		else if (!Stream_SetLength(s, BytesReturned))
 			error = ERROR_INTERNAL_ERROR;
-			break;
-		}
-
-		if (!Stream_CheckAndLogRequiredLengthWLog(audin->log, s, SNDIN_HEADER_SIZE))
-		{
+		else if (!Stream_CheckAndLogRequiredLengthWLog(audin->log, s, SNDIN_HEADER_SIZE))
 			error = ERROR_INTERNAL_ERROR;
-			break;
-		}
-
-		Stream_Read_UINT8(s, header.MessageId);
-
-		switch (header.MessageId)
+		else
 		{
-			case MSG_SNDIN_VERSION:
-				error = audin_server_recv_version(&audin->context, s, &header);
-				break;
-			case MSG_SNDIN_FORMATS:
-				error = audin_server_recv_formats(&audin->context, s, &header);
-				break;
-			case MSG_SNDIN_OPEN_REPLY:
-				error = audin_server_recv_open_reply(&audin->context, s, &header);
-				break;
-			case MSG_SNDIN_DATA_INCOMING:
-				error = audin_server_recv_data_incoming(&audin->context, s, &header);
-				break;
-			case MSG_SNDIN_DATA:
-				error = audin_server_recv_data(&audin->context, s, &header);
-				break;
-			case MSG_SNDIN_FORMATCHANGE:
-				error = audin_server_recv_format_change(&audin->context, s, &header);
-				break;
-			default:
-				WLog_Print(audin->log, WLOG_ERROR,
-				           "audin_server_thread_func: unknown or invalid MessageId %" PRIu8 "",
-				           header.MessageId);
-				error = ERROR_INVALID_DATA;
-				break;
+			Stream_Read_UINT8(s, header.MessageId);
+
+			switch (header.MessageId)
+			{
+				case MSG_SNDIN_VERSION:
+					error = audin_server_recv_version(&audin->context, s, &header);
+					break;
+				case MSG_SNDIN_FORMATS:
+					error = audin_server_recv_formats(&audin->context, s, &header);
+					break;
+				case MSG_SNDIN_OPEN_REPLY:
+					error = audin_server_recv_open_reply(&audin->context, s, &header);
+					break;
+				case MSG_SNDIN_DATA_INCOMING:
+					error = audin_server_recv_data_incoming(&audin->context, s, &header);
+					break;
+				case MSG_SNDIN_DATA:
+					error = audin_server_recv_data(&audin->context, s, &header);
+					break;
+				case MSG_SNDIN_FORMATCHANGE:
+					error = audin_server_recv_format_change(&audin->context, s, &header);
+					break;
+				default:
+					WLog_Print(audin->log, WLOG_ERROR,
+					           "audin_server_thread_func: unknown or invalid MessageId %" PRIu8 "",
+					           header.MessageId);
+					error = ERROR_INVALID_DATA;
+					break;
+			}
 		}
+		Stream_Free(s, TRUE);
 		if (error)
 			break;
 	}
 
-out_capacity:
-	Stream_Free(s, TRUE);
 out:
 	/* Detach the handle before closing it: a send in progress has returned by then, later
 	 * ones find no channel. */
