@@ -1802,7 +1802,7 @@ BOOL xf_setup_x11(xfContext* xfc)
 	{
 		Bool supported = False;
 		(void)XkbSetDetectableAutoRepeat(xfc->display, True, &supported);
-		xfc->detectable_autorepeat = supported ? TRUE : FALSE;
+		xfc->detectable_autorepeat = (supported != False);
 		if (!supported)
 			WLog_WARN(TAG, "detectable auto repeat not supported by the X server, guessing "
 			               "held keys from the event time");
