@@ -486,6 +486,7 @@ static const size_t string_list_indices[] = {
 	FreeRDP_TerminalDescriptor,
 	FreeRDP_TlsSecretsFile,
 	FreeRDP_TransportDumpFile,
+	FreeRDP_UserSpecifiedClientAddress,
 	FreeRDP_UserSpecifiedServerName,
 	FreeRDP_Username,
 	FreeRDP_WinSCardModule,
