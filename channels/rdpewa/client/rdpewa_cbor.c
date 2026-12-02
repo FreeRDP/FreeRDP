@@ -351,3 +351,14 @@ wStream* rdpewa_cbor_encode_hresult_response(HRESULT hresult)
 	Stream_Write_UINT32(s, (UINT32)hresult);
 	return s;
 }
+
+wStream* rdpewa_cbor_encode_empty_array_response(void)
+{
+	wStream* s = Stream_New(nullptr, 5);
+	if (!s)
+		return nullptr;
+
+	Stream_Write_UINT32(s, (UINT32)S_OK);
+	Stream_Write_UINT8(s, 0x80); /* CBOR array of length 0 */
+	return s;
+}
