@@ -247,6 +247,8 @@ PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, 
 		ev.total_size = currentPacketSize;
 
 		pClientContext* pc = proxy_data_get_client_context(pdata);
+		if (!pc)
+			return PF_CHANNEL_RESULT_ERROR;
 		if (!pc->sendChannelData)
 			return PF_CHANNEL_RESULT_ERROR;
 

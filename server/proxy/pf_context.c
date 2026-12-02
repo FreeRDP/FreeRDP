@@ -374,9 +374,9 @@ error:
 void proxy_data_set_client_context(proxyData* pdata, pClientContext* context)
 {
 	WINPR_ASSERT(pdata);
-	WINPR_ASSERT(context);
 	pdata->pc = (rdpContext*)context;
-	context->pdata = pdata;
+	if (context)
+		context->pdata = pdata;
 }
 
 pClientContext* proxy_data_get_client_context(proxyData* pdata)
