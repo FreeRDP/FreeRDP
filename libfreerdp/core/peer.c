@@ -714,12 +714,12 @@ static state_run_t peer_unexpected_client_message(rdpRdp* rdp, UINT32 flag)
 	return STATE_RUN_SUCCESS; /* we ignore this as per spec input PDU are already allowed */
 }
 
-/* Once a tunnel is offered, the Initiate Multitransport Response may arrive in any
- * finalization state. Failures handling this response must be preserved; other failures
- * in these states are ignored. */
+/* A PDU that was processed successfully but does not advance the finalization sequence
+ * (e.g. input or channel data) is ignored. Failures must be preserved: the PDU handlers
+ * (channel data, Initiate Multitransport Response, ...) rely on them ending the connection. */
 static state_run_t peer_unexpected_finalize_message(rdpRdp* rdp, state_run_t ret, UINT32 flag)
 {
-	if (state_run_failed(ret) && multitransport_server_response_failed(rdp->multitransport))
+	if (state_run_failed(ret))
 		return ret;
 	return peer_unexpected_client_message(rdp, flag);
 }
