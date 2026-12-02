@@ -31,6 +31,11 @@
  * http://msdn.microsoft.com/en-us/library/awbftdfh.aspx
  */
 
+typedef struct
+{
+	pEventHandlerInvoker invokers[MAX_EVENT_HANDLERS];
+} wEventTypeInvokers;
+
 struct s_wPubSub
 {
 	CRITICAL_SECTION lock;
@@ -39,6 +44,7 @@ struct s_wPubSub
 	size_t size;
 	size_t count;
 	wEventType* events;
+	wEventTypeInvokers* invokers;
 };
 
 /**
@@ -72,7 +78,7 @@ void PubSub_Unlock(wPubSub* pubSub)
 		LeaveCriticalSection(&pubSub->lock);
 }
 
-wEventType* PubSub_FindEventType(wPubSub* pubSub, const char* EventName)
+static wEventType* pubsub_find_event_type(wPubSub* pubSub, const char* EventName, size_t* pIndex)
 {
 	wEventType* event = nullptr;
 
@@ -83,11 +89,18 @@ wEventType* PubSub_FindEventType(wPubSub* pubSub, const char* EventName)
 		if (strcmp(pubSub->events[index].EventName, EventName) == 0)
 		{
 			event = &(pubSub->events[index]);
+			if (pIndex)
+				*pIndex = index;
 			break;
 		}
 	}
 
 	return event;
+}
+
+wEventType* PubSub_FindEventType(wPubSub* pubSub, const char* EventName)
+{
+	return pubsub_find_event_type(pubSub, EventName, nullptr);
 }
 
 void PubSub_AddEventTypes(wPubSub* pubSub, wEventType* events, size_t count)
@@ -112,11 +125,20 @@ void PubSub_AddEventTypes(wPubSub* pubSub, wEventType* events, size_t count)
 		wEventType* new_event = (wEventType*)realloc(pubSub->events, new_size * sizeof(wEventType));
 		if (!new_event)
 			goto fail;
-		pubSub->size = new_size;
 		pubSub->events = new_event;
+
+		wEventTypeInvokers* new_invokers =
+		    (wEventTypeInvokers*)realloc(pubSub->invokers, new_size * sizeof(wEventTypeInvokers));
+		if (!new_invokers)
+			goto fail;
+		ZeroMemory(&new_invokers[pubSub->size],
+		           (new_size - pubSub->size) * sizeof(wEventTypeInvokers));
+		pubSub->invokers = new_invokers;
+		pubSub->size = new_size;
 	}
 
 	CopyMemory(&pubSub->events[pubSub->count], events, count * sizeof(wEventType));
+	ZeroMemory(&pubSub->invokers[pubSub->count], count * sizeof(wEventTypeInvokers));
 	pubSub->count += count;
 
 fail:
@@ -124,27 +146,29 @@ fail:
 		PubSub_Unlock(pubSub);
 }
 
-int PubSub_Subscribe(wPubSub* pubSub, const char* EventName, ...)
+static int pubsub_subscribe_internal(wPubSub* pubSub, const char* EventName,
+                                     pEventHandler EventHandler, pEventHandlerInvoker invoker)
 {
 	wEventType* event = nullptr;
+	size_t eventIndex = 0;
 	int status = -1;
 	WINPR_ASSERT(pubSub);
-
-	va_list ap = WINPR_C_ARRAY_INIT;
-	va_start(ap, EventName);
-	pEventHandler EventHandler = va_arg(ap, pEventHandler);
 
 	if (pubSub->synchronized)
 		PubSub_Lock(pubSub);
 
-	event = PubSub_FindEventType(pubSub, EventName);
+	event = pubsub_find_event_type(pubSub, EventName, &eventIndex);
 
 	if (event)
 	{
 		status = 0;
 
 		if (event->EventHandlerCount < MAX_EVENT_HANDLERS)
-			event->EventHandlers[event->EventHandlerCount++] = EventHandler;
+		{
+			const size_t slot = event->EventHandlerCount++;
+			event->EventHandlers[slot] = EventHandler;
+			pubSub->invokers[eventIndex].invokers[slot] = invoker;
+		}
 		else
 			status = -1;
 	}
@@ -152,25 +176,48 @@ int PubSub_Subscribe(wPubSub* pubSub, const char* EventName, ...)
 	if (pubSub->synchronized)
 		PubSub_Unlock(pubSub);
 
-	va_end(ap);
 	return status;
 }
 
-int PubSub_Unsubscribe(wPubSub* pubSub, const char* EventName, ...)
+int PubSub_Subscribe(wPubSub* pubSub, const char* EventName, ...)
 {
-	wEventType* event = nullptr;
-	int status = -1;
 	WINPR_ASSERT(pubSub);
-	WINPR_ASSERT(EventName);
 
 	va_list ap = WINPR_C_ARRAY_INIT;
 	va_start(ap, EventName);
 	pEventHandler EventHandler = va_arg(ap, pEventHandler);
+	va_end(ap);
+
+	return pubsub_subscribe_internal(pubSub, EventName, EventHandler, nullptr);
+}
+
+int PubSub_SubscribeEx(wPubSub* pubSub, const char* EventName, const void* handler,
+                       size_t handlerSize, pEventHandlerInvoker invoker)
+{
+	pEventHandler EventHandler = nullptr;
+	WINPR_ASSERT(pubSub);
+	WINPR_ASSERT(EventName);
+
+	if (!handler || (handlerSize != sizeof(EventHandler)))
+		return -1;
+
+	memcpy((void*)&EventHandler, handler, sizeof(EventHandler));
+	return pubsub_subscribe_internal(pubSub, EventName, EventHandler, invoker);
+}
+
+static int pubsub_unsubscribe_internal(wPubSub* pubSub, const char* EventName,
+                                       pEventHandler EventHandler)
+{
+	wEventType* event = nullptr;
+	size_t eventIndex = 0;
+	int status = -1;
+	WINPR_ASSERT(pubSub);
+	WINPR_ASSERT(EventName);
 
 	if (pubSub->synchronized)
 		PubSub_Lock(pubSub);
 
-	event = PubSub_FindEventType(pubSub, EventName);
+	event = pubsub_find_event_type(pubSub, EventName, &eventIndex);
 
 	if (event)
 	{
@@ -185,6 +232,11 @@ int PubSub_Unsubscribe(wPubSub* pubSub, const char* EventName, ...)
 				MoveMemory((void*)&event->EventHandlers[index],
 				           (void*)&event->EventHandlers[index + 1],
 				           (MAX_EVENT_HANDLERS - index - 1) * sizeof(pEventHandler));
+				event->EventHandlers[MAX_EVENT_HANDLERS - 1] = nullptr;
+				MoveMemory((void*)&pubSub->invokers[eventIndex].invokers[index],
+				           (void*)&pubSub->invokers[eventIndex].invokers[index + 1],
+				           (MAX_EVENT_HANDLERS - index - 1) * sizeof(pEventHandlerInvoker));
+				pubSub->invokers[eventIndex].invokers[MAX_EVENT_HANDLERS - 1] = nullptr;
 				status = 1;
 			}
 		}
@@ -193,8 +245,34 @@ int PubSub_Unsubscribe(wPubSub* pubSub, const char* EventName, ...)
 	if (pubSub->synchronized)
 		PubSub_Unlock(pubSub);
 
-	va_end(ap);
 	return status;
+}
+
+int PubSub_Unsubscribe(wPubSub* pubSub, const char* EventName, ...)
+{
+	WINPR_ASSERT(pubSub);
+	WINPR_ASSERT(EventName);
+
+	va_list ap = WINPR_C_ARRAY_INIT;
+	va_start(ap, EventName);
+	pEventHandler EventHandler = va_arg(ap, pEventHandler);
+	va_end(ap);
+
+	return pubsub_unsubscribe_internal(pubSub, EventName, EventHandler);
+}
+
+int PubSub_UnsubscribeEx(wPubSub* pubSub, const char* EventName, const void* handler,
+                         size_t handlerSize)
+{
+	pEventHandler EventHandler = nullptr;
+	WINPR_ASSERT(pubSub);
+	WINPR_ASSERT(EventName);
+
+	if (!handler || (handlerSize != sizeof(EventHandler)))
+		return -1;
+
+	memcpy((void*)&EventHandler, handler, sizeof(EventHandler));
+	return pubsub_unsubscribe_internal(pubSub, EventName, EventHandler);
 }
 
 int PubSub_OnEvent(wPubSub* pubSub, const char* EventName, void* context, const wEventArgs* e)
@@ -213,14 +291,20 @@ int PubSub_OnEvent(wPubSub* pubSub, const char* EventName, void* context, const 
 		PubSub_Lock(pubSub);
 
 	int status = 0;
-	wEventType* event = PubSub_FindEventType(pubSub, EventName);
+	size_t eventIndex = 0;
+	wEventType* event = pubsub_find_event_type(pubSub, EventName, &eventIndex);
 	if (event)
 	{
 		for (size_t index = 0; index < event->EventHandlerCount; index++)
 		{
-			if (event->EventHandlers[index])
+			const pEventHandler handler = event->EventHandlers[index];
+			if (handler)
 			{
-				event->EventHandlers[index](context, e);
+				const pEventHandlerInvoker invoker = pubSub->invokers[eventIndex].invokers[index];
+				if (invoker)
+					invoker((const void*)&handler, context, e);
+				else
+					handler(context, e);
 				status++;
 			}
 		}
@@ -254,6 +338,10 @@ wPubSub* PubSub_New(BOOL synchronized)
 	if (!pubSub->events)
 		goto fail;
 
+	pubSub->invokers = (wEventTypeInvokers*)calloc(pubSub->size, sizeof(wEventTypeInvokers));
+	if (!pubSub->invokers)
+		goto fail;
+
 	return pubSub;
 fail:
 	WINPR_PRAGMA_DIAG_PUSH
@@ -270,6 +358,7 @@ void PubSub_Free(wPubSub* pubSub)
 		if (pubSub->synchronized)
 			DeleteCriticalSection(&pubSub->lock);
 
+		free(pubSub->invokers);
 		free(pubSub->events);
 		free(pubSub);
 	}

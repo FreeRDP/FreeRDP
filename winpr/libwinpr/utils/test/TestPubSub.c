@@ -20,6 +20,22 @@ static void MouseMotionEventHandler(void* context, const MouseMotionEventArgs* e
 	printf("MouseMotionEvent: x: %d y: %d\n", e->x, e->y);
 }
 
+static void MouseMotionEventHandler2(void* context, const MouseMotionEventArgs* e)
+{
+	int* count = (int*)context;
+	if (count)
+		(*count)++;
+	printf("MouseMotionEvent2: x: %d y: %d\n", e->x, e->y);
+}
+
+static void GenericEventHandler(void* context, const wEventArgs* e)
+{
+	int* count = (int*)context;
+	WINPR_UNUSED(e);
+	if (count)
+		(*count)++;
+}
+
 static void MouseButtonEventHandler(void* context, const MouseButtonEventArgs* e)
 {
 	printf("MouseButtonEvent: x: %d y: %d flags: %d button: %d\n", e->x, e->y, e->flags, e->button);
@@ -68,6 +84,36 @@ int TestPubSub(int argc, char* argv[])
 		e.button = 1;
 
 		if (PubSub_OnMouseButton(node, nullptr, &e) < 0)
+			return -1;
+	}
+
+	{
+		int count = 0;
+		MouseMotionEventArgs e = WINPR_C_ARRAY_INIT;
+		EventArgsInit(&e, "TestPubSub");
+		e.x = 1;
+		e.y = 2;
+
+		if (PubSub_SubscribeMouseMotion(node, MouseMotionEventHandler2) < 0)
+			return -1;
+		if (PubSub_Subscribe(node, "MouseMotion", GenericEventHandler) < 0)
+			return -1;
+
+		if (PubSub_UnsubscribeMouseMotion(node, MouseMotionEventHandler) != 1)
+			return -1;
+
+		if (PubSub_OnEvent(node, "MouseMotion", &count, &e.e) != 2)
+			return -1;
+		if (count != 2)
+			return -1;
+
+		if (PubSub_Unsubscribe(node, "MouseMotion", GenericEventHandler) != 1)
+			return -1;
+		if (PubSub_UnsubscribeMouseMotion(node, MouseMotionEventHandler2) != 1)
+			return -1;
+		if (PubSub_UnsubscribeMouseButton(node, MouseButtonEventHandler) != 1)
+			return -1;
+		if (PubSub_OnMouseMotion(node, &count, &e) != 0)
 			return -1;
 	}
 

@@ -950,6 +950,7 @@ extern "C"
 	} wEventArgs;
 
 	typedef void (*pEventHandler)(void* context, const wEventArgs* e);
+	typedef void (*pEventHandlerInvoker)(const void* handler, void* context, const wEventArgs* e);
 
 #ifdef __cplusplus
 #define WINPR_EVENT_CAST(t, val) reinterpret_cast<t>(val)
@@ -983,18 +984,35 @@ extern "C"
 		return PubSub_OnEvent(pubSub, #name, context, &e->e);                              \
 	}
 
-#define DEFINE_EVENT_SUBSCRIBE(name)                               \
-	WINPR_ATTR_NODISCARD static inline int PubSub_Subscribe##name( \
-	    wPubSub* pubSub, p##name##EventHandler EventHandler)       \
-	{                                                              \
-		return PubSub_Subscribe(pubSub, #name, EventHandler);      \
+#define DEFINE_EVENT_SUBSCRIBE(name)                                                 \
+	static inline void PubSub_Invoke##name(const void* handler, void* context,       \
+	                                       const wEventArgs* e)                      \
+	{                                                                                \
+		p##name##EventHandler fn = nullptr;                                          \
+		WINPR_ASSERT(handler);                                                       \
+		WINPR_ASSERT(e);                                                             \
+		memcpy(WINPR_CXX_COMPAT_CAST(void*, &fn), handler, sizeof(fn));              \
+		WINPR_ASSERT(fn);                                                            \
+		WINPR_PRAGMA_DIAG_PUSH                                                       \
+		WINPR_PRAGMA_DIAG_IGNORED_CAST_ALIGN                                         \
+		fn(context, WINPR_EVENT_CAST(const name##EventArgs*, e));                    \
+		WINPR_PRAGMA_DIAG_POP                                                        \
+	}                                                                                \
+	WINPR_ATTR_NODISCARD static inline int PubSub_Subscribe##name(                   \
+	    wPubSub* pubSub, p##name##EventHandler EventHandler)                         \
+	{                                                                                \
+		return PubSub_SubscribeEx(pubSub, #name,                                     \
+		                          WINPR_CXX_COMPAT_CAST(const void*, &EventHandler), \
+		                          sizeof(EventHandler), PubSub_Invoke##name);        \
 	}
 
-#define DEFINE_EVENT_UNSUBSCRIBE(name)                                             \
-	static inline int PubSub_Unsubscribe##name(wPubSub* pubSub,                    \
-	                                           p##name##EventHandler EventHandler) \
-	{                                                                              \
-		return PubSub_Unsubscribe(pubSub, #name, EventHandler);                    \
+#define DEFINE_EVENT_UNSUBSCRIBE(name)                                                 \
+	static inline int PubSub_Unsubscribe##name(wPubSub* pubSub,                        \
+	                                           p##name##EventHandler EventHandler)     \
+	{                                                                                  \
+		return PubSub_UnsubscribeEx(pubSub, #name,                                     \
+		                            WINPR_CXX_COMPAT_CAST(const void*, &EventHandler), \
+		                            sizeof(EventHandler));                             \
 	}
 
 #define DEFINE_EVENT_BEGIN(name) \
@@ -1034,7 +1052,14 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	WINPR_API int PubSub_Subscribe(wPubSub* pubSub, const char* EventName, ...);
 
+	WINPR_ATTR_NODISCARD
+	WINPR_API int PubSub_SubscribeEx(wPubSub* pubSub, const char* EventName, const void* handler,
+	                                 size_t handlerSize, pEventHandlerInvoker invoker);
+
 	WINPR_API int PubSub_Unsubscribe(wPubSub* pubSub, const char* EventName, ...);
+
+	WINPR_API int PubSub_UnsubscribeEx(wPubSub* pubSub, const char* EventName, const void* handler,
+	                                   size_t handlerSize);
 
 	WINPR_ATTR_NODISCARD
 	WINPR_API int PubSub_OnEvent(wPubSub* pubSub, const char* EventName, void* context,
