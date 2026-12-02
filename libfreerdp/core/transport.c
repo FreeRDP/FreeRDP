@@ -1126,9 +1126,21 @@ static int transport_default_read_pdu(rdpTransport* transport, wStream* s)
 	 * reading in one byte at a time until we encounter the terminating null byte */
 	if (transport->AadMode)
 	{
+		/* The only PDUs received in this mode (server nonce and authentication result) are
+		 * small JSON objects. As there is no length indicator, limit the size ourselves just
+		 * like the length checks do for all other PDU types. */
+		const size_t maxPduLength = 64ull * 1024ull * 1024ull;
 		BYTE c = '\0';
 		do
 		{
+			if (Stream_GetPosition(s) >= maxPduLength)
+			{
+				WLog_Print(transport->log, WLOG_ERROR,
+				           "RDS AAD - invalid pduLength: no terminator within %" PRIuz " bytes",
+				           maxPduLength);
+				return -1;
+			}
+
 			const SSIZE_T rc = transport_read_layer(transport, &c, 1);
 			if (rc != 1)
 				return (rc == 0) ? 0 : -1;
