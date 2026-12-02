@@ -40,6 +40,7 @@
 #include <freerdp/channels/disp.h>
 #include <freerdp/channels/rail.h>
 #include <freerdp/channels/rdpei.h>
+#include <freerdp/channels/ainput.h>
 #include <freerdp/channels/tsmf.h>
 #include <freerdp/channels/video.h>
 #include <freerdp/channels/rdpecam.h>
@@ -1535,6 +1536,9 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 		else if (strncmp(AUDIN_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(AUDIN_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->AudioInput;
+		else if (strncmp(AINPUT_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(AINPUT_DVC_CHANNEL_NAME)) == 0)
+			accept = cfg->Mouse;
 		else if (strncmp(RDPEI_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(RDPEI_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->Multitouch;
