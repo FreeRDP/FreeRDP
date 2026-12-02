@@ -440,8 +440,9 @@ static void rdpsnd_alsa_prefill(rdpsndAlsaPlugin* alsa, size_t frame_size)
 	BYTE* silence = calloc(frames, frame_size);
 	if (!silence)
 		return;
-	snd_pcm_format_set_silence(alsa->format, silence,
-	                           WINPR_ASSERTING_INT_CAST(unsigned int, frames * alsa->actual_channels));
+	snd_pcm_format_set_silence(
+	    alsa->format, silence,
+	    WINPR_ASSERTING_INT_CAST(unsigned int, frames * alsa->actual_channels));
 	(void)snd_pcm_writei(alsa->pcm_handle, silence, frames);
 	free(silence);
 }
