@@ -107,6 +107,20 @@ struct mac_shadow_subsystem
 	IOPMAssertionID awake;
 	UINT64 pointerInput;
 	BOOL cursorResend;
+
+	/* the display takes the size of the client (FREERDP_SHADOW_MAC_RESIZE). Under
+	 * clientLock: the interactive clients and the one whose size the display has.
+	 * Only on the subsystem thread: the mode the display had before (set again when
+	 * the last interactive client leaves) and the mode set for a client */
+	BOOL resize;
+	UINT32 interactive;
+	rdpShadowClient *sizeClient;
+	CGDirectDisplayID originalDisplay;
+	CGDisplayModeRef originalMode;
+	CGDisplayModeRef clientMode;
+	/* the size requests posted to the subsystem thread, and the last one it handled */
+	volatile LONG sizeRequested;
+	volatile LONG sizeHandled;
 };
 
 #endif /* FREERDP_SERVER_SHADOW_MAC_SHADOW_H */
