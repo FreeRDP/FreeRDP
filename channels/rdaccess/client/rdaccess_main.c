@@ -448,7 +448,6 @@ static void rdaccess_plugin_terminate(GENERIC_DYNVC_PLUGIN* base)
 }
 
 WINPR_ATTR_MALLOC(free, 1)
-WINPR_ATTR_NODISCARD
 static char* rdaccess_socket_path(const ADDIN_ARGV* args, const RDACCESS_CHANNEL_CONFIG* config)
 {
 	char* path = nullptr;
