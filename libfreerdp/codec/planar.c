@@ -768,7 +768,7 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 	UINT32 rawWidths[4] = WINPR_C_ARRAY_INIT;
 	UINT32 rawHeights[4] = WINPR_C_ARRAY_INIT;
 	const BYTE* planes[4] = WINPR_C_ARRAY_INIT;
-	UINT32 w = MIN(nSrcWidth, nDstWidth);
+	const UINT32 w = MIN(nSrcWidth, nDstWidth);
 	const UINT32 h = MIN(nSrcHeight, nDstHeight);
 	const primitives_t* prims = primitives_get();
 
@@ -814,16 +814,16 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		return FALSE;
 	}
 
-	if ((nXDst > UINT32_MAX - w) || (nDstStep / bpp < nXDst))
+	if (nXDst >= nDstWidth)
 	{
-		WLog_ERR(TAG, "Invalid argument nXDst=%" PRIu32 " does not fit in nDstStep=%" PRIu32, nXDst,
-		         nDstStep);
+		WLog_ERR(TAG, "Invalid argument nXDst=%" PRIu32 " >= nDstWidth=%" PRIu32, nXDst, nDstWidth);
 		return FALSE;
 	}
 
-	if (nDstStep / bpp < nXDst + w)
+	if (nYDst >= nDstHeight)
 	{
-		w = nDstStep / bpp - nXDst;
+		WLog_ERR(TAG, "Invalid argument nXDst=%" PRIu32 " >= nDstWidth=%" PRIu32, nXDst, nDstWidth);
+		return FALSE;
 	}
 
 	const BYTE FormatHeader = *srcp++;
