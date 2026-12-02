@@ -242,7 +242,7 @@ int TestFreeRDPCodecPlanarBuffers(int argc, char* argv[])
 		UINT32 width;
 		UINT32 height;
 		BOOL resetAfter;
-	} passes[] = { { 3, 3, FALSE }, { 9, 5, TRUE }, { 3, 3, FALSE } };
+	} passes[] = { { 5, 5, FALSE }, { 9, 5, TRUE }, { 5, 5, FALSE } };
 	BITMAP_PLANAR_CONTEXT* context =
 	    freerdp_bitmap_planar_context_new(0, DESKTOP_WIDTH, DESKTOP_HEIGHT);
 	if (!context)
