@@ -901,13 +901,18 @@ static int libusb_udev_select_configuration(IUDEVICE* idev, UINT32 bConfiguratio
 	}
 	else
 	{
-		ret = libusb_get_active_config_descriptor(libusb_dev, LibusbConfig);
+		LIBUSB_CONFIG_DESCRIPTOR* config = nullptr;
+		ret = libusb_get_active_config_descriptor(libusb_dev, &config);
 
 		if (log_libusb_result(urbdrc->log, WLOG_ERROR, "libusb_set_configuration", ret))
 		{
 			func_claim_all_interface(urbdrc, libusb_handle, *LibusbConfig);
 			return -1;
 		}
+
+		/* replace device's LibusbConfig */
+		libusb_free_config_descriptor(*LibusbConfig);
+		*LibusbConfig = config;
 	}
 
 	return func_claim_all_interface(urbdrc, libusb_handle, *LibusbConfig);
@@ -1813,6 +1818,7 @@ static void udev_free(IUDEVICE* idev)
 	libusb_close(udev->hub_handle);
 
 	ArrayList_Free(udev->request_queue);
+	libusb_free_config_descriptor(udev->LibusbConfig);
 	/* free the config descriptor that send from windows */
 	msusb_msconfig_free(udev->MsConfig);
 	free(udev->devDescriptor);
