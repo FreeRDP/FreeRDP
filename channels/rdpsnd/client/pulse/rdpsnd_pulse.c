@@ -274,8 +274,9 @@ static void rdpsnd_pulse_stream_state_callback(pa_stream* stream, void* userdata
 			/* The stream is dead (e.g. its device vanished). Drop our
 			 * reference; pa_stream dispatches state callbacks under its own
 			 * ref/unref guard, so unref here is safe. */
-			pa_stream_unref(pulse->stream);
+			pa_stream_unref(stream);
 			pulse->stream = nullptr;
+
 			pa_threaded_mainloop_signal(pulse->mainloop, 0);
 			break;
 
@@ -314,6 +315,10 @@ static void rdpsnd_pulse_close(rdpsndDevicePlugin* device)
 		 * released it and cleared pulse->stream. */
 		if (pulse->stream)
 		{
+			/* The disconnect completes asynchronously and the stream lives
+			 * on until then: it must no longer report to this plugin. */
+			pa_stream_set_state_callback(pulse->stream, nullptr, nullptr);
+			pa_stream_set_write_callback(pulse->stream, nullptr, nullptr);
 			pa_stream_disconnect(pulse->stream);
 			pa_stream_unref(pulse->stream);
 			pulse->stream = nullptr;
