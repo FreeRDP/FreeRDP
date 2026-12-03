@@ -2078,16 +2078,31 @@ static UINT xf_cliprdr_monitor_ready(CliprdrClientContext* context,
 
 	WINPR_UNUSED(monitorReady);
 
+	xfContext* xfc = clipboard->xfc;
+	WINPR_ASSERT(xfc);
+
+	UINT res = ERROR_INTERNAL_ERROR;
+
+	xf_lock_x11(xfc);
 	const UINT ret = xf_cliprdr_send_client_capabilities(clipboard);
 	if (ret != CHANNEL_RC_OK)
-		return ret;
+	{
+		res = ret;
+		goto out;
+	}
 
 	const UINT ret2 = xf_cliprdr_send_client_format_list(clipboard);
 	if (ret2 != CHANNEL_RC_OK)
-		return ret2;
+	{
+		res = ret;
+		goto out;
+	}
 
 	clipboard->sync = TRUE;
-	return CHANNEL_RC_OK;
+	res = CHANNEL_RC_OK;
+out:
+	xf_unlock_x11(xfc);
+	return res;
 }
 
 /**
@@ -2325,18 +2340,27 @@ xf_cliprdr_server_format_data_request(CliprdrClientContext* context,
 
 	const uint32_t formatId = formatDataRequest->requestedFormatId;
 
+	UINT ret = ERROR_INTERNAL_ERROR;
 	const UINT32 mask =
 	    freerdp_settings_get_uint32(context->rdpcontext->settings, FreeRDP_ClipboardFeatureMask);
+
+	xf_lock_x11(xfc);
 	const UINT32 fileId = ClipboardRegisterFormat(clipboard->system, type_FileGroupDescriptorW);
 	if (fileId == formatDataRequest->requestedFormatId)
 	{
 		if ((mask & CLIPRDR_FLAG_LOCAL_TO_REMOTE_FILES) == 0)
-			return xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+		{
+			ret = xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+			goto out;
+		}
 	}
 	else
 	{
 		if ((mask & CLIPRDR_FLAG_LOCAL_TO_REMOTE) == 0)
-			return xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+		{
+			ret = xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+			goto out;
+		}
 	}
 	const BOOL rawTransfer =
 	    !clipboard->local_files_via_uri && xf_cliprdr_is_raw_transfer_available(clipboard);
@@ -2353,7 +2377,10 @@ xf_cliprdr_server_format_data_request(CliprdrClientContext* context,
 
 	clipboard->requestedFormatId = rawTransfer ? CF_RAW : formatId;
 	if (!format)
-		return xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+	{
+		ret = xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+		goto out;
+	}
 
 	DEBUG_CLIPRDR("requested format 0x%08" PRIx32 " [%s] {local 0x%08" PRIx32 " [%s]} [%s]",
 	              format->formatToRequest, ClipboardGetFormatIdString(format->formatToRequest),
@@ -2364,7 +2391,11 @@ xf_cliprdr_server_format_data_request(CliprdrClientContext* context,
 	                           format->atom, clipboard->property_atom, xfc->drawable, CurrentTime);
 	LogDynAndXFlush(clipboard->log, xfc->display);
 	/* After this point, we expect a SelectionNotify event from the clipboard owner. */
-	return CHANNEL_RC_OK;
+	ret = CHANNEL_RC_OK;
+
+out:
+	xf_unlock_x11(xfc);
+	return ret;
 }
 
 /**
