@@ -89,6 +89,10 @@ struct win_shadow_subsystem
 	/* the earliest time the capture loop may create a missing duplication again: soon after a
 	 * refused desktop, at a low rate after a failure which does not recover by itself */
 	UINT64 dxgiRetryTime;
+	/* consecutive duplication initialization failures, reset by the first success */
+	UINT dxgiInitFailureCount;
+	/* whether a mode-change retry was already logged at info level */
+	BOOL dxgiModeChangeLogged;
 #endif
 };
 
