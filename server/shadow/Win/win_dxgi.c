@@ -311,6 +311,12 @@ static int win_shadow_dxgi_release_frame_data(winShadowSubsystem* subsystem);
  * retry at the same low rate as a refused desktop */
 #define WIN_SHADOW_DXGI_RESET_RETRY_MS 500
 
+/* After this many consecutive failures to initialize a duplication, drop the
+ * D3D11 device as well: a mode change or a driver state transition may leave
+ * the device/output enumeration in a state which retrying the same objects
+ * never leaves. */
+#define WIN_SHADOW_DXGI_REINIT_THRESHOLD 4
+
 /* The input desktop is one this process may not capture: the secure desktop (logon, lock
  * screen, UAC) for a process in the user's session. DuplicateOutput says E_ACCESSDENIED,
  * AcquireNextFrame and Map DXGI_ERROR_ACCESS_DENIED. */
@@ -434,6 +440,7 @@ static int win_shadow_dxgi_init_duplication(winShadowSubsystem* subsystem)
 	HRESULT deniedHr = E_FAIL;
 	BOOL denied = FALSE;
 	BOOL refused = FALSE;
+	BOOL modeChange = FALSE;
 	BOOL duplicated = FALSE;
 	UINT refusedIndex = 0;
 	UINT duplicatedIndex = 0;
@@ -447,6 +454,7 @@ static int win_shadow_dxgi_init_duplication(winShadowSubsystem* subsystem)
 
 	if (FAILED(hr))
 	{
+		subsystem->dxgiInitFailureCount++;
 		WLog_ERR(TAG, "ID3D11Device::QueryInterface(IDXGIDevice) failure: %s (0x%08lX)",
 		         GetDxgiErrorString(hr), hr);
 		return -1;
@@ -462,6 +470,7 @@ static int win_shadow_dxgi_init_duplication(winShadowSubsystem* subsystem)
 
 	if (FAILED(hr))
 	{
+		subsystem->dxgiInitFailureCount++;
 		WLog_ERR(TAG, "IDXGIDevice::GetParent(IDXGIAdapter) failure: %s (0x%08lX)",
 		         GetDxgiErrorString(hr), hr);
 		return -1;
@@ -555,6 +564,10 @@ static int win_shadow_dxgi_init_duplication(winShadowSubsystem* subsystem)
 				denied = TRUE;
 				deniedHr = hr;
 			}
+			else if (hr == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS)
+			{
+				modeChange = TRUE;
+			}
 		}
 	}
 
@@ -574,9 +587,34 @@ static int win_shadow_dxgi_init_duplication(winShadowSubsystem* subsystem)
 			return -1;
 		}
 
+		if (modeChange)
+		{
+			/* A display mode change is transient by nature, and the resize path
+			 * asks for a new duplication while it is often still in flight.
+			 * Wait it out at the transient-failure rate instead of putting the
+			 * capture on the one-minute permanent-failure retry. Log the first
+			 * failure only: a mode change which does not settle would otherwise
+			 * produce two lines a second. */
+			if (!subsystem->dxgiModeChangeLogged)
+			{
+				WLog_INFO(TAG, "display mode change in progress, next attempt in %u ms",
+				          WIN_SHADOW_DXGI_RESET_RETRY_MS);
+				subsystem->dxgiModeChangeLogged = TRUE;
+			}
+			else
+			{
+				WLog_DBG(TAG, "display mode change still in progress, next attempt in %u ms",
+				         WIN_SHADOW_DXGI_RESET_RETRY_MS);
+			}
+			subsystem->dxgiInitFailureCount++;
+			subsystem->dxgiRetryTime = GetTickCount64() + WIN_SHADOW_DXGI_RESET_RETRY_MS;
+			return -1;
+		}
+
 		/* this does not recover by itself (only virtual or indirect display
 		 * adapter outputs, or none at all): the capture loop tries again at a
 		 * low rate */
+		subsystem->dxgiInitFailureCount++;
 		WLog_ERR(TAG, "no output of the adapter can be duplicated, next attempt in %u ms",
 		         WIN_SHADOW_DXGI_INIT_RETRY_MS);
 		subsystem->dxgiRetryTime = GetTickCount64() + WIN_SHADOW_DXGI_INIT_RETRY_MS;
@@ -592,11 +630,25 @@ static int win_shadow_dxgi_init_duplication(winShadowSubsystem* subsystem)
 	/* the staging texture must match the current desktop size; a fatal
 	 * resize error fails the duplication, the caller retries next tick */
 	if (win_shadow_check_resize(subsystem) < 0)
+	{
+		subsystem->dxgiInitFailureCount++;
 		return -1;
+	}
 
 	if (win_shadow_dxgi_create_stage(subsystem, (UINT32)subsystem->width,
 	                                 (UINT32)subsystem->height) < 0)
+	{
+		subsystem->dxgiInitFailureCount++;
 		return -1;
+	}
+
+	if (subsystem->dxgiInitFailureCount > 0)
+	{
+		WLog_INFO(TAG, "DXGI duplication recovered after %u consecutive failure(s)",
+		          subsystem->dxgiInitFailureCount);
+		subsystem->dxgiInitFailureCount = 0;
+	}
+	subsystem->dxgiModeChangeLogged = FALSE;
 
 	if (subsystem->dxgiDenied)
 	{
@@ -906,6 +958,20 @@ int win_shadow_dxgi_release_frame_data(winShadowSubsystem* subsystem)
 int win_shadow_dxgi_restart_duplication(winShadowSubsystem* subsystem)
 {
 	WINPR_ASSERT(subsystem);
+
+	if (subsystem->dxgiDevice &&
+	    (subsystem->dxgiInitFailureCount >= WIN_SHADOW_DXGI_REINIT_THRESHOLD))
+	{
+		/* Retrying the same device did not converge. Start over with a fresh
+		 * one: the adapter/output objects of the old device may describe a
+		 * display topology the mode change has already replaced. */
+		WLog_WARN(TAG,
+		          "DXGI duplication initialization failed %u times in a row, recreating the "
+		          "D3D11 device",
+		          subsystem->dxgiInitFailureCount);
+		(void)win_shadow_dxgi_uninit(subsystem);
+		subsystem->dxgiInitFailureCount = 0;
+	}
 
 	if (!subsystem->dxgiDevice)
 	{
