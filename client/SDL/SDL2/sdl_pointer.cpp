@@ -17,6 +17,8 @@
  * limitations under the License.
  */
 
+#include <mutex>
+
 #include <freerdp/config.h>
 
 #include <freerdp/gdi/gdi.h>
@@ -80,7 +82,16 @@ static void sdl_Pointer_Clear(sdlPointer* ptr)
 static void sdl_Pointer_Free(rdpContext* context, rdpPointer* pointer)
 {
 	auto ptr = reinterpret_cast<sdlPointer*>(pointer);
-	WINPR_UNUSED(context);
+	auto sdl = get_context(context);
+	WINPR_ASSERT(sdl);
+
+	/* The SDL thread might be using this pointer in sdl_Pointer_Set_Process or still have a
+	 * SDL_USEREVENT_POINTER_SET queued for it. */
+	std::scoped_lock lock(sdl->critical);
+	if (sdl->isSelectedPointer(pointer))
+	{
+		sdl->setSelectedPointer(nullptr);
+	}
 
 	if (ptr)
 	{
@@ -100,7 +111,10 @@ static BOOL sdl_Pointer_SetDefault(rdpContext* context)
 static BOOL sdl_Pointer_Set(rdpContext* context, rdpPointer* pointer)
 {
 	auto sdl = get_context(context);
+	WINPR_ASSERT(sdl);
 
+	std::scoped_lock lock(sdl->critical);
+	sdl->setSelectedPointer(pointer);
 	return sdl_push_user_event(SDL_USEREVENT_POINTER_SET, pointer, sdl);
 }
 
@@ -119,10 +133,16 @@ BOOL sdl_Pointer_Set_Process(SDL_UserEvent* uptr)
 	WINPR_ASSERT(sdl);
 
 	auto context = sdl->context();
-	auto ptr = static_cast<sdlPointer*>(uptr->data1);
-	WINPR_ASSERT(ptr);
 
-	rdpPointer* pointer = &ptr->pointer;
+	/* The pointer this event was queued for (uptr->data1) might have been freed by the pointer
+	 * cache in the meantime, so do not dereference it. Only the current selection is known to be
+	 * valid, and only while the lock is held. A stale event is silently discarded. */
+	std::scoped_lock lock(sdl->critical);
+	rdpPointer* pointer = sdl->getSelectedPointer();
+	if (!pointer || (pointer != uptr->data1))
+		return TRUE;
+
+	auto ptr = reinterpret_cast<sdlPointer*>(pointer);
 
 	rdpGdi* gdi = context->gdi;
 	WINPR_ASSERT(gdi);

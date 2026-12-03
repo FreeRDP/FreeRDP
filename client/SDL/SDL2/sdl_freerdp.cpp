@@ -1788,3 +1788,20 @@ std::shared_ptr<SdlAadAuthHelper>& SdlContext::getAadAuthHelper()
 {
 	return _aadAuthHelper;
 }
+
+void SdlContext::setSelectedPointer(rdpPointer* pointer)
+{
+	_selected_pointer = pointer;
+}
+
+bool SdlContext::isSelectedPointer(const rdpPointer* pointer)
+{
+	if (!_selected_pointer)
+		return false;
+	return _selected_pointer == pointer;
+}
+
+rdpPointer* SdlContext::getSelectedPointer() const
+{
+	return _selected_pointer;
+}
