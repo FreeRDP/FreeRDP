@@ -215,18 +215,21 @@ static void write_remote_hdrop(ShadowClip* clip)
 	df->fWide = TRUE;
 	WCHAR* dst = nullptr;
 	dst = (WCHAR*)((BYTE*)df + sizeof(DROPFILES));
-	SIZE_T remain = bytes; /* includes the trailing NUL; shrinks per item */
+	/* WCHARs left at dst, without the list's trailing NUL; shrinks per item */
+	SIZE_T remain = (bytes - sizeof(DROPFILES)) / sizeof(WCHAR) - 1;
 	EnterCriticalSection(&clip->lock);
-	for (UINT32 i = 0; i < clip->inCount; ++i)
+	for (UINT32 i = 0; (i < clip->inCount) && (remain > 0); ++i)
 	{
 		if (wcschr(clip->inDesc[i].cFileName, L'\\'))
 			continue;
 		/* The size argument must be the space REMAINING at dst: dst advances
 		 * per item, and passing MAX_PATH unconditionally can write past the
-		 * allocation once accumulated paths overflow (heap corruption). */
-		_snwprintf_s(dst, remain / sizeof(WCHAR), _TRUNCATE, L"%s\\%s", clip->stageDir,
-		             clip->inDesc[i].cFileName);
-		const SIZE_T wrote = (wcslen(dst) + 1) * sizeof(WCHAR);
+		 * allocation once accumulated paths overflow (heap corruption).
+		 * It must not exceed MAX_PATH either: the sizing loop above
+		 * truncated each path to that. dst and remain count WCHARs. */
+		_snwprintf_s(dst, remain < MAX_PATH ? remain : MAX_PATH, _TRUNCATE, L"%s\\%s",
+		             clip->stageDir, clip->inDesc[i].cFileName);
+		const SIZE_T wrote = wcslen(dst) + 1;
 		dst += wrote;
 		remain -= wrote;
 	}
