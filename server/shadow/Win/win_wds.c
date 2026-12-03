@@ -672,13 +672,20 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		return -1;
 	}
 
+	/* Several shadow servers may run on one host. Deriving the loopback endpoint
+	 * from the public server port keeps their RDPSessions apart; the range stays
+	 * below the ephemeral port range. */
+	long wdsPort = 40000;
+	if (subsystem->base.server)
+		wdsPort += (long)(subsystem->base.server->port % 5000);
+
 	bstrPropertyName = SysAllocString(L"PortId");
 #if defined(NONAMELESSUNION)
 	varPropertyValue.n1.n2.vt = VT_I4;
-	varPropertyValue.n1.n2.n3.intVal = 40000;
+	varPropertyValue.n1.n2.n3.intVal = wdsPort;
 #else
 	varPropertyValue.vt = VT_I4;
-	varPropertyValue.intVal = 40000;
+	varPropertyValue.intVal = wdsPort;
 #endif
 	hr = subsystem->pSessionProperties->lpVtbl->put_Property(subsystem->pSessionProperties,
 	                                                         bstrPropertyName, varPropertyValue);
@@ -689,6 +696,9 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		WLog_ERR(TAG, "IRDPSRAPISessionProperties::put_Property(PortId) failure: 0x%08lX", hr);
 		return -1;
 	}
+
+	WLog_INFO(TAG, "WDS rdpencom PortId=%ld (shadow port=%lu)", wdsPort,
+	          subsystem->base.server ? (unsigned long)subsystem->base.server->port : 0ul);
 
 	bstrPropertyName = SysAllocString(L"DrvConAttach");
 #if defined(NONAMELESSUNION)
