@@ -312,11 +312,17 @@ static BOOL shw_freerdp_client_new(freerdp* instance, rdpContext* context)
 		return FALSE;
 	if (!freerdp_settings_set_bool(settings, FreeRDP_ExternalCertificateManagement, TRUE))
 		return FALSE;
+	/* The invitation is the credential of the embedded loopback viewer. Pin it
+	 * to standard RDP security: some rdpencom versions negotiate TLS but fail
+	 * the Schannel handshake, and NLA/EXT expect credentials the invitation
+	 * does not carry. */
 	if (!freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, TRUE))
 		return FALSE;
-	if (!freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE))
+	if (!freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, FALSE))
 		return FALSE;
 	if (!freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE))
+		return FALSE;
+	if (!freerdp_settings_set_bool(settings, FreeRDP_ExtSecurity, FALSE))
 		return FALSE;
 	if (!freerdp_settings_set_bool(settings, FreeRDP_BitmapCacheEnabled, FALSE))
 		return FALSE;
