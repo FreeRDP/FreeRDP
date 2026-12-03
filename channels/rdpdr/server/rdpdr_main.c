@@ -46,6 +46,11 @@
 #define RDPDR_HEADER_LENGTH 4
 #define RDPDR_CAPABILITY_HEADER_LENGTH 8
 
+/* Announced devices are kept until the client removes them, so limit their number and the
+ * total size of their device data. Real clients announce a few dozen devices at most. */
+#define RDPDR_MAX_DEVICES 4096
+#define RDPDR_MAX_DEVICE_DATA_SIZE (64ull * 1024ull * 1024ull)
+
 /* [MS-RDPESC] 3.2.5.1: the output buffer length SHOULD be set to 2048 */
 #define SCARD_IOCTL_MAX_OUTPUT_BUFFER_LENGTH 2048
 
@@ -66,6 +71,7 @@ struct s_rdpdr_server_private
 	LONG NextCompletionId; /* see rdpdr_server_next_completion_id() */
 
 	wHashTable* devicelist;
+	size_t deviceDataSize; /* sum of DeviceDataLength of all devices in devicelist */
 	wLog* log;
 	UINT32 SpecialDeviceTypeCap;
 	UINT32 IoCode1;
@@ -223,7 +229,27 @@ static BOOL rdpdr_remove_device_by_id(RdpdrServerPrivate* priv, UINT32 DeviceId)
 	WLog_Print(priv->log, WLOG_DEBUG,
 	           "[del] Device Name: %s Id: 0x%08" PRIX32 " DataLength: %" PRIu32 "",
 	           device->PreferredDosName, device->DeviceId, device->DeviceDataLength);
+	priv->deviceDataSize -= device->DeviceDataLength;
 	return HashTable_Remove(priv->devicelist, &DeviceId);
+}
+
+/* Check if the device can be stored without exceeding the limits of the device list.
+ * Announcing a known DeviceId again replaces the stored device. */
+WINPR_ATTR_NODISCARD
+static BOOL rdpdr_can_add_device(RdpdrServerPrivate* priv, const RdpdrDevice* device)
+{
+	WINPR_ASSERT(priv);
+	WINPR_ASSERT(device);
+
+	size_t used = priv->deviceDataSize;
+	const RdpdrDevice* old = rdpdr_get_device_by_id(priv, device->DeviceId);
+	if (old)
+		used -= old->DeviceDataLength;
+	else if (HashTable_Count(priv->devicelist) >= RDPDR_MAX_DEVICES)
+		return FALSE;
+
+	return (used <= RDPDR_MAX_DEVICE_DATA_SIZE) &&
+	       (device->DeviceDataLength <= RDPDR_MAX_DEVICE_DATA_SIZE - used);
 }
 
 WINPR_ATTR_NODISCARD
@@ -236,7 +262,15 @@ static BOOL rdpdr_add_device(RdpdrServerPrivate* priv, const RdpdrDevice* device
 	           "[add] Device Name: %s Id: 0x%08" PRIX32 " DataLength: %" PRIu32 "",
 	           device->PreferredDosName, device->DeviceId, device->DeviceDataLength);
 
-	return HashTable_Insert(priv->devicelist, &device->DeviceId, device);
+	const RdpdrDevice* old = rdpdr_get_device_by_id(priv, device->DeviceId);
+	const size_t oldSize = old ? old->DeviceDataLength : 0;
+
+	if (!HashTable_Insert(priv->devicelist, &device->DeviceId, device))
+		return FALSE;
+
+	priv->deviceDataSize -= oldSize;
+	priv->deviceDataSize += device->DeviceDataLength;
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1193,6 +1227,20 @@ static UINT rdpdr_server_receive_device_list_announce_request(RdpdrServerContext
 
 		if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, device.DeviceDataLength))
 			return ERROR_INVALID_DATA;
+
+		if (!rdpdr_can_add_device(priv, &device))
+		{
+			WLog_Print(priv->log, WLOG_DEBUG,
+			           "Device Id: 0x%08" PRIX32 " refused, device list limit reached",
+			           device.DeviceId);
+			Stream_Seek(s, device.DeviceDataLength);
+
+			const UINT rc = rdpdr_server_send_device_reply(context, device.DeviceId,
+			                                               (UINT32)STATUS_INSUFFICIENT_RESOURCES);
+			if (rc != CHANNEL_RC_OK)
+				return rc;
+			continue;
+		}
 
 		if (!rdpdr_add_device(context->priv, &device))
 			return ERROR_INTERNAL_ERROR;
