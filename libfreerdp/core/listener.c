@@ -197,9 +197,22 @@ static BOOL freerdp_listener_open(freerdp_listener* instance, const char* bind_a
 
 		inet_ntop(ai->ai_family, sin_addr, addr, sizeof(addr));
 
+#if defined(_WIN32)
+		/* Windows SO_REUSEADDR permits a second process to bind the same
+		 * listening endpoint. Use exclusive listener semantics instead: a
+		 * duplicate server must fail to bind rather than race the first one. */
+		if (setsockopt(sockfd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (void*)&option_value,
+		               sizeof(option_value)) == -1)
+		{
+			WLog_ERR(TAG, "setsockopt(sockfd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE)");
+			closesocket((SOCKET)sockfd);
+			continue;
+		}
+#else
 		if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, (void*)&option_value,
 		               sizeof(option_value)) == -1)
 			WLog_ERR(TAG, "setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR)");
+#endif
 
 #ifndef _WIN32
 		if (fcntl(sockfd, F_SETFL, O_NONBLOCK) != 0)
