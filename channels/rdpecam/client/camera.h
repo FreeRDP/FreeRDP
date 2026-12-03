@@ -66,6 +66,7 @@ typedef struct
 	/* HAL interface */
 	ICamHal* ihal;
 	char* subsystem;
+	const ADDIN_ARGV* args; /* holds the device:<camera> selection */
 
 	BOOL initialized;
 	BOOL attached;

@@ -770,6 +770,8 @@ BOOL freerdp_client_print_command_line_help_ex(int argc, char** argv,
 	printf("\n");
 #if defined(CHANNEL_RDPECAM_CLIENT)
 	printf("Camera Redirection: /dvc:rdpecam[,sys:<sys>]\n");
+	printf("Camera Redirection, selected cameras only (* for all, a leading - excludes):\n");
+	printf("    /dvc:rdpecam,device:*|[-]<camera id or name>[,device:...]\n");
 	printf("Camera Redirection, playing a movie file as camera (requires FFmpeg):\n");
 	printf("    /dvc:rdpecam,sys:movie,file:<path>[,name:<camera name>]\n");
 	printf("Camera Redirection, GStreamer pipeline as camera (requires GStreamer):\n");
