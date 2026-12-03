@@ -1539,7 +1539,7 @@ smartcard_ConnectA_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 
 	if (LinkedList_Count(smartcard->allowednames) > 0)
 	{
-		if (LinkedList_Contains(smartcard->allowednames, call->szReader))
+		if (!LinkedList_Contains(smartcard->allowednames, call->szReader))
 			return SCARD_E_UNKNOWN_READER;
 	}
 
