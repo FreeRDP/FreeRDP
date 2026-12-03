@@ -57,6 +57,11 @@
 
 #define DVC_MAX_DATA_PDU_SIZE 1600
 
+/* The client's data waits in rdpPeerChannel::queue until the channel is read, and the client
+ * may send faster than that happens. A channel that holds this much unread data takes no
+ * more: the connection ends. */
+#define WTS_CHANNEL_RECEIVE_QUEUE_LIMIT (64ull * 1024ull * 1024ull)
+
 typedef struct
 {
 	UINT16 channelId;
@@ -75,6 +80,17 @@ static rdpPeerChannel* wts_get_dvc_channel_by_id(WTSVirtualChannelManager* vcm, 
 {
 	WINPR_ASSERT(vcm);
 	return HashTable_GetItemValue(vcm->dynamicVirtualChannels, &ChannelId);
+}
+
+/* What a message adds to rdpPeerChannel::queuedBytes. The queue entry counts too, or small and
+ * empty messages would be free. A message larger than the limit counts as the limit. */
+WINPR_ATTR_NODISCARD
+static LONG wts_queue_receive_cost(size_t length)
+{
+	const size_t overhead = sizeof(wtsChannelMessage) + sizeof(wMessage);
+	return (length > WTS_CHANNEL_RECEIVE_QUEUE_LIMIT - overhead)
+	           ? WTS_CHANNEL_RECEIVE_QUEUE_LIMIT
+	           : WINPR_ASSERTING_INT_CAST(LONG, (length + overhead));
 }
 
 static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1, size_t Length1,
@@ -97,6 +113,16 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1,
 		return FALSE;
 
 	const size_t tlen = sizeof(wtsChannelMessage) + len;
+
+	/* Checked before the message is added: a single message of any size is taken as long as
+	 * the channel is below its limit. */
+	if (InterlockedCompareExchange(&channel->queuedBytes, 0, 0) >= WTS_CHANNEL_RECEIVE_QUEUE_LIMIT)
+	{
+		WLog_ERR(TAG, "channel %s [%" PRIu32 "]: too much unread data queued (limit %d bytes)",
+		         channel->channelName, channel->channelId, WTS_CHANNEL_RECEIVE_QUEUE_LIMIT);
+		return FALSE;
+	}
+
 	wtsChannelMessage* messageCtx = (wtsChannelMessage*)malloc(tlen);
 	if (!messageCtx)
 		return FALSE;
@@ -113,18 +139,24 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1,
 	if (Buffer2)
 		CopyMemory(buffer, Buffer2, Length2);
 
-	return MessageQueue_Post(channel->queue, messageCtx, 0, nullptr, nullptr);
+	/* peer_channel_queue_free_message uses the channel to subtract the message again */
+	const LONG cost = wts_queue_receive_cost(len);
+	if (!MessageQueue_Post(channel->queue, messageCtx, 0, channel, nullptr))
+	{
+		free(messageCtx);
+		return FALSE;
+	}
+
+	(void)InterlockedExchangeAdd(&channel->queuedBytes, cost);
+	return TRUE;
 }
 
 static BOOL wts_queue_send_item(rdpPeerChannel* channel, BYTE* Buffer, UINT32 Length)
 {
-	BYTE* buffer = nullptr;
-	UINT32 length = 0;
-
 	WINPR_ASSERT(channel);
 	WINPR_ASSERT(channel->vcm);
-	buffer = Buffer;
-	length = Length;
+	BYTE* buffer = Buffer;
+	const UINT32 length = Length;
 
 	WINPR_ASSERT(channel->channelId <= UINT16_MAX);
 	const UINT16 channelId = (UINT16)channel->channelId;
@@ -1450,6 +1482,13 @@ static void peer_channel_queue_free_message(void* obj)
 	wMessage* msg = (wMessage*)obj;
 	if (!msg)
 		return;
+
+	/* read or dropped with its channel: the message no longer counts as queued */
+	rdpPeerChannel* channel = msg->wParam;
+	const wtsChannelMessage* messageCtx = msg->context;
+	if (channel && messageCtx)
+		(void)InterlockedExchangeAdd(&channel->queuedBytes,
+		                             -wts_queue_receive_cost(messageCtx->length));
 
 	free(msg->context);
 	msg->context = nullptr;
