@@ -458,6 +458,8 @@ static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_
 	if (frame_size == 0)
 		return 0;
 
+	/* Drop partial frames from input data. */
+	size -= size % frame_size;
 	while (offset < size)
 	{
 		rdpsnd_alsa_prefill(alsa, frame_size);
