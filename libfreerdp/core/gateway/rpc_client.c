@@ -49,6 +49,12 @@
  * of those while a channel is recycled. Twice that only comes from a peer ignoring the window. */
 #define RPC_RECEIVE_PIPE_MAX_WINDOWS 4
 
+/* Limit for the reassembled stub data of a single (non pipe) response.
+ * alloc_hint is supplied by the peer and can not be relied on to end the reassembly.
+ * The largest [MS-TSGU] responses contain a certificate chain and a message of at most
+ * TSG_MESSAGING_MAX_MESSAGE_LENGTH WCHAR, which is far below this limit. */
+#define RPC_RESPONSE_SIZE_LIMIT (4ull * 1024ull * 1024ull)
+
 WINPR_ATTR_NODISCARD
 static const char* rpc_client_state_str(RPC_CLIENT_STATE state)
 {
@@ -435,6 +441,14 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 
 	if (header.common.ptype == PTYPE_RESPONSE)
 	{
+		/* No request is sent before the bind is complete, so there is nothing to respond to */
+		if (rpc->State < RPC_CLIENT_STATE_CONTEXT_NEGOTIATED)
+		{
+			WLog_Print(rpc->log, WLOG_ERROR, "unexpected RPC response PDU in state %s",
+			           rpc_client_state_str(rpc->State));
+			goto fail;
+		}
+
 		rpc->VirtualConnection->DefaultOutChannel->BytesReceived += header.common.frag_length;
 		rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow -=
 		    MIN(header.common.frag_length,
@@ -503,6 +517,17 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 		{
 			const rpcconn_response_hdr_t* response =
 			    (const rpcconn_response_hdr_t*)&header.response;
+			const size_t used = Stream_GetPosition(pdu->s);
+
+			if ((StubLength > RPC_RESPONSE_SIZE_LIMIT) ||
+			    (used > RPC_RESPONSE_SIZE_LIMIT - StubLength))
+			{
+				WLog_Print(rpc->log, WLOG_ERROR,
+				           "RPC response for call_id %" PRIu32 " too large! (limit %llu bytes)",
+				           rpc->StubCallId, RPC_RESPONSE_SIZE_LIMIT);
+				goto fail;
+			}
+
 			if (!Stream_EnsureRemainingCapacity(pdu->s, StubLength))
 				goto fail;
 
