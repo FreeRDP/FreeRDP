@@ -200,9 +200,11 @@ static BOOL freerdp_client_common_new(freerdp* instance, rdpContext* context)
 		cctx->oauth2 = freerdp_oauth2_new();
 		if (!cctx->oauth2)
 			return FALSE;
+#if defined(CHANNEL_RAIL_CLIENT)
 		cctx->railIpc = rail_ipc_new();
 		if (!cctx->railIpc)
 			return FALSE;
+#endif
 	}
 
 	const BOOL rc = IFCALLRESULT(TRUE, pEntryPoints->ClientNew, instance, context);
@@ -224,7 +226,9 @@ static void freerdp_client_common_free(freerdp* instance, rdpContext* context)
 	{
 		rdpClientContext* cctx = (rdpClientContext*)context;
 
+#if defined(CHANNEL_RAIL_CLIENT)
 		rail_ipc_free(cctx->railIpc);
+#endif
 		freerdp_oauth2_free(cctx->oauth2);
 		cctx->oauth2 = nullptr;
 	}
