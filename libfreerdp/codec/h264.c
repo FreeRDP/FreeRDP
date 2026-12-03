@@ -1352,7 +1352,7 @@ BOOL freerdp_codec_supported(WINPR_ATTR_UNUSED rdpContext* context, FreeRDP_Code
                              BOOL encoder)
 {
 	if (!InitOnceExecuteOnce(&codecSupportStatusOnce, codec_support_status_init, nullptr, nullptr))
-		FALSE;
+		return FALSE;
 	size_t index = encoder ? 1 : 0;
 	return codecSupportStatus[codecFlagToIndex(codec)][index];
 }
