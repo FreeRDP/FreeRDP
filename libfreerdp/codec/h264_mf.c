@@ -163,13 +163,33 @@ typedef struct
 	H264_RATECONTROL_MODE encRateControl;
 	DWORD encOutputFlags;
 	DWORD encOutputSize;
+	LONGLONG encClockBase;
 	LONGLONG encSampleTime;
+	BOOL encHaveSampleTime;
 	BYTE* encData;
 	size_t encDataSize;
 	size_t encDataLength;
 	UINT32 encHeld;
 	BOOL encWarned;
 } H264_CONTEXT_MF;
+
+/* High resolution wall clock in MediaFoundation 100 ns units, without
+ * overflowing when the uptime counter is large. */
+static LONGLONG mf_encoder_now_100ns(void)
+{
+	LARGE_INTEGER freq = WINPR_C_ARRAY_INIT;
+	LARGE_INTEGER counter = WINPR_C_ARRAY_INIT;
+
+	if (QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&counter) &&
+	    (freq.QuadPart > 0))
+	{
+		const LONGLONG whole = counter.QuadPart / freq.QuadPart;
+		const LONGLONG rem = counter.QuadPart % freq.QuadPart;
+		return (whole * 10000000LL) + ((rem * 10000000LL) / freq.QuadPart);
+	}
+
+	return (LONGLONG)GetTickCount64() * 10000LL;
+}
 
 WINPR_ATTR_NODISCARD
 static HRESULT mf_find_output_type(H264_CONTEXT_MF* sys, const GUID* guid,
@@ -976,7 +996,9 @@ static BOOL mf_encoder_configure(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT3
 	sys->encBitRate = bitRate;
 	sys->encQP = h264->QP;
 	sys->encRateControl = h264->RateControlMode;
+	sys->encClockBase = 0;
 	sys->encSampleTime = 0;
+	sys->encHaveSampleTime = FALSE;
 	sys->encHeld = 0;
 	WLog_Print(h264->log, WLOG_DEBUG,
 	           "MediaFoundation H264 encoder: %" PRIu32 "x%" PRIu32 " %" PRIu32
@@ -1256,10 +1278,33 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 	if (SUCCEEDED(hr))
 		hr = sample->lpVtbl->AddBuffer(sample, buffer);
 
-	/* 100 ns units; the encoder's rate control works from these */
-	const LONGLONG duration = 10000000LL / frameRate;
+	/* 100 ns units; the encoder's rate control works from these. Use the real
+	 * input inter-arrival time instead of a fixed frame-rate ladder: capture
+	 * sources such as shadow do not necessarily feed the encoder at the
+	 * configured frame rate. */
+	const LONGLONG nominalDuration = 10000000LL / frameRate;
+	const LONGLONG now100ns = mf_encoder_now_100ns();
+	LONGLONG sampleTime = 0;
+	LONGLONG duration = nominalDuration;
+
+	if (sys->encClockBase == 0)
+		sys->encClockBase = now100ns;
+	sampleTime = now100ns - sys->encClockBase;
+
+	if (sys->encHaveSampleTime)
+	{
+		const LONGLONG minNext = sys->encSampleTime + 10000LL; /* 1 ms */
+		if (sampleTime < minNext)
+			sampleTime = minNext;
+		duration = sampleTime - sys->encSampleTime;
+	}
+	else
+	{
+		sampleTime = 0;
+	}
+
 	if (SUCCEEDED(hr))
-		hr = sample->lpVtbl->SetSampleTime(sample, sys->encSampleTime);
+		hr = sample->lpVtbl->SetSampleTime(sample, sampleTime);
 	if (SUCCEEDED(hr))
 		hr = sample->lpVtbl->SetSampleDuration(sample, duration);
 	if (FAILED(hr))
@@ -1268,7 +1313,8 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 		           (UINT32)hr);
 		goto out;
 	}
-	sys->encSampleTime += duration;
+	sys->encSampleTime = sampleTime;
+	sys->encHaveSampleTime = TRUE;
 
 	sys->encDataLength = 0;
 	hr = sys->transform->lpVtbl->ProcessInput(sys->transform, 0, sample, 0);
