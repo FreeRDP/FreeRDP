@@ -1843,10 +1843,17 @@ WINPR_ATTR_NODISCARD
 static BOOL rdg_process_keep_alive_packet(rdpRdg* rdg)
 {
 	int status = -1;
-	wStream* sKeepAlive = nullptr;
 	size_t packetSize = 8;
 
-	sKeepAlive = Stream_New(nullptr, packetSize);
+	/* A write never blocks, what the socket does not accept is queued without limit. Do not
+	 * queue one more answer for every keep alive received while the gateway has not read the
+	 * previous output, what is already pending keeps the connection alive. */
+	BIO* bio = rdg->transferEncoding.isWebsocketTransport ? rdg->tlsOut->bio : rdg->tlsIn->bio;
+	(void)BIO_flush(bio);
+	if (BIO_wpending(bio) > 0)
+		return TRUE;
+
+	wStream* sKeepAlive = Stream_New(nullptr, packetSize);
 
 	if (!sKeepAlive)
 		return FALSE;
