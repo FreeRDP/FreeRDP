@@ -38,7 +38,6 @@
 #endif
 
 #include "shadow.h"
-#include "shadow_rfx_dirty.h"
 #include "shadow_autodetect.h"
 
 #define TAG CLIENT_TAG("shadow")
@@ -1737,6 +1736,7 @@ static BOOL shadow_client_send_rfx(rdpShadowClient* client, const BYTE* pSrcData
 
 	UINT error = CHANNEL_RC_OK;
 	BOOL rc = 0;
+	RFX_RECT rect = WINPR_C_ARRAY_INIT;
 
 	if (shadow_encoder_prepare(encoder, FREERDP_CODEC_REMOTEFX) < 0)
 	{
@@ -1759,51 +1759,12 @@ static BOOL shadow_client_send_rfx(rdpShadowClient* client, const BYTE* pSrcData
 	WINPR_ASSERT(cmd->top <= UINT16_MAX);
 	WINPR_ASSERT(cmd->right <= UINT16_MAX);
 	WINPR_ASSERT(cmd->bottom <= UINT16_MAX);
+	rect.x = (UINT16)cmd->left;
+	rect.y = (UINT16)cmd->top;
+	rect.width = WINPR_ASSERTING_INT_CAST(UINT16, cmd->right - cmd->left);
+	rect.height = WINPR_ASSERTING_INT_CAST(UINT16, cmd->bottom - cmd->top);
 
-	/* GFX RFX dirty tile skipping: split the dirty rect onto the 64x64
-	 * surface tile grid and compare each tile against the encoder snapshot
-	 * of the last encoded content (shadow_rfx_dirty.c). Only tiles whose
-	 * content changed are passed to the RFX encoder. A missing or
-	 * mismatching snapshot (first frame, ResetGraphics, resize, new client)
-	 * treats every tile as changed and degrades to full encoding. */
-	{
-		UINT16 numRects = 0;
-		RFX_RECT* rects = nullptr;
-
-		if (shadow_rfx_plan_tiles(encoder, pSrcData, nSrcStep, cmd, nWidth, nHeight, &rects,
-		                          &numRects) < 0)
-		{
-			WLog_ERR(TAG, "shadow_rfx_plan_tiles failed");
-			Stream_Free(s, TRUE);
-			free(rects);
-			return FALSE;
-		}
-
-		if (numRects == 0)
-		{
-			/* Every tile of this frame is byte-identical to the last encoded
-			 * content: skip the whole frame (no surface command: StartFrame/
-			 * EndFrame are sent paired with SurfaceFrameCommand, so no
-			 * dangling frame semantics). The frame has no frame id yet:
-			 * wrapRdpgfxSurfaceFrameCommand assigns one only to a frame it
-			 * sends. */
-			Stream_Free(s, TRUE);
-			free(rects);
-			return TRUE;
-		}
-
-		rc = rfx_compose_message(encoder->rfx, s, rects, numRects, pSrcData, nWidth, nHeight,
-		                         nSrcStep);
-
-		if (rc)
-		{
-			const size_t pos = Stream_GetPosition(s);
-			shadow_rfx_commit_tiles(encoder, pSrcData, nSrcStep, rects, numRects,
-			                        WINPR_ASSERTING_INT_CAST(UINT32, pos));
-		}
-
-		free(rects);
-	}
+	rc = rfx_compose_message(encoder->rfx, s, &rect, 1, pSrcData, nWidth, nHeight, nSrcStep);
 
 	if (!rc)
 	{
@@ -2079,10 +2040,6 @@ static BOOL shadow_client_send_surface_gfx(rdpShadowClient* client, const BYTE* 
 			if (!rfx_context_reset(encoder->rfx, nWidth, nHeight))
 				return FALSE;
 		}
-		/* After ResetGraphics the client surface has no dependable state:
-		 * invalidate the RFX dirty skip snapshot so the next frame is
-		 * encoded in full. */
-		shadow_rfx_invalidate_snapshot(encoder);
 		client->first_frame = FALSE;
 	}
 
