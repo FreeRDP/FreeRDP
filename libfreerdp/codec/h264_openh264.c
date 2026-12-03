@@ -580,20 +580,24 @@ static BOOL openh264_init(H264_CONTEXT* h264)
 		SDecodingParam sDecParam = WINPR_C_ARRAY_INIT;
 		H264_CONTEXT_OPENH264* sys = &sysContexts[x];
 
+#if defined(WITH_OPENH264_LOADING)
+		/* The library is loaded by name, so the soname found at runtime can be a
+		 * different version than the headers this was compiled against. Both
+		 * directions share the same structs, so check before either is used. */
+		if (sysContexts->version.uMajor != OPENH264_MAJOR ||
+		    sysContexts->version.uMinor != OPENH264_MINOR)
+		{
+			WLog_Print(h264->log, WLOG_WARN,
+			           "OpenH264 ABI mismatch: runtime %d.%d.%d vs compiled %d.%d.%d",
+			           sysContexts->version.uMajor, sysContexts->version.uMinor,
+			           sysContexts->version.uRevision, OPENH264_MAJOR, OPENH264_MINOR,
+			           OPENH264_REVISION);
+			goto EXCEPTION;
+		}
+#endif
+
 		if (h264->Compressor)
 		{
-#if defined(WITH_OPENH264_LOADING)
-			if (sysContexts->version.uMajor != OPENH264_MAJOR ||
-			    sysContexts->version.uMinor != OPENH264_MINOR)
-			{
-				WLog_Print(h264->log, WLOG_WARN,
-				           "OpenH264 encoder ABI mismatch: runtime %d.%d.%d vs compiled %d.%d.%d",
-				           sysContexts->version.uMajor, sysContexts->version.uMinor,
-				           sysContexts->version.uRevision, OPENH264_MAJOR, OPENH264_MINOR,
-				           OPENH264_REVISION);
-				goto EXCEPTION;
-			}
-#endif
 			const int rc = sysContexts->WelsCreateSVCEncoder(&sys->pEncoder);
 			if (rc != 0)
 			{
