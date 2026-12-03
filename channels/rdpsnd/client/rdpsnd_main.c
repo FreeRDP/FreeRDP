@@ -443,6 +443,9 @@ static BOOL rdpsnd_ensure_device_is_open(rdpsndPlugin* rdpsnd, UINT16 wFormatNo,
 		BOOL supported = 0;
 		AUDIO_FORMAT deviceFormat = *format;
 
+		/* The device and the decoder are torn down for the new format, so the old state is
+		 * void even if opening fails below: the next wave must open and reset again. */
+		rdpsnd->isOpen = FALSE;
 		IFCALL(rdpsnd->device->Close, rdpsnd->device);
 		supported = IFCALLRESULT(FALSE, rdpsnd->device->FormatSupported, rdpsnd->device, format);
 
