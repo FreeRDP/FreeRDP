@@ -2015,15 +2015,13 @@ static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 
 			if (status <= 0)
 			{
-				/* bio_rdp_tls_read always returns -1 if no read succeeded.
-				 * but if a retry reason was given pass that on as no data read to the upper layers.
+				/* If a retry reason was given pass that on as no data read to the upper layers.
+				 * Everything else is an error or the end of the stream: bio_rdp_tls_read
+				 * returns 0 without a retry reason after the peer sent a TLS close_notify.
 				 */
-				if (status < 0)
-				{
-					if (BIO_should_retry(rdg->tlsOut->bio))
-						return 0;
-				}
-				return status;
+				if (BIO_should_retry(rdg->tlsOut->bio))
+					return 0;
+				return -1;
 			}
 
 			if ((size_t)status > sizeof(RdgPacketHeader) - rdg->nextHeaderLengthRead)
