@@ -231,16 +231,28 @@ static UINT serial_process_irp_close(SERIAL_DEVICE* serial, IRP* irp)
 
 	Stream_Seek(irp->input, 32); /* Padding (32 bytes) */
 
-	if (!serial->hComm)
+	/* IRP threads are only started with the IrpThreads list locked (see create_irp_thread).
+	 * Terminate the running ones and reset the handle under that lock, so a thread started
+	 * afterwards can not pick up a handle that is about to be closed. */
+	ListDictionary_Lock(serial->IrpThreads);
+
+	HANDLE hComm = serial->hComm;
+	if (hComm)
+	{
+		close_terminated_irp_thread_handles(serial, TRUE);
+		serial->hComm = nullptr;
+	}
+
+	ListDictionary_Unlock(serial->IrpThreads);
+
+	if (!hComm)
 	{
 		WLog_Print(serial->log, WLOG_ERROR, "serial device %s is not open, aborting close",
 		           serial->device.name);
 		return ERROR_INVALID_DATA;
 	}
 
-	close_terminated_irp_thread_handles(serial, TRUE);
-
-	if (!CloseHandle(serial->hComm))
+	if (!CloseHandle(hComm))
 	{
 		WLog_Print(serial->log, WLOG_WARN, "CloseHandle failure: %s (%" PRIu32 ") closed.",
 		           serial->device.name, irp->device->id);
@@ -252,7 +264,6 @@ static UINT serial_process_irp_close(SERIAL_DEVICE* serial, IRP* irp)
 	           serial->device.name, irp->device->id, irp->FileId);
 	irp->IoStatus = STATUS_SUCCESS;
 error_handle:
-	serial->hComm = nullptr;
 	Stream_Zero(irp->output, 5); /* Padding (5 bytes) */
 	return CHANNEL_RC_OK;
 }
