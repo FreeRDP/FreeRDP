@@ -477,6 +477,11 @@ int shadow_server_parse_command_line(rdpShadowServer* server, int argc, char** a
 				return fail_at(arg, COMMAND_LINE_ERROR);
 			server->maxClientsConnected = val;
 		}
+		CommandLineSwitchCase(arg, "max-frame-rate")
+		{
+			if (!shadow_server_parse_u32(arg->Value, 1, 240, &server->maxFrameRate))
+				return fail_at(arg, COMMAND_LINE_ERROR);
+		}
 		CommandLineSwitchCase(arg, "rect")
 		{
 			char* p = nullptr;
@@ -1493,6 +1498,7 @@ rdpShadowServer* shadow_server_new(void)
 	server->h264FrameRate = 30;
 	server->h264QP = 0;
 	server->h264HwAccel = FALSE;
+	server->maxFrameRate = 32;
 	server->authentication = TRUE;
 #if defined(WITH_GFX_AV1)
 	server->AV1BitRate = 3000; /* kbit/s */
