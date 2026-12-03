@@ -3752,6 +3752,16 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 
 fail:
 
+	/* This thread never consumes another frame once it enters teardown. Release
+	 * its subscriber before channel shutdown: shutdown writes may block on a
+	 * stalled peer, and keeping the subscription would make every frame round
+	 * wait for a client that can no longer consume it. */
+	if (UpdateSubscriber)
+	{
+		shadow_multiclient_release_subscriber(UpdateSubscriber);
+		UpdateSubscriber = nullptr;
+	}
+
 	/* The sound thread uses the channels: stop it first */
 	shadow_client_sound_thread_stop(client);
 
@@ -3781,12 +3791,6 @@ fail:
 	}
 
 	shadow_client_channels_free(client);
-
-	if (UpdateSubscriber)
-	{
-		shadow_multiclient_release_subscriber(UpdateSubscriber);
-		UpdateSubscriber = nullptr;
-	}
 
 	if (peer->connected && subsystem->ClientDisconnect)
 	{
