@@ -45,6 +45,11 @@
 
 #define MAX_IRP_THREADS 5
 
+/* Upper limit for the buffer of a single read or device control request.
+ * The length sent by the server is only the maximum it accepts, a response may
+ * always be shorter. */
+#define SERIAL_MAX_BUFFER_LENGTH (64u * 1024u)
+
 typedef struct
 {
 	DEVICE device;
@@ -283,6 +288,9 @@ static UINT serial_process_irp_read(SERIAL_DEVICE* serial, IRP* irp)
 		return ERROR_INVALID_DATA;
 	}
 
+	if (Length > SERIAL_MAX_BUFFER_LENGTH)
+		Length = SERIAL_MAX_BUFFER_LENGTH;
+
 	BYTE* buffer = (BYTE*)calloc(Length, sizeof(BYTE));
 
 	if (buffer == nullptr)
@@ -407,8 +415,7 @@ static UINT serial_process_irp_device_control(SERIAL_DEVICE* serial, IRP* irp)
 	if (!Stream_CheckAndLogRequiredLengthWLog(serial->log, irp->input, 32))
 		return ERROR_INVALID_DATA;
 
-	const UINT32 OutputBufferLength =
-	    Stream_Get_UINT32(irp->input); /* OutputBufferLength (4 bytes) */
+	UINT32 OutputBufferLength = Stream_Get_UINT32(irp->input); /* OutputBufferLength (4 bytes) */
 	const UINT32 InputBufferLength =
 	    Stream_Get_UINT32(irp->input);                          /* InputBufferLength (4 bytes) */
 	const UINT32 IoControlCode = Stream_Get_UINT32(irp->input); /* IoControlCode (4 bytes) */
@@ -431,6 +438,9 @@ static UINT serial_process_irp_device_control(SERIAL_DEVICE* serial, IRP* irp)
 	WLog_Print(serial->log, WLOG_DEBUG,
 	           "CommDeviceIoControl: CompletionId=%" PRIu32 ", IoControlCode=[0x%" PRIX32 "] %s",
 	           irp->CompletionId, IoControlCode, _comm_serial_ioctl_name(IoControlCode));
+
+	if (OutputBufferLength > SERIAL_MAX_BUFFER_LENGTH)
+		OutputBufferLength = SERIAL_MAX_BUFFER_LENGTH;
 
 	BYTE* OutputBuffer = nullptr;
 	if (OutputBufferLength > 0)
