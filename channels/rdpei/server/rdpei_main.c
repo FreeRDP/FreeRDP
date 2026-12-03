@@ -742,14 +742,16 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 		if (pduLen < RDPINPUT_HEADER_LENGTH)
 		{
 			WLog_ERR(TAG, "invalid pduLength %" PRIu32 "", pduLen);
-			return ERROR_INVALID_DATA;
+			error = ERROR_INVALID_DATA;
+			goto out;
 		}
 
 		if (pduLen > RDPINPUT_MAX_PDU_LENGTH)
 		{
 			WLog_ERR(TAG, "invalid pduLength %" PRIu32 " > RDPINPUT_MAX_PDU_LENGTH(%llu)", pduLen,
 			         RDPINPUT_MAX_PDU_LENGTH);
-			return ERROR_INVALID_DATA;
+			error = ERROR_INVALID_DATA;
+			goto out;
 		}
 
 		priv->expectedBytes = pduLen - RDPINPUT_HEADER_LENGTH;
@@ -760,7 +762,8 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 			if (!Stream_EnsureCapacity(s, priv->expectedBytes))
 			{
 				WLog_ERR(TAG, "Stream_EnsureCapacity failed!");
-				return CHANNEL_RC_NO_MEMORY;
+				error = CHANNEL_RC_NO_MEMORY;
+				goto out;
 			}
 			return CHANNEL_RC_OK;
 		}
@@ -774,13 +777,14 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 			{
 				WLog_ERR(TAG, "not expecting a CS_READY packet in this state(%u)",
 				         priv->automataState);
-				return ERROR_INVALID_STATE;
+				error = ERROR_INVALID_STATE;
+				goto out;
 			}
 
 			if ((error = read_cs_ready_message(context, s)))
 			{
 				WLog_ERR(TAG, "read_cs_ready_message failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			priv->automataState = STATE_WAITING_FRAME;
 			break;
@@ -789,27 +793,30 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 			if ((error = read_touch_event(context, s)))
 			{
 				WLog_ERR(TAG, "read_touch_event failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			break;
 		case EVENTID_DISMISS_HOVERING_CONTACT:
 			if ((error = read_dismiss_hovering_contact(context, s)))
 			{
 				WLog_ERR(TAG, "read_dismiss_hovering_contact failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			break;
 		case EVENTID_PEN:
 			if ((error = read_pen_event(context, s)))
 			{
 				WLog_ERR(TAG, "read_pen_event failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			break;
 		default:
 			WLog_ERR(TAG, "unexpected message type 0x%" PRIx16 "", priv->currentMsgType);
 	}
 
+out:
+	/* Always return to the initial state, also after a failure: the next call reads
+	 * expectedBytes to the current stream position and must find both consistent. */
 	Stream_ResetPosition(s);
 	priv->waitingHeaders = TRUE;
 	priv->expectedBytes = RDPINPUT_HEADER_LENGTH;
