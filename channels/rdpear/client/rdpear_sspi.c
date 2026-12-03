@@ -32,6 +32,9 @@
 #include <freerdp/transport_io.h>
 
 #include "rdpear_packet.h"
+#if defined(WITH_RDPEAR_INPROC_FALLBACK)
+#include "rdpear_inproc.h"
+#endif
 
 #define TAG CHANNELS_TAG("rdpear.client")
 
@@ -40,8 +43,12 @@
 #endif
 
 /* This client does not decode the redirected calls. It passes each packet to
- * the TSSSP LSA package, which processes it for the TSSSP context of the
- * connection (see libfreerdp/core/tsssp.c). */
+ * the TSSSP LSA package (lsass on Windows, the lsa4posix daemon elsewhere),
+ * which processes it for the TSSSP context of the connection (see
+ * libfreerdp/core/tsssp.c). With the daemon, a connection that authenticated
+ * with NLA because the daemon was not running has no such context; with
+ * WITH_RDPEAR_INPROC_FALLBACK its calls are serviced in process
+ * (rdpear_inproc.c). */
 typedef struct
 {
 	GENERIC_DYNVC_PLUGIN base;
@@ -49,6 +56,9 @@ typedef struct
 	HANDLE hLsa;
 	ULONG authPackage;
 	BOOL lsaConnected;
+#if defined(WITH_RDPEAR_INPROC_FALLBACK)
+	rdpearInproc* inproc;
+#endif
 } RDPEAR_PLUGIN;
 
 /**
@@ -61,6 +71,21 @@ static UINT rdpear_on_open(IWTSVirtualChannelCallback* pChannelCallback)
 
 	RDPEAR_PLUGIN* rdpear = (RDPEAR_PLUGIN*)callback->plugin;
 	WINPR_ASSERT(rdpear);
+
+#if defined(WITH_RDPEAR_INPROC_FALLBACK)
+	rdpear_inproc_free(rdpear->inproc);
+	rdpear->inproc = nullptr;
+
+	UINT64 tsPkgContext = 0;
+	if (!freerdp_tsssp_get_context(rdpear->rdp_context, &tsPkgContext))
+	{
+		WLog_DBG(TAG, "no TSSSP context, servicing the redirected calls in process");
+		rdpear->inproc = rdpear_inproc_new(rdpear->rdp_context);
+		if (!rdpear->inproc)
+			return CHANNEL_RC_INITIALIZATION_ERROR;
+		return CHANNEL_RC_OK;
+	}
+#endif
 
 	NTSTATUS res = LsaConnectUntrusted(&rdpear->hLsa);
 	if (res != STATUS_SUCCESS)
@@ -99,6 +124,11 @@ static UINT rdpear_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 	RDPEAR_PLUGIN* rdpear = (RDPEAR_PLUGIN*)callback->plugin;
 	WINPR_ASSERT(rdpear);
 
+#if defined(WITH_RDPEAR_INPROC_FALLBACK)
+	rdpear_inproc_free(rdpear->inproc);
+	rdpear->inproc = nullptr;
+#endif
+
 	if (rdpear->lsaConnected)
 	{
 		(void)LsaDeregisterLogonProcess(rdpear->hLsa);
@@ -118,6 +148,11 @@ static UINT rdpear_on_data_received(IWTSVirtualChannelCallback* pChannelCallback
 
 	RDPEAR_PLUGIN* rdpear = (RDPEAR_PLUGIN*)callback->plugin;
 	WINPR_ASSERT(rdpear);
+
+#if defined(WITH_RDPEAR_INPROC_FALLBACK)
+	if (rdpear->inproc)
+		return rdpear_inproc_receive(rdpear->inproc, callback->channel, s);
+#endif
 
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, RDPEAR_PACKET_HEADER_LENGTH))
 		return ERROR_INVALID_DATA;
