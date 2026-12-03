@@ -144,4 +144,19 @@ A string as defined at
 \fI@SDL_WIKI_BASE_URL@/SDL_Scancode\fR
 .RE
 .RE
+.PP
+\fIUseLocalMouseScrollDirection\fR
+.RS 4
+.PP
+.RS 4
+Use the local mouse wheel scroll direction. Do not normalize to default remote behaviour.
+.br
+
+Default
+\ffalse\fR\&.
+.br
+
+A JSON Boolean
+.RE
+.RE
 .RE
