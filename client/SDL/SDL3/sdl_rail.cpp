@@ -111,6 +111,18 @@ static bool canParentPopup(const SdlRailWindow& w)
 	return (!w.isPopup() || w.isFullscreen()) && (w.window() != nullptr);
 }
 
+/* Test if the SDL window of w is the one of ancestor or one of its SDL descendants. */
+[[nodiscard]]
+static bool descendsFrom(const SdlRailWindow& w, const SdlRailWindow& ancestor)
+{
+	for (SDL_Window* p = w.window(); p; p = SDL_GetWindowParent(p))
+	{
+		if (p == ancestor.window())
+			return true;
+	}
+	return false;
+}
+
 SdlRailWindow* SdlRail::resolveParent(uint64_t ownerId)
 {
 	auto* owner = getWindow(ownerId);
@@ -643,8 +655,11 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		/* Parent owned dialogs to owner. */
 		SDL_Window* parent = nullptr;
 		SDL_Rect parentRect{};
+		/* The owner is chosen by the server: never parent a window to itself or to one of its
+		 * own SDL descendants (windows owning each other). SDL does not reject that and the
+		 * parent chain walked above becomes a loop. */
 		auto* owner = resolveParent(win.owner());
-		if (owner && (owner != &win))
+		if (owner && !descendsFrom(*owner, win))
 		{
 			parent = owner->window();
 			parentRect = owner->outerRect(); /* the SDL window's on-screen geometry */
