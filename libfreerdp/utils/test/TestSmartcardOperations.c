@@ -1550,6 +1550,94 @@ static BOOL test_missing_call_context(void)
 	return success;
 }
 
+WINPR_ATTR_NODISCARD
+static LONG call_connect(scard_call_context* calls, UINT32 ioControlCode, const char* reader)
+{
+	SMARTCARD_OPERATION op = WINPR_C_ARRAY_INIT;
+	op.ioControlCode = ioControlCode;
+	op.outputBufferLength = 2048;
+	BOOL ok = FALSE;
+	if (ioControlCode == SCARD_IOCTL_CONNECTA)
+	{
+		op.call.connectA.Common.dwShareMode = SCARD_SHARE_SHARED;
+		op.call.connectA.szReader = _strdup(reader);
+		ok = op.call.connectA.szReader != nullptr;
+	}
+	else
+	{
+		op.call.connectW.Common.dwShareMode = SCARD_SHARE_SHARED;
+		op.call.connectW.szReader = ConvertUtf8ToWCharAlloc(reader, nullptr);
+		ok = op.call.connectW.szReader != nullptr;
+	}
+
+	/* The call returns the PC/SC status in the reply, after the device I/O response header
+	 * (written by rdpdr) and the OutputBufferLength and type headers. */
+	const size_t resultOffset = RDPDR_DEVICE_IO_RESPONSE_LENGTH + 4ull +
+	                            SMARTCARD_COMMON_TYPE_HEADER_LENGTH +
+	                            SMARTCARD_PRIVATE_TYPE_HEADER_LENGTH;
+	LONG status = SCARD_E_NO_MEMORY;
+	NTSTATUS ioStatus = 0;
+	wStream* out = Stream_New(nullptr, 2048);
+	if (out && ok)
+	{
+		Stream_Zero(out, RDPDR_DEVICE_IO_RESPONSE_LENGTH);
+		status = smartcard_irp_device_control_call(calls, out, &ioStatus, &op);
+		if ((status == SCARD_S_SUCCESS) && Stream_SetPosition(out, resultOffset) &&
+		    Stream_CheckAndLogRequiredLength("TestSmartcardOperations", out, 4))
+			Stream_Read_INT32(out, status);
+	}
+
+	Stream_Free(out, TRUE);
+	smartcard_operation_free(&op, FALSE);
+	return status;
+}
+
+static BOOL test_connect_allowed_names(void)
+{
+	rdpContext context = WINPR_C_ARRAY_INIT;
+	context.settings = freerdp_settings_new(0);
+	if (!context.settings)
+		return FALSE;
+
+	BOOL success = FALSE;
+	scard_call_context* calls = smartcard_call_context_new_with_context(&context);
+	if (!calls || !smartcard_call_context_add(calls, "Allowed"))
+		goto out;
+
+	/* An allowed reader must reach PC/SC. The call fails there (no context), but it must
+	 * fail the same way for the ANSI and the wide variant. */
+	const LONG expected = call_connect(calls, SCARD_IOCTL_CONNECTW, "Allowed Reader 0");
+	const UINT32 codes[] = { SCARD_IOCTL_CONNECTA, SCARD_IOCTL_CONNECTW };
+	for (size_t i = 0; i < ARRAYSIZE(codes); i++)
+	{
+		const char* name = scard_get_ioctl_string(codes[i], TRUE);
+
+		/* A reader not matching the allowed names must be rejected before PC/SC is called. */
+		const LONG denied = call_connect(calls, codes[i], "Other Reader 0");
+		if (denied != SCARD_E_UNKNOWN_READER)
+		{
+			(void)fprintf(stderr, "%s: filtered reader returned 0x%08" PRIX32 "\n", name,
+			              (UINT32)denied);
+			goto out;
+		}
+
+		const LONG allowed = call_connect(calls, codes[i], "Allowed Reader 0");
+		if (allowed != expected)
+		{
+			(void)fprintf(stderr,
+			              "%s: allowed reader returned 0x%08" PRIX32 ", expected 0x%08" PRIX32 "\n",
+			              name, (UINT32)allowed, (UINT32)expected);
+			goto out;
+		}
+	}
+
+	success = TRUE;
+out:
+	smartcard_call_context_free(calls);
+	freerdp_settings_free(context.settings);
+	return success;
+}
+
 int TestSmartcardOperations(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -1562,6 +1650,9 @@ int TestSmartcardOperations(int argc, char* argv[])
 		return -1;
 
 	if (!test_missing_call_context())
+		return -1;
+
+	if (!test_connect_allowed_names())
 		return -1;
 
 	return 0;
