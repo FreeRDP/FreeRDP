@@ -212,6 +212,10 @@ struct rdp_rdp
 	FreeRDPTimer* timer;
 	WINPR_ATTR_NODISCARD pGetCommonAccessToken GetCommonAccessToken;
 	BOOL is_redirecting;
+
+	/* HTTP method that opened the RD Gateway OUT channel. The transport is recreated on every
+	 * reconnect, so keep it here to reuse it directly instead of probing again. */
+	const char* rdgOutMethod;
 };
 
 WINPR_ATTR_NODISCARD
