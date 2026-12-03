@@ -57,6 +57,11 @@
 
 #define TAG CHANNELS_TAG("drive.client")
 
+/* Upper limit for the buffer of a single read request.
+ * The Length sent by the server is only the maximum it accepts, a read may
+ * always return less. */
+#define PARALLEL_MAX_READ_LENGTH (64u * 1024u)
+
 typedef struct
 {
 	DEVICE device;
@@ -172,6 +177,9 @@ static UINT parallel_process_irp_read(PARALLEL_DEVICE* parallel, IRP* irp)
 		WLog_ERR(TAG, "Device not open, aborting");
 		return ERROR_DEVICE_NOT_AVAILABLE;
 	}
+
+	if (Length > PARALLEL_MAX_READ_LENGTH)
+		Length = PARALLEL_MAX_READ_LENGTH;
 
 	buffer = (BYTE*)calloc(Length, sizeof(BYTE));
 

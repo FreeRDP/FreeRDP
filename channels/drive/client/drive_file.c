@@ -1059,6 +1059,16 @@ BOOL drive_file_query_directory(DRIVE_FILE* file, UINT32 FsInformationClass, BYT
 		/* release search handle */
 		if (file->find_handle != INVALID_HANDLE_VALUE)
 			FindClose(file->find_handle);
+		file->find_handle = INVALID_HANDLE_VALUE;
+
+		/* The search pattern must be part of the path sent by the server. Without a path the
+		 * base path itself would be the search expression and its parent would be searched. */
+		if (PathWCharLength == 0)
+		{
+			WLog_WARN(TAG, "[rdpdr] received directory query without path from server, aborting!");
+			SetLastError(ERROR_INVALID_NAME);
+			goto out_fail;
+		}
 
 		ent_path = drive_file_combine_fullpath(file->basepath, path, PathWCharLength);
 		/* open new search handle and retrieve the first entry */

@@ -198,6 +198,7 @@ struct cliprdr_file_context
 	UINT32 apple_generation; /* changes with the server clipboard, see apple_lock */
 	HANDLE apple_contents_event;
 	UINT32 apple_stream_id;
+	BOOL apple_contents_pending; /* apple_stream_id was requested and has no reply yet */
 	BOOL apple_contents_success;
 	BYTE* apple_contents_data;
 	UINT32 apple_contents_size;
@@ -1553,6 +1554,7 @@ static BOOL apple_request_file_contents(CliprdrFileContext* file, UINT32 generat
 		return FALSE;
 	}
 	request.streamId = ++file->apple_stream_id;
+	file->apple_contents_pending = TRUE;
 	file->apple_contents_success = FALSE;
 	free(file->apple_contents_data);
 	file->apple_contents_data = nullptr;
@@ -1612,15 +1614,17 @@ cliprdr_file_context_apple_contents_response(CliprdrClientContext* cliprdr_conte
 	WINPR_ASSERT(file);
 
 	EnterCriticalSection(&file->apple_lock);
-	if (response->streamId != file->apple_stream_id)
+	if (!file->apple_contents_pending || (response->streamId != file->apple_stream_id))
 	{
-		/* A late reply to a request that already timed out */
+		/* A late reply to a request that already timed out, a second reply to the same
+		 * request or a reply nobody asked for */
 		WLog_Print(file->log, WLOG_WARN,
 		           "file contents response for stale stream %" PRIu32 ", ignoring",
 		           response->streamId);
 		LeaveCriticalSection(&file->apple_lock);
 		return CHANNEL_RC_OK;
 	}
+	file->apple_contents_pending = FALSE;
 
 	BOOL success = (response->common.msgFlags & CB_RESPONSE_OK) &&
 	               !(response->common.msgFlags & CB_RESPONSE_FAIL);
