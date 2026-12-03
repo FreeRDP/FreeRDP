@@ -530,11 +530,11 @@ static UINT smartcard_process_irp(SMARTCARD_DEVICE* smartcard, IRP* irp, BOOL* h
 		{
 			UINT error = 0;
 
+			smartcard_call_return_context(smartcard->callctx, pContext);
 			status =
 			    smartcard_irp_device_control_call(smartcard->callctx, element->irp->output,
 			                                      &element->irp->IoStatus, &element->operation);
 			smartcard_operation_free(&element->operation, TRUE);
-			smartcard_call_return_context(smartcard->callctx, pContext);
 
 			if (status)
 			{
