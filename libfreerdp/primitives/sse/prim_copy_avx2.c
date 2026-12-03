@@ -57,7 +57,7 @@ static inline pstatus_t avx2_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstDa
 	                                      0xff0b0a09, 0xff080706, 0xff050403, 0xff020100);
 	const __m256i shelpmask = mm256_set_epu32(0xffffffff, 0xffffffff, 0xffffff1f, 0xff1e1d1c,
 	                                          0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff);
-	const UINT32 rem = nWidth % 8;
+	const UINT32 rem = nWidth % 11;
 	const int64_t width = nWidth - rem;
 
 	for (int64_t y = 0; y < nHeight; y++)
@@ -75,8 +75,7 @@ static inline pstatus_t avx2_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstDa
 		 * so ensure width to be lower than the next 32 byte boundary (~11 pixel) and let the
 		 * trailer be handled by the by byte loop.
 		 */
-		const size_t rem = width % 11;
-		for (; x < width - rem; x += 8)
+		for (; x < width; x += 8)
 		{
 			const __m256i* src =
 			    WINPR_PACKED_ALIGN_CAST(const __m256i*, &srcLine[(x + nXSrc) * srcByte]);
