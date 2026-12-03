@@ -2025,6 +2025,19 @@ WINPR_ATTR_NODISCARD static LONG smartcard_AccessStartedEvent_Call(scard_call_co
 	return status;
 }
 
+static BOOL smartcard_atr_matches(const LocateCards_ATRMask* mask, const BYTE* atr, DWORD cbAtr)
+{
+	const UINT32 length = winpr_Data_Get_UINT32(&mask->cbAtr);
+	if ((length == 0) || (length != cbAtr))
+		return FALSE;
+	for (UINT32 k = 0; k < length; k++)
+	{
+		if ((mask->rgbAtr[k] & mask->rgbMask[k]) != (atr[k] & mask->rgbMask[k]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD static LONG smartcard_LocateCardsByATRA_Call(scard_call_context* smartcard,
                                                                   wStream* out,
                                                                   SMARTCARD_OPERATION* operation)
@@ -2069,17 +2082,8 @@ WINPR_ATTR_NODISCARD static LONG smartcard_LocateCardsByATRA_Call(scard_call_con
 	{
 		for (UINT32 j = 0; j < call->cReaders; j++)
 		{
-			const LocateCards_ATRMask* mask = &call->rgAtrMasks[i];
-			for (UINT32 k = 0; k < winpr_Data_Get_UINT32(&mask->cbAtr); k++)
-			{
-				if ((mask->rgbAtr[k] & mask->rgbMask[k]) !=
-				    (states[j].rgbAtr[k] & mask->rgbMask[k]))
-				{
-					break;
-				}
-
+			if (smartcard_atr_matches(&call->rgAtrMasks[i], states[j].rgbAtr, states[j].cbAtr))
 				states[j].dwEventState |= SCARD_STATE_ATRMATCH;
-			}
 		}
 	}
 
@@ -2166,17 +2170,8 @@ WINPR_ATTR_NODISCARD static LONG smartcard_LocateCardsByATRW_Call(scard_call_con
 	{
 		for (UINT32 j = 0; j < call->cReaders; j++)
 		{
-			const LocateCards_ATRMask* mask = &call->rgAtrMasks[i];
-			for (UINT32 k = 0; k < winpr_Data_Get_UINT32(&mask->cbAtr); k++)
-			{
-				if ((mask->rgbAtr[k] & mask->rgbMask[k]) !=
-				    (states[j].rgbAtr[k] & mask->rgbMask[k]))
-				{
-					break;
-				}
-
+			if (smartcard_atr_matches(&call->rgAtrMasks[i], states[j].rgbAtr, states[j].cbAtr))
 				states[j].dwEventState |= SCARD_STATE_ATRMATCH;
-			}
 		}
 	}
 
