@@ -66,6 +66,7 @@ static UINT rail_send(RailServerContext* context, wStream* s, size_t length)
 WINPR_ATTR_NODISCARD
 static UINT rail_server_send_pdu(RailServerContext* context, wStream* s, UINT16 orderType)
 {
+	UINT status = ERROR_INVALID_DATA;
 	char buffer[128] = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(context);
@@ -79,11 +80,12 @@ static UINT rail_server_send_pdu(RailServerContext* context, wStream* s, UINT16 
 		goto fail;
 	WLog_DBG(TAG, "Sending %s PDU, length: %" PRIuz "",
 	         rail_get_order_type_string_full(orderType, buffer, sizeof(buffer)), orderLength);
-	return rail_send(context, s, orderLength);
+
+	status = rail_send(context, s, orderLength);
 
 fail:
 	Stream_Free(s, TRUE);
-	return ERROR_INVALID_DATA;
+	return status;
 }
 
 static void rail_write_local_move_size_order(wStream* s,

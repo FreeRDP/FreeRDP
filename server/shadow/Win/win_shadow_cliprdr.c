@@ -215,18 +215,21 @@ static void write_remote_hdrop(ShadowClip* clip)
 	df->fWide = TRUE;
 	WCHAR* dst = nullptr;
 	dst = (WCHAR*)((BYTE*)df + sizeof(DROPFILES));
-	SIZE_T remain = bytes; /* includes the trailing NUL; shrinks per item */
+	/* WCHARs left at dst, without the list's trailing NUL; shrinks per item */
+	SIZE_T remain = (bytes - sizeof(DROPFILES)) / sizeof(WCHAR) - 1;
 	EnterCriticalSection(&clip->lock);
-	for (UINT32 i = 0; i < clip->inCount; ++i)
+	for (UINT32 i = 0; (i < clip->inCount) && (remain > 0); ++i)
 	{
 		if (wcschr(clip->inDesc[i].cFileName, L'\\'))
 			continue;
 		/* The size argument must be the space REMAINING at dst: dst advances
 		 * per item, and passing MAX_PATH unconditionally can write past the
-		 * allocation once accumulated paths overflow (heap corruption). */
-		_snwprintf_s(dst, remain / sizeof(WCHAR), _TRUNCATE, L"%s\\%s", clip->stageDir,
-		             clip->inDesc[i].cFileName);
-		const SIZE_T wrote = (wcslen(dst) + 1) * sizeof(WCHAR);
+		 * allocation once accumulated paths overflow (heap corruption).
+		 * It must not exceed MAX_PATH either: the sizing loop above
+		 * truncated each path to that. dst and remain count WCHARs. */
+		_snwprintf_s(dst, remain < MAX_PATH ? remain : MAX_PATH, _TRUNCATE, L"%s\\%s",
+		             clip->stageDir, clip->inDesc[i].cFileName);
+		const SIZE_T wrote = wcslen(dst) + 1;
 		dst += wrote;
 		remain -= wrote;
 	}
@@ -376,10 +379,15 @@ static void snapshot_remote_files(ShadowClip* clip)
 
 /* ---------- announce remote clipboard to the client (watcher thread) ---------- */
 
+/* Data goes only to and from clients that may interact, as in shadow_cliprdr.c
+ * and shadow_input.c: a viewer sees the screen, not the clipboard. The flag can
+ * change during a session (shadow_encomsp.c), so every handler below checks it. */
 static void announce_local(ShadowClip* clip)
 {
 	WINPR_ASSERT(clip);
 
+	if (!clip->client->mayInteract)
+		return;
 	if (!open_clipboard_retry())
 		return;
 	BOOL hasText = FALSE;
@@ -686,6 +694,9 @@ static UINT srv_client_format_list(CliprdrServerContext* ctx, const CLIPRDR_FORM
 		else if (f->formatName && strcmp(f->formatName, "FileGroupDescriptorW") == 0)
 			fgdId = f->formatId;
 	}
+	/* nothing is pulled from a viewer, its list is only acknowledged */
+	if (!clip->client->mayInteract)
+		textId = fgdId = 0;
 	clip->peerFgdId = fgdId;
 	/* Requests are queued: responses carry no formatId, so they are matched
 	 * against the queue in send order. */
@@ -721,6 +732,8 @@ static UINT srv_client_format_data_response(CliprdrServerContext* ctx,
 	UINT32 id = 0;
 	if (clip->reqHead != clip->reqTail)
 		id = clip->reqQ[clip->reqHead++ % 8];
+	if (!clip->client->mayInteract)
+		return CHANNEL_RC_OK;
 	if (!(r->common.msgFlags & CB_RESPONSE_OK) || !r->requestedFormatData)
 		return CHANNEL_RC_OK;
 	if (id == CF_UNICODETEXT || id == CF_TEXT)
@@ -778,6 +791,12 @@ static UINT srv_client_format_data_request(CliprdrServerContext* ctx,
 		                                              .dataLen = 0 },
 		                                  .requestedFormatData = nullptr };
 	BYTE* buf = nullptr;
+	if (!clip->client->mayInteract)
+	{
+		/* a viewer gets the failure response, whatever it asks for */
+		cliprdr_check_send(ctx->ServerFormatDataResponse(ctx, &resp), "ServerFormatDataResponse");
+		return CHANNEL_RC_OK;
+	}
 	if (req->requestedFormatId == CF_UNICODETEXT || req->requestedFormatId == CF_TEXT)
 	{
 		if (open_clipboard_retry())
@@ -867,7 +886,7 @@ static UINT srv_client_file_contents_request(CliprdrServerContext* ctx,
 		                                    .requestedData = nullptr };
 	BYTE* buf = nullptr;
 	EnterCriticalSection(&clip->lock);
-	if (req->listIndex < clip->nFiles && clip->files)
+	if (clip->client->mayInteract && req->listIndex < clip->nFiles && clip->files)
 	{
 		ClipFile* cf = &clip->files[req->listIndex];
 		if (req->dwFlags & FILECONTENTS_SIZE)
@@ -916,7 +935,14 @@ static UINT srv_client_file_contents_response(CliprdrServerContext* ctx,
 	WINPR_ASSERT(ctx);
 	WINPR_ASSERT(r);
 
-	on_client_file_contents(clipOf(ctx), r);
+	ShadowClip* clip = clipOf(ctx);
+	if (!clip->client->mayInteract)
+	{
+		/* no longer allowed to interact: drop what was being pulled */
+		pull_abort(clip);
+		return CHANNEL_RC_OK;
+	}
+	on_client_file_contents(clip, r);
 	return CHANNEL_RC_OK;
 }
 

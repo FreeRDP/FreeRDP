@@ -301,6 +301,13 @@ static BOOL websocket_reply_pong(BIO* bio, websocket_context* context, wStream* 
 	WINPR_ASSERT(bio);
 	WINPR_ASSERT(s);
 
+	/* A write never blocks, what the socket does not accept is queued without limit. Do not
+	 * queue one more answer for every ping received while the peer has not read the previous
+	 * output, [RFC6455] 5.5.3 does not ask for a pong for every ping. */
+	(void)BIO_flush(bio);
+	if (BIO_wpending(bio) > 0)
+		return TRUE;
+
 	if (Stream_GetPosition(s) != 0)
 		return websocket_context_write_wstream(context, bio, s, WebsocketPongOpcode);
 

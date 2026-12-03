@@ -223,7 +223,9 @@ wStream* cliprdr_packet_file_contents_request_new(const CLIPRDR_FILE_CONTENTS_RE
 
 wStream* cliprdr_packet_file_contents_response_new(const CLIPRDR_FILE_CONTENTS_RESPONSE* response)
 {
-	if (!response || (response->cbRequested > UINT32_MAX - 4))
+	/* streamId (4 bytes) and header (8 bytes) are added to cbRequested and the resulting packet
+	 * must not exceed what cliprdr_packet_new and cliprdr_packet_send accept. */
+	if (!response || (response->cbRequested > UINT32_MAX - 20))
 		return nullptr;
 
 	wStream* s = cliprdr_packet_new(CB_FILECONTENTS_RESPONSE, response->common.msgFlags,

@@ -686,7 +686,11 @@ BOOL rdp_recv_deactivate_all(rdpRdp* rdp, wStream* s)
 	{
 		if (!rdp_finalize_set_flag(rdp, FINALIZE_DEACTIVATE_REACTIVATE))
 			return FALSE;
+	}
 
+	/* … */
+	if (rdp_is_active_state(rdp) || rdp->was_deactivated)
+	{
 		rdp->was_deactivated = TRUE;
 		rdp->deactivated_height = freerdp_settings_get_uint32(rdp->settings, FreeRDP_DesktopHeight);
 		rdp->deactivated_width = freerdp_settings_get_uint32(rdp->settings, FreeRDP_DesktopWidth);

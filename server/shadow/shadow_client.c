@@ -313,6 +313,8 @@ static BOOL shadow_client_context_new(freerdp_peer* peer, rdpContext* context)
 	        settings, FreeRDP_RemoteFxRlgrMode,
 	        freerdp_settings_get_uint32(srvSettings, FreeRDP_RemoteFxRlgrMode)))
 		return FALSE;
+	if (!freerdp_settings_set_bool(settings, FreeRDP_WaitForOutputBufferFlush, FALSE))
+		return FALSE;
 	if (!freerdp_settings_set_bool(settings, FreeRDP_BitmapCacheV3Enabled, TRUE))
 		return FALSE;
 	if (!freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE))
@@ -3339,6 +3341,74 @@ static void shadow_client_gfx_stats(rdpShadowClient* client)
 	encoder->statsLogged = now;
 }
 
+/* How often the output a client has not taken yet is written on: nothing signals that its socket
+ * takes more. */
+#define SHADOW_OUTPUT_DRAIN_INTERVAL_MS 10u
+
+/* A client that takes nothing is disconnected by TCP after TcpAckTimeout. One that takes a little
+ * now and then is not, and what is no frame (sound, pointer, channel data) is still written for
+ * it: when its output has not drained once in this time it is disconnected here. */
+#define SHADOW_OUTPUT_BLOCKED_TIMEOUT_MS 30000u
+
+/* Output flow control: TRUE when this round's frame must wait. The writes of a client do not wait
+ * for the peer (see shadow_client_context_new), what the socket does not take stays in the output
+ * buffer of the transport. No new frame is added to it until it is empty: the damage waits in the
+ * client's region, as it does for the GFX flow control. */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_client_output_blocked(rdpShadowClient* client)
+{
+	WINPR_ASSERT(client);
+	freerdp_peer* peer = client->context.peer;
+	WINPR_ASSERT(peer);
+	WINPR_ASSERT(peer->IsWriteBlocked);
+
+	/* the sound thread writes with this lock: a write in progress looks like no output left */
+	EnterCriticalSection(&client->vcmLock);
+	const BOOL blocked = peer->IsWriteBlocked(peer);
+	LeaveCriticalSection(&client->vcmLock);
+	return blocked;
+}
+
+/* Writes on with the output the client has not taken yet. blockedSince: the tick since when
+ * there has always been some left, 0 when there is none.
+ *
+ * @return FALSE when the client must be disconnected */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_client_drain_output(rdpShadowClient* client, UINT64* blockedSince)
+{
+	WINPR_ASSERT(client);
+	WINPR_ASSERT(blockedSince);
+	freerdp_peer* peer = client->context.peer;
+	WINPR_ASSERT(peer);
+	WINPR_ASSERT(peer->DrainOutputBuffer);
+
+	/* the lock: see shadow_client_output_blocked */
+	EnterCriticalSection(&client->vcmLock);
+	const int blocked = peer->DrainOutputBuffer(peer);
+	LeaveCriticalSection(&client->vcmLock);
+	if (blocked < 0)
+	{
+		WLog_ERR(TAG, "Failed to write the buffered output");
+		return FALSE;
+	}
+	if (blocked == 0)
+	{
+		*blockedSince = 0;
+		return TRUE;
+	}
+
+	const UINT64 now = GetTickCount64();
+	if (*blockedSince == 0)
+		*blockedSince = now;
+	if (now - *blockedSince >= SHADOW_OUTPUT_BLOCKED_TIMEOUT_MS)
+	{
+		WLog_WARN(TAG, "the client did not take its output for %u ms, disconnecting",
+		          SHADOW_OUTPUT_BLOCKED_TIMEOUT_MS);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static DWORD WINAPI shadow_client_thread(LPVOID arg)
 {
@@ -3361,6 +3431,7 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 	/* This should only be visited in client thread */
 	SHADOW_GFX_STATUS gfxstatus = WINPR_C_ARRAY_INIT;
 	BOOL dispTried = FALSE;
+	UINT64 outputBlockedSince = 0;
 	rdpUpdate* update = nullptr;
 
 	WINPR_ASSERT(client);
@@ -3477,6 +3548,15 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 		                  SOFTSYNC_TCP_TO_UDP) != 0;
 		if (udp && (timeout > 1000))
 			timeout = 1000;
+		/* Output the client has not taken yet is written on, now and again soon. Once it is
+		 * gone the frame that waited for that goes out without another wait. */
+		const BOOL outputBlocked = (outputBlockedSince != 0);
+		if (!shadow_client_drain_output(client, &outputBlockedSince))
+			goto fail;
+		if (outputBlockedSince != 0)
+			timeout = MIN(timeout, SHADOW_OUTPUT_DRAIN_INTERVAL_MS);
+		else if (outputBlocked)
+			timeout = 0;
 		status = WaitForMultipleObjects(nCount, events, FALSE, timeout);
 
 		if (status == WAIT_FAILED)
@@ -3520,7 +3600,8 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 						break;
 					}
 				}
-				else if (shadow_client_gfx_must_wait(client, &gfxstatus))
+				else if (shadow_client_output_blocked(client) ||
+				         shadow_client_gfx_must_wait(client, &gfxstatus))
 				{
 					/* the client is behind: keep the damage for when it caught up */
 					if (!shadow_client_no_surface_update(client, &gfxstatus))
@@ -3659,9 +3740,10 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 		}
 #endif
 
-		/* an acknowledgement (or a stall) let the waiting damage go: one frame of the surface as
-		 * it is now, not the frames that were skipped */
+		/* an acknowledgement (or a stall), or the output that drained, let the waiting damage
+		 * go: one frame of the surface as it is now, not the frames that were skipped */
 		if (client->encoder->gfxHeld && client->activated && !client->suppressOutput &&
+		    !shadow_client_output_blocked(client) &&
 		    !shadow_client_gfx_must_wait(client, &gfxstatus))
 		{
 			if (!shadow_client_send_surface_update(client, &gfxstatus))

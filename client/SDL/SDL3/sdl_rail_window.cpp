@@ -17,6 +17,8 @@
  * limitations under the License.
  */
 #include <algorithm>
+#include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -331,8 +333,65 @@ bool SdlRailWindow::takeWmOverride(SDL_Rect& outer)
 	return true;
 }
 
+/* True if no two rects share a pixel. Sweeps from top to bottom, the rects crossing the current
+ * row kept by their left edge. */
+[[nodiscard]]
+static bool rectsAreDisjoint(const std::vector<SDL_Rect>& rects)
+{
+	struct Edge
+	{
+		int y;
+		bool top;
+		const SDL_Rect* rect;
+	};
+	std::vector<Edge> edges;
+	edges.reserve(rects.size() * 2);
+	for (const auto& r : rects)
+	{
+		if (SDL_RectEmpty(&r))
+			continue;
+		edges.push_back({ r.y, true, &r });
+		edges.push_back({ r.y + r.h, false, &r });
+	}
+	/* A rect ends before the one below it starts. */
+	std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b)
+	          { return (a.y != b.y) ? (a.y < b.y) : (!a.top && b.top); });
+
+	std::map<int, int> row; /* left -> right */
+	for (const auto& e : edges)
+	{
+		const int left = e.rect->x;
+		const int right = e.rect->x + e.rect->w;
+		if (!e.top)
+		{
+			row.erase(left);
+			continue;
+		}
+		const auto next = row.lower_bound(left);
+		if ((next != row.end()) && (next->first < right))
+			return false;
+		if ((next != row.begin()) && (std::prev(next)->second > left))
+			return false;
+		row.emplace_hint(next, left, right);
+	}
+	return true;
+}
+
 void SdlRailWindow::setVisibilityRects(std::vector<SDL_Rect> rects)
 {
+	/* The rects of a region do not overlap and painting relies on that: each rect is blitted on
+	 * its own, so overlapping ones cost their number times the window area per frame. */
+	if (!rectsAreDisjoint(rects))
+	{
+		SDL_Rect extents{};
+		for (const auto& r : rects)
+		{
+			SDL_Rect u{};
+			if (SDL_GetRectUnion(&extents, &r, &u))
+				extents = u;
+		}
+		rects.assign(1, extents);
+	}
 	std::unique_lock lock(_gfxLock);
 	_visRects = std::move(rects);
 	_visDirty = true;

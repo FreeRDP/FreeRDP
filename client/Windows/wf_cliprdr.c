@@ -563,6 +563,20 @@ static ULONG STDMETHODCALLTYPE CliprdrDataObject_Release(IDataObject* This)
 		return count;
 }
 
+static void CliprdrDataObject_ReleaseStreams(CliprdrDataObject* instance)
+{
+	if (instance->m_pStream)
+	{
+		for (ULONG i = 0; i < instance->m_nStreams; i++)
+			CliprdrStream_Release(instance->m_pStream[i]);
+
+		free(instance->m_pStream);
+	}
+
+	instance->m_pStream = nullptr;
+	instance->m_nStreams = 0;
+}
+
 static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject* This, FORMATETC* pFormatEtc,
                                                            STGMEDIUM* pMedium)
 {
@@ -598,31 +612,37 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject* This, FO
 		 * in which is a FILEGROUPDESCRIPTOR structure, whose first UINT member
 		 * is the number of FILEDESCRIPTOR's */
 		dsc = (FILEGROUPDESCRIPTOR*)GlobalLock(clipboard->hmem);
-		instance->m_nStreams = dsc->cItems;
-		GlobalUnlock(clipboard->hmem);
 
-		if (instance->m_nStreams > 0)
+		/* Every request is answered with a new file list, so the streams of a
+		 * previous list must not be reused: m_pStream always has to match the
+		 * list that is handed out. */
+		CliprdrDataObject_ReleaseStreams(instance);
+
+		const ULONG count = dsc ? dsc->cItems : 0;
+
+		if (count > 0)
+			instance->m_pStream = (LPSTREAM*)calloc(count, sizeof(LPSTREAM));
+
+		if (instance->m_pStream)
 		{
-			if (!instance->m_pStream)
+			for (ULONG i = 0; i < count; i++)
 			{
-				instance->m_pStream = (LPSTREAM*)calloc(instance->m_nStreams, sizeof(LPSTREAM));
+				instance->m_pStream[i] = (IStream*)CliprdrStream_New(i, clipboard, &dsc->fgd[i]);
 
-				if (instance->m_pStream)
-				{
-					for (ULONG i = 0; i < instance->m_nStreams; i++)
-					{
-						instance->m_pStream[i] =
-						    (IStream*)CliprdrStream_New(i, clipboard, &dsc->fgd[i]);
+				if (!instance->m_pStream[i])
+					break;
 
-						if (!instance->m_pStream[i])
-							return E_OUTOFMEMORY;
-					}
-				}
+				instance->m_nStreams++;
 			}
 		}
 
-		if (!instance->m_pStream)
+		if (dsc)
+			GlobalUnlock(clipboard->hmem);
+
+		if (!instance->m_pStream || (instance->m_nStreams != count))
 		{
+			CliprdrDataObject_ReleaseStreams(instance);
+
 			if (clipboard->hmem)
 			{
 				GlobalFree(clipboard->hmem);
@@ -812,14 +832,7 @@ void CliprdrDataObject_Delete(CliprdrDataObject* instance)
 		free(instance->m_pFormatEtc);
 		free(instance->m_pStgMedium);
 
-		if (instance->m_pStream)
-		{
-			for (ULONG i = 0; i < instance->m_nStreams; i++)
-				CliprdrStream_Release(instance->m_pStream[i]);
-
-			free(instance->m_pStream);
-		}
-
+		CliprdrDataObject_ReleaseStreams(instance);
 		free(instance);
 	}
 }
