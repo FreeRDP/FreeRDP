@@ -252,6 +252,7 @@ extern "C"
 #else
 	    UINT32 reservedHEVC[2];
 #endif
+		UINT32 maxFrameRate; /** @since version 3.35.0 */
 	};
 
 	struct rdp_shadow_surface
