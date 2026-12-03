@@ -69,8 +69,14 @@ static inline pstatus_t avx2_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstDa
 
 		int64_t x = 0;
 
-		/* Ensure alignment requirements can be met */
-		for (; x < width; x += 8)
+		/* Ensure alignment requirements can be met
+		 * 24bpp means we read 3*8==24 bytes per iteration.
+		 * the intrinsics load 32bytes per iteration unconditionally.
+		 * so ensure width to be lower than the next 32 byte boundary (~11 pixel) and let the
+		 * trailer be handled by the by byte loop.
+		 */
+		const size_t rem = width % 11;
+		for (; x < width - rem; x += 8)
 		{
 			const __m256i* src =
 			    WINPR_PACKED_ALIGN_CAST(const __m256i*, &srcLine[(x + nXSrc) * srcByte]);
