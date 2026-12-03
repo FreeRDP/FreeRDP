@@ -1368,6 +1368,12 @@ void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display)
 	_pointerEpoch++;
 }
 
+/* Saturate a window edge to the 16 bit range of the ClientWindowMove fields. */
+[[nodiscard]] static INT16 clampToInt16(int64_t value)
+{
+	return static_cast<INT16>(std::clamp<int64_t>(value, INT16_MIN, INT16_MAX));
+}
+
 /* Send ClientWindowMove with full frame geometry including server margins (caller holds
  * _windowsLock). */
 void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect)
@@ -1375,10 +1381,14 @@ void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& ser
 	const SDL_Rect fm = appWindow->frameMargins();
 	RAIL_WINDOW_MOVE_ORDER move = {};
 	move.windowId = static_cast<UINT32>(appWindow->id());
-	move.left = WINPR_ASSERTING_INT_CAST(INT16, serverRect.x - fm.x);
-	move.top = WINPR_ASSERTING_INT_CAST(INT16, serverRect.y - fm.y);
-	move.right = WINPR_ASSERTING_INT_CAST(INT16, serverRect.x + serverRect.w + fm.w);
-	move.bottom = WINPR_ASSERTING_INT_CAST(INT16, serverRect.y + serverRect.h + fm.h);
+	/* Window rect and margins are 32 bit values from the server's window orders: compute the
+	 * edges in 64 bit and clamp (like xf_rail) instead of asserting on server supplied data. */
+	const int64_t x = serverRect.x;
+	const int64_t y = serverRect.y;
+	move.left = clampToInt16(x - fm.x);
+	move.top = clampToInt16(y - fm.y);
+	move.right = clampToInt16(x + serverRect.w + fm.w);
+	move.bottom = clampToInt16(y + serverRect.h + fm.h);
 	if (_rail && _rail->ClientWindowMove &&
 	    (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK))
 		WLog_WARN(TAG, "ClientWindowMove failed for RAIL window 0x%08" PRIx32, move.windowId);
