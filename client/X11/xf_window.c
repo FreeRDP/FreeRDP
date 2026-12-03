@@ -213,12 +213,24 @@ const char* window_styles_ex_to_string(UINT32 styleEx, char* buffer, size_t leng
 	return buffer;
 }
 
+static void xf_FreeWindowTitle(xfContext* xfc, Window window)
+{
+	WINPR_ASSERT(xfc);
+
+	char* xname = nullptr;
+	XFetchName(xfc->display, window, &xname);
+	if (xname)
+		XFree(xname);
+}
+
 static void xf_SetWindowTitleText(xfContext* xfc, Window window, const char* name)
 {
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(name);
 
 	const size_t i = strnlen(name, MAX_PATH);
+
+	xf_FreeWindowTitle(xfc, window);
 	XStoreName(xfc->display, window, name);
 	Atom wm_Name = xfc->NET_WM_NAME;
 	Atom utf8Str = xfc->UTF8_STRING;
@@ -651,7 +663,10 @@ Window xf_CreateDummyWindow(xfContext* xfc)
 void xf_DestroyDummyWindow(xfContext* xfc, Window window)
 {
 	if (window)
+	{
+		xf_FreeWindowTitle(xfc, window);
 		LogDynAndXDestroyWindow(xfc->log, xfc->display, window);
+	}
 }
 
 xfWindow* xf_CreateDesktopWindow(xfContext* xfc, char* name, int width, int height)
@@ -863,6 +878,7 @@ void xf_DestroyDesktopWindow(xfContext* xfc, xfWindow* window)
 
 	if (window->handle)
 	{
+		xf_FreeWindowTitle(xfc, window->handle);
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, window->handle);
 		LogDynAndXDestroyWindow(xfc->log, xfc->display, window->handle);
 	}
