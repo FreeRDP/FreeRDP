@@ -238,7 +238,11 @@ static DWORD WINAPI udplistener_relay_thread(LPVOID arg)
 		}
 		LeaveCriticalSection(&listener->lock);
 
-		if (udpsocket_poll(fds, used) < 0)
+		BOOL endPending = FALSE;
+		for (size_t x = 1; x < used; x++)
+			endPending |= (InterlockedCompareExchange(&polled[x]->ending, 0, 0) != 0);
+
+		if (!endPending && (udpsocket_poll(fds, used) < 0))
 		{
 			if (WSAGetLastError() == WSAEINTR)
 				continue;
