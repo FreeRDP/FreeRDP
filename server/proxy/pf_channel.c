@@ -211,6 +211,9 @@ void channelTracker_free(ChannelStateTracker* t)
  * Flushes the current accumulated tracker content, if it's the first packet, then
  * when can just return that the packet shall be passed, otherwise to have to refragment
  * the accumulated current packet.
+ *
+ * Everything received so far is forwarded by this, so the tracker is switched to
+ * CHANNEL_TRACKER_PASS: the remaining fragments of the packet follow as they are.
  */
 
 PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, BOOL last,
@@ -226,6 +229,10 @@ PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, 
 
 	WLog_VRB(TAG, "channelTracker_flushCurrent(%s): %s sz=%" PRIuz " first=%d last=%d",
 	         t->channel->channel_name, direction, Stream_GetPosition(currentPacket), first, last);
+
+	/* Do not stay in peek mode, that would send the accumulated data again (with
+	 * CHANNEL_FLAG_FIRST) for every further fragment of this packet */
+	channelTracker_setMode(t, CHANNEL_TRACKER_PASS);
 
 	if (first)
 		return PF_CHANNEL_RESULT_PASS;
