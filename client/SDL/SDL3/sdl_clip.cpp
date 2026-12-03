@@ -1252,6 +1252,7 @@ const void* sdlClip::ClipDataCb(void* userdata, const char* mime_type, size_t* s
 		auto cache = clip->_cache_data.find(mime_type);
 		if (cache != clip->_cache_data.end())
 		{
+			clip->_returned_data = cache->second.ptr;
 			*size = cache->second.size;
 			return cache->second.ptr.get();
 		}
@@ -1272,6 +1273,7 @@ const void* sdlClip::ClipDataCb(void* userdata, const char* mime_type, size_t* s
 			auto fcache = clip->_cache_data.find(mime_type);
 			if (fcache != clip->_cache_data.end())
 			{
+				clip->_returned_data = fcache->second.ptr;
 				*size = fcache->second.size;
 				return fcache->second.ptr.get();
 			}
@@ -1347,6 +1349,7 @@ const void* sdlClip::ClipDataCb(void* userdata, const char* mime_type, size_t* s
 			if (mime_is_text(mime_type))
 				len = textLength(data, len);
 			clip->_cache_data.emplace(mime_type, cache_entry{ len, ptr });
+			clip->_returned_data = ptr;
 			*size = len;
 			return ptr.get();
 		}
@@ -1362,6 +1365,7 @@ void sdlClip::ClipCleanCb(void* userdata)
 	ClipboardLockGuard give_me_a_name(clip->_system);
 	std::scoped_lock lock(clip->_lock);
 	ClipboardEmpty(clip->_system);
+	clip->_returned_data.reset();
 }
 
 bool sdlClip::mime_is_file(const std::string& mime)

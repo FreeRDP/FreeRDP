@@ -175,6 +175,7 @@ class sdlClip
 		std::shared_ptr<void> ptr;
 	};
 	std::map<std::string, cache_entry> _cache_data;
+	std::shared_ptr<void> _returned_data;
 	/* mime types of the latest server format list, not yet handed to SDL (guarded by _lock) */
 	std::vector<std::string> _current_mimetypes;
 	/* guarded by _lock: server data requests not answered yet, and whether ClipDataCb is
