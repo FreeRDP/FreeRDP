@@ -2020,12 +2020,13 @@ BOOL freerdp_settings_enforce_consistency(rdpSettings* settings)
 				return FALSE;
 			}
 			const BOOL rc = freerdp_settings_set_string(settings, FreeRDP_LicenseStorePath, path);
-			winpr_zfree(path);
 			if (!rc)
 			{
 				WLog_ERR(TAG, "Failed to update LicenseStorePath to %s", path);
+				winpr_zfree(path);
 				return FALSE;
 			}
+			winpr_zfree(path);
 		}
 	}
 
