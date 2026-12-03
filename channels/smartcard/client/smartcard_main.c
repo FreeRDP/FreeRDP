@@ -348,7 +348,7 @@ static UINT smartcard_free(DEVICE* device)
 
 	/* Stopping all threads and cancelling all IRPs */
 
-	if (smartcard->IrpQueue)
+	if (smartcard->IrpQueue && smartcard->thread)
 	{
 		if (MessageQueue_PostQuit(smartcard->IrpQueue, 0) &&
 		    (WaitForSingleObject(smartcard->thread, INFINITE) == WAIT_FAILED))
@@ -795,7 +795,10 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE DeviceServiceEntry(PDEVICE_SERVICE_ENTRY_POIN
 	if (pEntryPoints->device->Name)
 	{
 		if (!smartcard_call_context_add(smartcard->callctx, pEntryPoints->device->Name))
+		{
+			error = CHANNEL_RC_NO_MEMORY;
 			goto fail;
+		}
 	}
 
 	return CHANNEL_RC_OK;
