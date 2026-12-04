@@ -1381,6 +1381,9 @@ static UINT cliprdr_server_start(CliprdrServerContext* context)
 	CliprdrServerPrivate* cliprdr = (CliprdrServerPrivate*)context->handle;
 	WINPR_ASSERT(cliprdr);
 
+	if (cliprdr->Thread)
+		return ERROR_ALREADY_EXISTS;
+
 	if (!cliprdr->ChannelHandle)
 	{
 		error = context->Open(context);
@@ -1437,7 +1440,9 @@ static UINT cliprdr_server_stop(CliprdrServerContext* context)
 		}
 
 		(void)CloseHandle(cliprdr->Thread);
+		cliprdr->Thread = nullptr;
 		(void)CloseHandle(cliprdr->StopEvent);
+		cliprdr->StopEvent = nullptr;
 	}
 
 	if (cliprdr->ChannelHandle)
