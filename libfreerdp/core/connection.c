@@ -833,10 +833,18 @@ BOOL rdp_client_reconnect(rdpRdp* rdp)
 	/* When the broker redirected us, rdp_client_redirect() already reloaded and reconnected the
 	 * channels (rdp_check_fds() runs it from inside rdp_client_connect()); doing it a second time
 	 * fails with CHANNEL_RC_ALREADY_OPEN and makes the whole attempt fail. RedirectionFlags can't
-	 * tell: ARM sets them during the connect without any redirection. */
+	 * tell: ARM sets them during the connect without any redirection.
+	 *
+	 * That only holds once PostConnect has run. When freerdp_connect() retries a lost connection
+	 * it has not: rdp_client_redirect() then leaves PostConnect and the channels to its caller and
+	 * freerdp_connect() leaves them to this reconnect, so they have to be done here. */
 	const BOOL redirected = rdp->redirectionCount != redirectionCount;
-	if (status && !redirected)
-		status = rdp_client_reconnect_channels(rdp, viaBroker);
+	WINPR_ASSERT(rdp->context);
+	WINPR_ASSERT(rdp->context->instance);
+	const BOOL needPostConnect =
+	    rdp->context->instance->ConnectionCallbackState == CLIENT_STATE_PRECONNECT_PASSED;
+	if (status && (!redirected || needPostConnect))
+		status = rdp_client_reconnect_channels(rdp, FALSE);
 
 	return status;
 }
