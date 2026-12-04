@@ -20,6 +20,7 @@
 #include <winuser.h>
 
 #include <winpr/crt.h>
+#include <winpr/print.h>
 #include <winpr/synch.h>
 #include <winpr/sysinfo.h>
 
@@ -29,6 +30,7 @@
 #include <freerdp/server/server-common.h>
 
 #include "win_shadow.h"
+#include "../shadow_subsystem.h"
 #include "win_sas.h"
 #include "win_audio.h"
 
@@ -841,6 +843,37 @@ static UINT32 win_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors
 	return context.count;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL win_shadow_update_monitor_geometry(winShadowSubsystem* subsystem, int* width,
+                                               int* height)
+{
+	WINPR_ASSERT(subsystem);
+	WINPR_ASSERT(width);
+	WINPR_ASSERT(height);
+
+	rdpShadowSubsystem* base = &subsystem->base;
+	if ((base->numMonitors == 0) || (base->numMonitors > ARRAYSIZE(base->monitors)))
+		return FALSE;
+	if (base->selectedMonitor >= base->numMonitors)
+		base->selectedMonitor = 0;
+
+	base->useVirtualScreen = FALSE;
+	if (shadow_subsystem_update_virtual_screen(base) && base->server &&
+	    (base->server->selectedMonitor == UINT32_MAX))
+		base->useVirtualScreen = TRUE;
+
+	const MONITOR_DEF* geometry =
+	    base->useVirtualScreen ? &base->virtualScreen : &base->monitors[base->selectedMonitor];
+	const INT64 newWidth = (INT64)geometry->right - geometry->left + 1;
+	const INT64 newHeight = (INT64)geometry->bottom - geometry->top + 1;
+	if ((newWidth < 1) || (newWidth > INT32_MAX) || (newHeight < 1) || (newHeight > INT32_MAX))
+		return FALSE;
+
+	*width = (int)newWidth;
+	*height = (int)newHeight;
+	return TRUE;
+}
+
 /* Win counterpart of x11_shadow_check_resize: track desktop display mode
  * changes while the server is running. Returns 1 when the geometry
  * changed, 0 when it did not and <0 on fatal error. */
@@ -854,43 +887,39 @@ int win_shadow_check_resize(winShadowSubsystem* subsystem)
 	if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm))
 		return 0;
 
-	/* compare unsigned: an int cast would wrap resolutions above INT_MAX */
-	if (((UINT32)dm.dmPelsWidth == (UINT32)subsystem->width) &&
-	    ((UINT32)dm.dmPelsHeight == (UINT32)subsystem->height))
-		return 0;
-
-	MONITOR_DEF* virtualScreen = &(subsystem->base.virtualScreen);
+	/* The primary stays at index 0. Compare it before refreshing the full
+	 * topology: subsystem->width/height is the virtual-screen size when the
+	 * whole desktop is shared, so comparing the primary mode against it would
+	 * report a resize on every capture tick. */
+	if (subsystem->base.numMonitors > 0)
+	{
+		const MONITOR_DEF* primary = &subsystem->base.monitors[0];
+		const INT64 primaryWidth = (INT64)primary->right - primary->left + 1;
+		const INT64 primaryHeight = (INT64)primary->bottom - primary->top + 1;
+		if (((INT64)dm.dmPelsWidth == primaryWidth) && ((INT64)dm.dmPelsHeight == primaryHeight))
+			return 0;
+	}
 
 	/* refresh the monitor definition; a false alarm from a non-primary
 	 * device bails out below to avoid per-tick flapping */
 	subsystem->base.numMonitors = win_shadow_enum_monitors(subsystem->base.monitors, 16);
 
-	if (subsystem->base.numMonitors < 1)
+	int newWidth = 0;
+	int newHeight = 0;
+	if (!win_shadow_update_monitor_geometry(subsystem, &newWidth, &newHeight))
 		return 0;
 
-	{
-		const MONITOR_DEF* primary = &subsystem->base.monitors[0];
-		const int newWidth = primary->right - primary->left + 1;
-		const int newHeight = primary->bottom - primary->top + 1;
+	if ((newWidth == subsystem->width) && (newHeight == subsystem->height))
+		return 0;
 
-		if ((newWidth == subsystem->width) && (newHeight == subsystem->height))
-			return 0;
+	/* The screen does not exist yet while the subsystem is initialized;
+	 * in that case updating the geometry below is all that is needed. */
+	if (subsystem->base.server && subsystem->base.server->screen &&
+	    !shadow_screen_resize(subsystem->base.server->screen))
+		return -1;
 
-		/* The screen does not exist yet while the subsystem is initialized;
-		 * in that case updating the geometry below is all that is needed. */
-		if (subsystem->base.server && subsystem->base.server->screen &&
-		    !shadow_screen_resize(subsystem->base.server->screen))
-			return -1;
-
-		subsystem->width = newWidth;
-		subsystem->height = newHeight;
-	}
-
-	virtualScreen->left = 0;
-	virtualScreen->top = 0;
-	virtualScreen->right = subsystem->width - 1;
-	virtualScreen->bottom = subsystem->height - 1;
-	virtualScreen->flags = 1;
+	subsystem->width = newWidth;
+	subsystem->height = newHeight;
 
 	WLog_INFO(TAG, "desktop resized to %dx%d", subsystem->width, subsystem->height);
 	return 1;
@@ -927,7 +956,6 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 {
 	winShadowSubsystem* subsystem = (winShadowSubsystem*)arg;
 	int status;
-	MONITOR_DEF* virtualScreen;
 
 	/* This binary carries no dpiAware manifest, so on a desktop with
 	 * display scaling the process is virtualized: geometry APIs
@@ -946,15 +974,18 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 
 	win_shadow_check_input_integrity();
 	subsystem->base.numMonitors = win_shadow_enum_monitors(subsystem->base.monitors, 16);
-	if (subsystem->base.numMonitors > 0)
+	if (!win_shadow_update_monitor_geometry(subsystem, &subsystem->width, &subsystem->height))
 	{
-		const MONITOR_DEF* primary = &subsystem->base.monitors[0];
-		subsystem->width = primary->right - primary->left + 1;
-		subsystem->height = primary->bottom - primary->top + 1;
-	}
-
-	if ((subsystem->width <= 0) || (subsystem->height <= 0))
-	{
+		MONITOR_DEF* monitor = &subsystem->base.monitors[0];
+		monitor->left = 0;
+		monitor->top = 0;
+		monitor->right = GetSystemMetrics(SM_CXSCREEN) - 1;
+		monitor->bottom = GetSystemMetrics(SM_CYSCREEN) - 1;
+		monitor->flags = MONITOR_PRIMARY;
+		subsystem->base.numMonitors = 1;
+		subsystem->base.selectedMonitor = 0;
+		subsystem->base.useVirtualScreen = FALSE;
+		subsystem->base.virtualScreen = *monitor;
 		subsystem->width = GetSystemMetrics(SM_CXSCREEN);
 		subsystem->height = GetSystemMetrics(SM_CYSCREEN);
 	}
@@ -975,13 +1006,9 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 	if (status < 0)
 		WLog_WARN(TAG, "DXGI init failed, the capture thread retries at a low rate");
 #endif
-	virtualScreen = &(subsystem->base.virtualScreen);
-	virtualScreen->left = 0;
-	virtualScreen->top = 0;
-	virtualScreen->right = subsystem->width - 1;
-	virtualScreen->bottom = subsystem->height - 1;
-	virtualScreen->flags = 1;
-	WLog_INFO(TAG, "width: %d height: %d", subsystem->width, subsystem->height);
+	WLog_INFO(TAG, "width: %d height: %d monitors: %" PRIu32 " virtual-screen: %d",
+	          subsystem->width, subsystem->height, subsystem->base.numMonitors,
+	          subsystem->base.useVirtualScreen);
 
 	if (!win_shadow_audio_init(subsystem))
 		WLog_WARN(TAG, "audio: no formats to offer: no sound");
