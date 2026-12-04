@@ -1163,6 +1163,10 @@ static BOOL rdp_client_send_client_info_and_change_state(rdpRdp* rdp)
 		return FALSE;
 	if (!rdp_send_client_info(rdp))
 		return FALSE;
+	/* Azure Virtual Desktop sends its ICE candidates and the multitransport request on
+	 * "conctrl" during the connection sequence (see conctrl.c); a no-op without /vc:conctrl */
+	if (conctrl_wanted(rdp->conctrl) && !conctrl_start(rdp->conctrl))
+		return FALSE;
 	if (!rdp_client_transition_to_state(rdp, CONNECTION_STATE_CONNECT_TIME_AUTO_DETECT_REQUEST))
 		return FALSE;
 	return TRUE;

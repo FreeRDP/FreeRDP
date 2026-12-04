@@ -116,6 +116,8 @@ set(${MODULE_PREFIX}_SRCS
     multitransport.c
     multitransport.h
     multitransport_internal.h
+    conctrl.c
+    conctrl.h
     timezone.c
     timezone.h
     childsession.c
