@@ -25,11 +25,13 @@
 #include "sdl_context.hpp"
 #include "sdl_config.hpp"
 #include "sdl_channels.hpp"
+#include "sdl_input_mapping.hpp"
 #include "sdl_monitor.hpp"
 #include "sdl_display_offsets.hpp"
 #include "sdl_pointer.hpp"
 #include "sdl_touch.hpp"
 #include "sdl_prefs.hpp"
+#include "sdl_utils.hpp"
 
 #include <sdl_common_utils.hpp>
 #include <scoped_guard.hpp>
@@ -565,6 +567,7 @@ bool SdlContext::createWindows()
 		{
 			window.setOffsetX(originX - monitor->x);
 			window.setOffsetY(originY - monitor->y);
+			window.setLayoutPosition({ monitor->x, monitor->y });
 		}
 
 		_windows.insert({ window.id(), std::move(window) });
@@ -1015,16 +1018,6 @@ int SdlContext::error_info_to_error(DWORD* pcode, char** msg, size_t* len) const
 	return exit_code;
 }
 
-void SdlContext::applyMonitorOffset(SDL_WindowID window, float& x, float& y) const
-{
-	if (!freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon))
-		return;
-
-	auto w = getWindowForId(window);
-	x -= static_cast<float>(w->offsetX());
-	y -= static_cast<float>(w->offsetY());
-}
-
 void SdlContext::updateMonitorDataFromOffsets()
 {
 	for (auto& entry : _windows)
@@ -1358,23 +1351,20 @@ bool SdlContext::handleEvent(const SDL_MouseMotionEvent& ev)
 			_rail.completeLocalMoveIfPending();
 		return true;
 	}
-	if (_rail.enabled() && _rail.translateToServer(ev.windowID, copy.motion.x, copy.motion.y))
-	{
-		_lastMotion = {
-			ev.windowID, { ev.x, ev.y }, { copy.motion.x, copy.motion.y }, _rail.pointerEpoch()
-		};
-		_rail.noteServerPointer(copy.motion.x, copy.motion.y);
-		return SdlTouch::handleEvent(this, copy.motion);
-	}
-
-	if (!getWindowForId(ev.windowID))
+	SDL_FPoint pos{};
+	SDL_FPoint delta{ ev.xrel, ev.yrel };
+	if (!screenToRdp(ev.windowID, { ev.x, ev.y }, pos, &delta))
 		return true; /* Event for an untracked window (e.g. closed dialog) */
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.motion.x, copy.motion.y);
-	removeLocalScaling(copy.motion.xrel, copy.motion.yrel);
-	applyMonitorOffset(copy.motion.windowID, copy.motion.x, copy.motion.y);
+	copy.motion.x = pos.x;
+	copy.motion.y = pos.y;
+	copy.motion.xrel = delta.x;
+	copy.motion.yrel = delta.y;
 
+	if (_rail.enabled() && _rail.ownsWindow(ev.windowID))
+	{
+		_lastMotion = { ev.windowID, { ev.x, ev.y }, pos, _rail.pointerEpoch() };
+		_rail.noteServerPointer(pos.x, pos.y);
+	}
 	return SdlTouch::handleEvent(this, copy.motion);
 }
 
@@ -1382,15 +1372,11 @@ bool SdlContext::handleEvent(const SDL_MouseWheelEvent& ev)
 {
 	SDL_Event copy{};
 	copy.wheel = ev;
-	if (_rail.enabled() &&
-	    _rail.translateToServer(ev.windowID, copy.wheel.mouse_x, copy.wheel.mouse_y))
-		return SdlTouch::handleEvent(this, copy.wheel);
-
-	if (!getWindowForId(ev.windowID))
+	SDL_FPoint pos{};
+	if (!screenToRdp(ev.windowID, { ev.mouse_x, ev.mouse_y }, pos))
 		return true;
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.wheel.mouse_x, copy.wheel.mouse_y);
+	copy.wheel.mouse_x = pos.x;
+	copy.wheel.mouse_y = pos.y;
 	return SdlTouch::handleEvent(this, copy.wheel);
 }
 
@@ -1589,31 +1575,29 @@ bool SdlContext::handleEvent(const SDL_MouseButtonEvent& ev)
 		{
 			_lastRelease = { ev.windowID, ev.timestamp };
 		}
-		if (_rail.translateToServer(ev.windowID, copy.button.x, copy.button.y))
-		{
-			/* The window may have moved since the last motion: keep the server's position. */
-			if ((ev.windowID == _lastMotion.window) &&
-			    (_lastMotion.epoch == _rail.pointerEpoch()) &&
-			    (fabsf(ev.x - _lastMotion.local.x) < FLT_EPSILON) &&
-			    (fabsf(ev.y - _lastMotion.local.y) < FLT_EPSILON))
-			{
-				copy.button.x = _lastMotion.server.x;
-				copy.button.y = _lastMotion.server.y;
-			}
-			/* Record the forwarded left press: it is the anchor of any server modal move/size
-			 * loop this press starts (the loop moves the window by release - anchor). */
-			if ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && (ev.button == SDL_BUTTON_LEFT))
-				_rail.noteLeftPress(copy.button.x, copy.button.y);
-			return SdlTouch::handleEvent(this, copy.button);
-		}
 	}
 
-	if (!getWindowForId(ev.windowID))
+	SDL_FPoint pos{};
+	if (!screenToRdp(ev.windowID, { ev.x, ev.y }, pos))
 		return true;
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.button.x, copy.button.y);
-	applyMonitorOffset(copy.button.windowID, copy.button.x, copy.button.y);
+	copy.button.x = pos.x;
+	copy.button.y = pos.y;
+
+	if (_rail.enabled() && _rail.ownsWindow(ev.windowID))
+	{
+		/* The window may have moved since the last motion: keep the server's position. */
+		if ((ev.windowID == _lastMotion.window) && (_lastMotion.epoch == _rail.pointerEpoch()) &&
+		    (fabsf(ev.x - _lastMotion.local.x) < FLT_EPSILON) &&
+		    (fabsf(ev.y - _lastMotion.local.y) < FLT_EPSILON))
+		{
+			copy.button.x = _lastMotion.server.x;
+			copy.button.y = _lastMotion.server.y;
+		}
+		/* Record the forwarded left press: it is the anchor of any server modal move/size
+		 * loop this press starts (the loop moves the window by release - anchor). */
+		if ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && (ev.button == SDL_BUTTON_LEFT))
+			_rail.noteLeftPress(copy.button.x, copy.button.y);
+	}
 	return SdlTouch::handleEvent(this, copy.button);
 }
 
@@ -1621,13 +1605,23 @@ bool SdlContext::handleEvent(const SDL_TouchFingerEvent& ev)
 {
 	if (!getWindowForId(ev.windowID))
 		return true;
+	/* Finger positions are normalized to the window size in points. */
+	int w = 0;
+	int h = 0;
+	if (!SDL_GetWindowSize(SDL_GetWindowFromID(ev.windowID), &w, &h))
+		return true;
+	const auto fw = static_cast<float>(w);
+	const auto fh = static_cast<float>(h);
+	SDL_FPoint pos{};
+	SDL_FPoint delta{ ev.dx * fw, ev.dy * fh };
+	if (!screenToRdp(ev.windowID, { ev.x * fw, ev.y * fh }, pos, &delta))
+		return true;
 	SDL_Event copy{};
 	copy.tfinger = ev;
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.tfinger.dx, copy.tfinger.dy);
-	removeLocalScaling(copy.tfinger.x, copy.tfinger.y);
-	applyMonitorOffset(copy.tfinger.windowID, copy.tfinger.x, copy.tfinger.y);
+	copy.tfinger.x = pos.x;
+	copy.tfinger.y = pos.y;
+	copy.tfinger.dx = delta.x;
+	copy.tfinger.dy = delta.y;
 	return SdlTouch::handleEvent(this, copy.tfinger);
 }
 
@@ -1690,19 +1684,6 @@ void SdlContext::deleteDisplay(SDL_DisplayID id)
 	_displays.erase(id);
 }
 
-bool SdlContext::eventToPixelCoordinates(SDL_WindowID id, SDL_Event& ev)
-{
-	auto w = getWindowForId(id);
-	if (!w)
-		return false;
-
-	/* Ignore errors here, sometimes SDL has no renderer */
-	auto renderer = w->renderer();
-	if (!renderer)
-		return true;
-	return SDL_ConvertEventToRenderCoordinates(renderer, &ev);
-}
-
 SDL_FPoint SdlContext::applyLocalScaling(const SDL_FPoint& val) const
 {
 	if (!useLocalScale())
@@ -1714,35 +1695,89 @@ SDL_FPoint SdlContext::applyLocalScaling(const SDL_FPoint& val) const
 	return rval;
 }
 
-void SdlContext::removeLocalScaling(float& x, float& y) const
+bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint& rpos,
+                             SDL_FPoint* delta)
 {
-	if (!useLocalScale())
-		return;
-	x /= _localScale.x;
-	y /= _localScale.y;
+	const auto origin = inputOrigin();
+	std::optional<size_t> source;
+	const auto windows = inputWindows(id, origin, source);
+	if (!source)
+		return false;
+	const auto mapped = sdl_window_to_input(windows, *source, pos, origin);
+	if (!mapped)
+		return false;
+	rpos = *mapped;
+	if (delta)
+		*delta = sdl_window_delta_to_input(windows[*source], *delta);
+	return true;
 }
 
-SDL_FPoint SdlContext::screenToPixel(SDL_WindowID id, const SDL_FPoint& pos)
+SDL_Point SdlContext::inputOrigin() const
 {
-	auto w = getWindowForId(id);
-	if (!w)
+	auto settings = context()->settings;
+	const auto count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	std::vector<SDL_Rect> layout;
+	layout.reserve(count);
+	for (UINT32 x = 0; x < count; x++)
 	{
-		/* RAIL windows are server-authoritative 1:1 (no local scaling) and not in _windows. */
-		if (_rail.enabled() && _rail.ownsWindow(id))
-			return pos;
-		return {};
+		const auto* monitor = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
+		if (monitor)
+			layout.push_back({ monitor->x, monitor->y, monitor->width, monitor->height });
+	}
+	return sdl_layout_input_origin(layout);
+}
+
+SdlInputWindow SdlContext::inputWindowGeometry(SDL_Window* window, SDL_Renderer* renderer)
+{
+	SdlInputWindow input{};
+	if (!window)
+		return input;
+
+	/* Wayland cannot report window positions; such windows keep their own mapping. */
+	if (!sdl::utils::isWaylandDriver())
+	{
+		SDL_Rect bounds{};
+		if (SDL_GetWindowPosition(window, &bounds.x, &bounds.y) &&
+		    SDL_GetWindowSize(window, &bounds.w, &bounds.h))
+			input.local = bounds;
 	}
 
-	/* Ignore errors here, sometimes SDL has no renderer */
-	auto renderer = w->renderer();
-	if (!renderer)
-		return pos;
+	/* Without a renderer, positions are used as they are. */
+	if (renderer)
+		input.density = SDL_GetWindowPixelDensity(window);
+	return input;
+}
 
-	SDL_FPoint rpos{};
-	if (!SDL_RenderCoordinatesFromWindow(renderer, pos.x, pos.y, &rpos.x, &rpos.y))
-		return {};
-	removeLocalScaling(rpos.x, rpos.y);
-	return rpos;
+std::vector<SdlInputWindow> SdlContext::inputWindows(SDL_WindowID id, const SDL_Point& origin,
+                                                     std::optional<size_t>& source)
+{
+	source.reset();
+	std::vector<SdlInputWindow> windows;
+	windows.reserve(_windows.size());
+
+	const auto multimon = freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon);
+	for (auto& entry : _windows)
+	{
+		auto& window = entry.second;
+		const auto isSource = (entry.first == id);
+		/* The RemoteApp desktop window is hidden unless needed. */
+		if (!isSource && ((SDL_GetWindowFlags(window.window()) & SDL_WINDOW_HIDDEN) != 0))
+			continue;
+
+		auto input = inputWindowGeometry(window.window(), window.renderer());
+		if (window.renderer() && useLocalScale())
+			input.scale = _localScale;
+		/* Without /multimon the single window is the only 'monitor': it shows the whole
+		 * desktop, from the layout origin. */
+		input.layout = multimon ? window.layoutPosition() : origin;
+		if (isSource)
+			source = windows.size();
+		windows.push_back(input);
+	}
+
+	_rail.inputWindows(id, windows, source);
+	return windows;
 }
 
 SDL_FPoint SdlContext::pixelToScreen(SDL_WindowID id, const SDL_FPoint& pos)

@@ -79,7 +79,8 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
       _gdiTexture(other._gdiTexture), _overlayPainter(std::move(other._overlayPainter)),
       _gdiTextureW(other._gdiTextureW), _gdiTextureH(other._gdiTextureH),
       _initialW(other._initialW), _initialH(other._initialH), _displayID(other._displayID),
-      _offset_x(other._offset_x), _offset_y(other._offset_y), _monitor(other._monitor)
+      _layoutPosition(other._layoutPosition), _offset_x(other._offset_x),
+      _offset_y(other._offset_y), _monitor(other._monitor)
 {
 	other._videoOverlays.clear();
 	other._window = nullptr;
@@ -164,6 +165,16 @@ void SdlWindow::setOffsetY(Sint32 y)
 Sint32 SdlWindow::offsetY() const
 {
 	return _offset_y;
+}
+
+SDL_Point SdlWindow::layoutPosition() const
+{
+	return _layoutPosition;
+}
+
+void SdlWindow::setLayoutPosition(const SDL_Point& pos)
+{
+	_layoutPosition = pos;
 }
 
 rdpMonitor SdlWindow::monitor(bool isPrimary) const
