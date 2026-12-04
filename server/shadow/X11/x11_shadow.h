@@ -80,6 +80,8 @@ struct x11_shadow_subsystem
 	Pixmap fb_pixmap;
 	Window root_window;
 	XShmSegmentInfo fb_shm_info;
+	BOOL fb_shm_attached;
+	BOOL fb_shm_removed;
 
 	UINT32 cursorHotX;
 	UINT32 cursorHotY;
