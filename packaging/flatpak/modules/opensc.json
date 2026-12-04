@@ -1,24 +1,25 @@
 {
+	"name": "opensc",
 	"buildsystem": "autotools",
 	"cleanup": [],
 	"config-opts": [
 		"--disable-assert",
 		"--disable-fuzzing",
 		"--disable-man",
-		"--disable-strict"
+		"--disable-strict",
+		"--enable-p11_system_config_modules=/app/share/p11-kit/modules"
 	],
-	"name": "opensc",
 	"sources": [
 		{
-			"sha256": "f16291a031d86e570394762e9f35eaf2fcbc2337a49910f3feae42d54e1688cb",
 			"type": "archive",
-			"url": "https://github.com/OpenSC/OpenSC/releases/download/0.26.1/opensc-0.26.1.tar.gz",
+			"url": "https://github.com/OpenSC/OpenSC/releases/download/0.27.1/opensc-0.27.1.tar.gz",
+			"sha256": "976f4a23eaf3397a1a2c3a7aac80bf971a8c3d829c9a79f06145bfaeeae5eca7",
 			"x-checker-data": {
-				"project-id": 13287,
-				"stable-only": true,
 				"type": "anitya",
+				"project-id": 2559,
+				"stable-only": true,
 				"url-template":
-				    "https://github.com/OpenSC/OpenSC/releases/download/${version}/opensc-${version}.tar.gz"
+				    "https://github.com/OpenSC/OpenSC/releases/download/$version/opensc-$version.tar.gz"
 			}
 		}
 	]
