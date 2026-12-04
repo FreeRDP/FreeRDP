@@ -1089,6 +1089,25 @@ static BOOL arm_fill_gateway_parameters(rdpArm* arm, const char* message, size_t
 		}
 	}
 
+	{
+		/* TURN servers for UDP over ICE (see conctrl.c). Never logged, they hold credentials. */
+		WINPR_JSON* iceConfig = WINPR_JSON_GetObjectItemCaseSensitive(json, "iceServersConfig");
+		char* printed = nullptr;
+		const char* config = nullptr;
+		if (WINPR_JSON_IsString(iceConfig))
+			config = WINPR_JSON_GetStringValue(iceConfig);
+		else if (WINPR_JSON_IsObject(iceConfig))
+			config = printed = WINPR_JSON_PrintUnformatted(iceConfig);
+		const BOOL rc = conctrl_set_ice_servers(arm->context->rdp->conctrl, config);
+		if (printed)
+		{
+			memset(printed, 0, strlen(printed));
+			free(printed);
+		}
+		if (!rc)
+			goto fail;
+	}
+
 	if (freerdp_settings_get_bool(settings, FreeRDP_AadSecurity))
 	{
 		/* The profile identifies the desktop, the broker identifies the selected session host. */
