@@ -983,7 +983,7 @@ static BOOL rdstls_process_authentication_request(rdpRdstls* rdstls, wStream* s,
 	const UINT16 dataType = Stream_Get_UINT16(s);
 	const UINT32 allowedDataTypes =
 	    freerdp_settings_get_uint32(rdstls->context->settings, FreeRDP_RdstlsEnabledModes);
-	if ((dataType > 31) || ((allowedDataTypes & (1 << dataType)) == 0))
+	if ((dataType > 31) || ((allowedDataTypes & (1u << dataType)) == 0))
 	{
 		WLog_Print(rdstls->log, WLOG_ERROR,
 		           "dataType=0x%08" PRIx32 ", allowedDataTypes=0x%08" PRIx32 ", deny", dataType,
