@@ -1268,6 +1268,8 @@ out:
 	return error;
 }
 
+static UINT cliprdr_server_close(CliprdrServerContext* context);
+
 /**
  * Function description
  *
@@ -1303,33 +1305,41 @@ static UINT cliprdr_server_open(CliprdrServerContext* context)
 	if (!cliprdr->channelPduTracker)
 	{
 		WLog_Print(cliprdr->log, WLOG_ERROR, "ChannelPduTracker_new for cliprdr failed!");
-		return ERROR_INTERNAL_ERROR;
+		goto fail;
 	}
 
 	cliprdr->ChannelEvent = nullptr;
 
 	void* buffer = nullptr;
+	BytesReturned = 0;
 
-	if (WTSVirtualChannelQuery(cliprdr->ChannelHandle, WTSVirtualEventHandle, &buffer,
-	                           &BytesReturned))
+	if (!WTSVirtualChannelQuery(cliprdr->ChannelHandle, WTSVirtualEventHandle, &buffer,
+	                            &BytesReturned) ||
+	    (BytesReturned != sizeof(HANDLE)))
 	{
-		if (BytesReturned != sizeof(HANDLE))
-		{
-			WLog_Print(cliprdr->log, WLOG_ERROR, "BytesReturned has not size of HANDLE!");
-			return ERROR_INTERNAL_ERROR;
-		}
-
-		cliprdr->ChannelEvent = *(HANDLE*)buffer;
-		WTSFreeMemory(buffer);
+		WLog_Print(cliprdr->log, WLOG_ERROR,
+		           "WTSVirtualChannelQuery(WTSVirtualEventHandle) failed or returned %" PRIu32
+		           " bytes",
+		           BytesReturned);
+		if (buffer)
+			WTSFreeMemory(buffer);
+		goto fail;
 	}
+
+	cliprdr->ChannelEvent = *(HANDLE*)buffer;
+	WTSFreeMemory(buffer);
 
 	if (!cliprdr->ChannelEvent)
 	{
 		WLog_Print(cliprdr->log, WLOG_ERROR, "WTSVirtualChannelQuery for cliprdr failed!");
-		return ERROR_INTERNAL_ERROR;
+		goto fail;
 	}
 
 	return CHANNEL_RC_OK;
+
+fail:
+	cliprdr_server_close(context);
+	return ERROR_INTERNAL_ERROR;
 }
 
 /**
@@ -1352,6 +1362,7 @@ static UINT cliprdr_server_close(CliprdrServerContext* context)
 		(void)WTSVirtualChannelClose(cliprdr->ChannelHandle);
 		cliprdr->ChannelHandle = nullptr;
 	}
+	cliprdr->ChannelEvent = nullptr;
 
 	return CHANNEL_RC_OK;
 }
