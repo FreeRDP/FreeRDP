@@ -566,7 +566,15 @@ INT32 avc420_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		pcYUVData[x] = pYUVData[x];
 
 	rc = h264->subsystem->Compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
-	if (rc >= 0)
+	if ((rc == 0) && h264->compressDropped)
+	{
+		/* A rate-control drop must not advance the input-reference buffers: the
+		 * encoder reference is still the last frame it actually received. Return 2
+		 * so callers can requeue the damage instead of mistaking it for no change. */
+		h264->encodingBuffer = !h264->encodingBuffer;
+		rc = 2;
+	}
+	else if (rc >= 0)
 		h264->firstLumaFrameDone = TRUE;
 
 fail:
@@ -658,12 +666,21 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		goto fail;
 	}
 
+	/* AVC444 compresses luma and chroma as two inputs through the same encoder.
+	 * Dropping only one of them would advance one reference sequence but not the
+	 * other. Keep the MF frame-drop backstop scoped to AVC420 until AVC444 can
+	 * make an all-or-nothing decision for the pair; adaptive QP still applies. */
+	h264->compressDropDisabled = TRUE;
+
 	if ((*op == 0) || (*op == 1))
 	{
 		const BYTE* pcYUV444Data[3] = { pYUV444Data[0], pYUV444Data[1], pYUV444Data[2] };
 
 		if (h264->subsystem->Compress(h264, pcYUV444Data, h264->iStride, &coded, &codedSize) < 0)
+		{
+			h264->compressDropDisabled = FALSE;
 			goto fail;
+		}
 		h264->firstLumaFrameDone = TRUE;
 		memcpy(h264->lumaData, coded, codedSize);
 		*ppDstData = h264->lumaData;
@@ -675,12 +692,16 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		const BYTE* pcYUVData[3] = { pYUVData[0], pYUVData[1], pYUVData[2] };
 
 		if (h264->subsystem->Compress(h264, pcYUVData, h264->iStride, &coded, &codedSize) < 0)
+		{
+			h264->compressDropDisabled = FALSE;
 			goto fail;
+		}
 		h264->firstChromaFrameDone = TRUE;
 		*ppAuxDstData = coded;
 		*pAuxDstSize = codedSize;
 	}
 
+	h264->compressDropDisabled = FALSE;
 	rc = 1;
 fail:
 	if (rc < 0)

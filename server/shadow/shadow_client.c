@@ -1703,8 +1703,19 @@ static BOOL shadow_client_send_avc420(rdpShadowClient* client, const BYTE* pSrcD
 		return FALSE;
 	}
 
-	/* rc > 0 means new data */
-	if (rc > 0)
+	if (rc == 2)
+	{
+		/* Rate control deferred this input. Put the damage back into the
+		 * surface region: capture backends treat a non-empty region as pending
+		 * work and publish another frame even when the desktop itself does not
+		 * change again. The caller holds the surface lock while encoding. */
+		rdpShadowSurface* surface =
+		    client->inLobby ? client->server->lobby : client->server->surface;
+		if (surface &&
+		    !region16_union_rect(&(surface->invalidRegion), &(surface->invalidRegion), &regionRect))
+			return FALSE;
+	}
+	else if (rc > 0)
 	{
 		cmd->codecId = RDPGFX_CODECID_AVC420;
 		cmd->extra = (void*)&avc420;
