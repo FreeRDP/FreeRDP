@@ -271,10 +271,16 @@ UINT tsmf_ifman_add_stream(TSMF_IFMAN* ifman, rdpContext* rdpcontext)
 		if (!tsmf_stream_set_format(stream, ifman->decoder_name, ifman->input))
 		{
 			WLog_ERR(TAG, "failed to set stream format");
+			tsmf_stream_free(stream);
 			return ERROR_OUTOFMEMORY;
 		}
 
-		tsmf_stream_start_threads(stream);
+		if (!tsmf_stream_start_threads(stream))
+		{
+			WLog_ERR(TAG, "failed to start stream threads");
+			tsmf_stream_free(stream);
+			return ERROR_OUTOFMEMORY;
+		}
 	}
 
 	ifman->output_pending = TRUE;
