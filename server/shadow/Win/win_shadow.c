@@ -20,6 +20,7 @@
 #include <winuser.h>
 
 #include <winpr/crt.h>
+#include <winpr/string.h>
 #include <winpr/synch.h>
 #include <winpr/sysinfo.h>
 
@@ -1167,6 +1168,68 @@ static void win_shadow_subsystem_free(rdpShadowSubsystem* arg)
 	free(subsystem);
 }
 
+/* Validates the client credentials against the Windows account database,
+ * the role the PAM conversation plays for the X11, Mac and Mutter backends:
+ * without an Authenticate callback the server core treats every non-NLA
+ * client as failed (authStatus stays at its -1 initializer), so a Windows
+ * shadow with authentication on (the default) could not be connected to at
+ * all over RDP standard security or TLS.
+ * LogonUserW with LOGON32_LOGON_NETWORK is credential validation only: no
+ * interactive logon right is required of the account, no SE_TCB_NAME
+ * privilege is required of the caller (not since Windows XP) and the token
+ * is closed right away, nothing is impersonated. Failed attempts are subject
+ * to the machine's account lockout policy and security audit log, like any
+ * other Windows network logon surface. */
+WINPR_ATTR_NODISCARD
+static int win_shadow_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem,
+                                   WINPR_ATTR_UNUSED rdpShadowClient* client, const char* user,
+                                   const char* domain, const char* password)
+{
+	if (!user || (*user == '\0') || !password)
+		return -1;
+
+	size_t userLen = 0;
+	size_t passwordLen = 0;
+	WCHAR* userW = ConvertUtf8ToWCharAlloc(user, &userLen);
+	WCHAR* passwordW = ConvertUtf8ToWCharAlloc(password, &passwordLen);
+	WCHAR* domainW = nullptr;
+	size_t domainLen = 0;
+
+	/* A user@domain UPN forbids the domain parameter; without any domain the
+	 * local machine database (".") is consulted. */
+	if (!strchr(user, '@') && domain && (*domain != '\0'))
+		domainW = ConvertUtf8ToWCharAlloc(domain, &domainLen);
+	const WCHAR* domainArg = nullptr;
+	if (domainW)
+		domainArg = domainW;
+	else if (!strchr(user, '@'))
+		domainArg = L".";
+
+	int rc = -1;
+	if (userW && passwordW)
+	{
+		HANDLE token = nullptr;
+		if (LogonUserW(userW, domainArg, passwordW, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT,
+		               &token))
+		{
+			(void)CloseHandle(token);
+			rc = 1;
+		}
+		else
+		{
+			WLog_WARN(TAG, "LogonUserW validation failed: 0x%08lX", GetLastError());
+		}
+	}
+
+	if (passwordW)
+		winpr_znfree(passwordW, (passwordLen + 1) * sizeof(WCHAR));
+	if (userW)
+		winpr_znfree(userW, (userLen + 1) * sizeof(WCHAR));
+	if (domainW)
+		winpr_znfree(domainW, (domainLen + 1) * sizeof(WCHAR));
+	return rc;
+}
+
 static rdpShadowSubsystem* win_shadow_subsystem_new(void)
 {
 	winShadowSubsystem* subsystem;
@@ -1175,6 +1238,7 @@ static rdpShadowSubsystem* win_shadow_subsystem_new(void)
 	if (!subsystem)
 		return nullptr;
 
+	subsystem->base.Authenticate = win_shadow_authenticate;
 	subsystem->base.SynchronizeEvent = win_shadow_input_synchronize_event;
 	subsystem->base.KeyboardEvent = win_shadow_input_keyboard_event;
 	subsystem->base.UnicodeKeyboardEvent = win_shadow_input_unicode_keyboard_event;
