@@ -350,7 +350,7 @@ static int zgfx_test_roundtrip(const BYTE* input, UINT32 size, const char* label
 	if (zgfx_decompress(decompressor, compressed, compressedSize, &output, &outputSize, flags) < 0)
 		goto fail;
 
-	if ((outputSize != size) || (memcmp(output, input, size) != 0))
+	if ((outputSize != size) || ((size != 0) && (memcmp(output, input, size) != 0)))
 	{
 		UINT32 mismatch = 0;
 		while ((mismatch < MIN(outputSize, size)) && (output[mismatch] == input[mismatch]))
@@ -380,7 +380,7 @@ WINPR_ATTR_NODISCARD
 static int test_ZGfxRoundtripPatterns(void)
 {
 	int rc = -1;
-	const size_t sizes[] = { 1, 2, 3, 17, 255, 4096, 65535, 65536, 150000 };
+	const size_t sizes[] = { 0, 1, 2, 3, 17, 255, 4096, 65535, 65536, 150000 };
 	BYTE* data = (BYTE*)malloc(150000);
 	UINT32 state = 0x12345678;
 

@@ -1168,7 +1168,8 @@ int zgfx_compress(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, const BYTE* WINPR_RESTRICT 
                   UINT32* WINPR_RESTRICT pFlags)
 {
 	int status = 0;
-	wStream* s = Stream_New(nullptr, SrcSize);
+	/* Stream_New rejects a zero sized allocation, but an empty input is valid. */
+	wStream* s = Stream_New(nullptr, (SrcSize > 0) ? SrcSize : 1);
 	if (!s)
 		return -1;
 	status = zgfx_compress_to_stream(zgfx, s, pSrcData, SrcSize, pFlags);
