@@ -324,7 +324,7 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 	WINPR_ASSERT(ctapData);
 
 	struct cbor_load_result result = WINPR_C_ARRAY_INIT;
-	cbor_item_t* root = cbor_load(ctapData, ctapLen, &result);
+	cbor_item_t* root = rdpewa_cbor_load(ctapData, ctapLen, &result);
 	if (!root || !cbor_isa_map(root))
 	{
 		WLog_ERR(TAG, "Invalid CTAP MakeCredential CBOR data");
@@ -774,7 +774,7 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 	WINPR_ASSERT(ctapData);
 
 	struct cbor_load_result result = WINPR_C_ARRAY_INIT;
-	cbor_item_t* root = cbor_load(ctapData, ctapLen, &result);
+	cbor_item_t* root = rdpewa_cbor_load(ctapData, ctapLen, &result);
 	if (!root || !cbor_isa_map(root))
 	{
 		WLog_ERR(TAG, "Invalid CTAP GetAssertion CBOR data");

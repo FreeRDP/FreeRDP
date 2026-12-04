@@ -511,7 +511,14 @@ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callb
 			return FALSE;
 	}
 
-	IFCALLRET(audin->device->SetFormat, error, audin->device, &format, audin->FramesPerPacket);
+	/* FramesPerPacket is server provided (and 0 until the first Open PDU). The backends capture
+	 * that many frames in one, often blocking, read and can only be stopped in between:
+	 * never more than 1 s, and 10 ms if there is no size. */
+	UINT32 frames = MIN(audin->FramesPerPacket, format.nSamplesPerSec);
+	if (frames == 0)
+		frames = MAX(format.nSamplesPerSec / 100, 1);
+
+	IFCALLRET(audin->device->SetFormat, error, audin->device, &format, frames);
 
 	if (error != CHANNEL_RC_OK)
 	{

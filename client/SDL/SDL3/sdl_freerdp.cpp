@@ -168,18 +168,28 @@ static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const
 		while (!sdl->shallAbort())
 		{
 			SDL_Event windowEvent = {};
-			while (!sdl->shallAbort() && SDL_WaitEventTimeout(nullptr, 1000))
+			bool pending = false;
+			while (!sdl->shallAbort() && (pending || SDL_WaitEventTimeout(nullptr, 1000)))
 			{
+				/* SDL_WaitEventTimeout(nullptr, ...) walks the whole event queue, so a
+				 * backlog takes quadratic time to process if it is called before every
+				 * event. Only wait once the queue is drained, just pump in between. */
+				if (pending)
+					SDL_PumpEvents();
+
 				/* Only poll standard SDL events and SDL_EVENT_USERS meant to create
 				 * dialogs. do not process the dialog return value events here.
 				 */
 				const int prc = SDL_PeepEvents(&windowEvent, 1, SDL_GETEVENT, SDL_EVENT_FIRST,
 				                               SDL_EVENT_USER_RETRY_DIALOG);
+				pending = (prc > 0);
 				if (prc < 0)
 				{
 					if (sdl_log_error(prc, sdl->getWLog(), "SDL_PeepEvents"))
 						continue;
 				}
+				if (prc == 0)
+					continue;
 
 				WLog_Print(sdl->getWLog(), WLOG_TRACE, "got event %s [0x%08" PRIx32 "]",
 				           sdl::utils::toString(windowEvent.type).c_str(), windowEvent.type);
@@ -313,9 +323,17 @@ static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const
 					}
 					break;
 					case SDL_EVENT_USER_POINTER_SET:
+					{
+						/* Only the most recent pointer is of interest: do not build a
+						 * cursor that a later update in the queue replaces right away. */
+						SDL_Event next = {};
+						if (SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_EVENT_USER_POINTER_SET,
+						                   SDL_EVENT_USER_POINTER_SET) > 0)
+							break;
 						if (!sdl->setCursor(static_cast<rdpPointer*>(windowEvent.user.data1)))
 							throw ErrorMsg{ -1, windowEvent.type, "sdl->setCursor" };
-						break;
+					}
+					break;
 					case SDL_EVENT_USER_RAIL_MOVE:
 					{
 						const auto id = static_cast<uint32_t>(

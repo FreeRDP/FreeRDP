@@ -1925,6 +1925,13 @@ WINPR_ATTR_NODISCARD static LONG smartcard_Control_Call(scard_call_context* smar
 	    wrap(smartcard, SCardControl, operation->hCard, call->dwControlCode, call->pvInBuffer,
 	         call->cbInBufferSize, ret.pvOutBuffer, call->cbOutBufferSize, &ret.cbOutBufferSize);
 	scard_log_status_error_wlog(smartcard->log, "SCardControl", ret.ReturnCode);
+
+	/* cbOutBufferSize is only valid if the call succeeded and limited to the buffer size */
+	if (ret.ReturnCode != SCARD_S_SUCCESS)
+		ret.cbOutBufferSize = 0;
+	else if (ret.cbOutBufferSize > call->cbOutBufferSize)
+		ret.cbOutBufferSize = call->cbOutBufferSize;
+
 	status = smartcard_pack_control_return(out, &ret);
 
 	free(ret.pvOutBuffer);
@@ -1972,7 +1979,13 @@ WINPR_ATTR_NODISCARD static LONG smartcard_GetAttrib_Call(scard_call_context* sm
 	if ((ret.ReturnCode == SCARD_S_SUCCESS) && (cbAttrLen == SCARD_AUTOALLOCATE))
 		return SCARD_F_UNKNOWN_ERROR;
 
-	ret.cbAttrLen = cbAttrLen;
+	/* cbAttrLen is only valid if the call succeeded and limited to the buffer size */
+	if (ret.ReturnCode == SCARD_S_SUCCESS)
+	{
+		ret.cbAttrLen = cbAttrLen;
+		if (ret.pbAttr && (ret.cbAttrLen > call->cbAttrLen))
+			ret.cbAttrLen = call->cbAttrLen;
+	}
 
 	status = smartcard_pack_get_attrib_return(out, &ret, call->dwAttrId, call->cbAttrLen);
 

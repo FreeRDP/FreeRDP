@@ -605,7 +605,7 @@ static void on_client_file_contents(ShadowClip* clip, const CLIPRDR_FILE_CONTENT
 		clip->inAwaitSize = FALSE; /* must clear before any early return below:
 		                              otherwise a pending SIZE response would be
 		                              re-parsed as RANGE data */
-		if (r->common.dataLen < 8 || !r->requestedData)
+		if (r->cbRequested < 8 || !r->requestedData)
 		{
 			pull_abort(clip);
 			return;
@@ -663,7 +663,7 @@ static void on_client_file_contents(ShadowClip* clip, const CLIPRDR_FILE_CONTENT
 		LARGE_INTEGER off;
 		off.QuadPart = (LONGLONG)clip->inGot;
 		SetFilePointerEx(clip->inFile, off, nullptr, FILE_BEGIN);
-		WriteFile(clip->inFile, r->requestedData, r->common.dataLen, &wr, nullptr);
+		WriteFile(clip->inFile, r->requestedData, r->cbRequested, &wr, nullptr);
 		clip->inGot += wr;
 		clip->inTotal += wr;
 	}

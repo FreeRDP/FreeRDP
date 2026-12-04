@@ -860,18 +860,28 @@ static int sdl_run(SdlContext* sdl)
 	while (!shall_abort(sdl))
 	{
 		SDL_Event windowEvent = {};
-		while (!shall_abort(sdl) && SDL_WaitEventTimeout(nullptr, 1000))
+		bool pending = false;
+		while (!shall_abort(sdl) && (pending || SDL_WaitEventTimeout(nullptr, 1000)))
 		{
+			/* SDL_WaitEventTimeout(nullptr, ...) walks the whole event queue, so a backlog
+			 * takes quadratic time to process if it is called before every event. Only wait
+			 * once the queue is drained, just pump in between. */
+			if (pending)
+				SDL_PumpEvents();
+
 			/* Only poll standard SDL events and SDL_USEREVENTS meant to create dialogs.
 			 * do not process the dialog return value events here.
 			 */
 			const int prc = SDL_PeepEvents(&windowEvent, 1, SDL_GETEVENT, SDL_FIRSTEVENT,
 			                               SDL_USEREVENT_RETRY_DIALOG);
+			pending = (prc > 0);
 			if (prc < 0)
 			{
 				if (sdl_log_error(prc, sdl->log, "SDL_PeepEvents"))
 					continue;
 			}
+			if (prc == 0)
+				continue;
 
 			WLog_Print(sdl->log, WLOG_TRACE, "got event %s [0x%08" PRIx32 "]",
 			           sdl_event_type_str(windowEvent.type), windowEvent.type);
@@ -1084,8 +1094,16 @@ static int sdl_run(SdlContext* sdl)
 				}
 				break;
 				case SDL_USEREVENT_POINTER_SET:
+				{
+					/* Only the most recent pointer is of interest: do not build a cursor
+					 * that a later update in the queue replaces right away. */
+					SDL_Event next = {};
+					if (SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_USEREVENT_POINTER_SET,
+					                   SDL_USEREVENT_POINTER_SET) > 0)
+						break;
 					sdl_Pointer_Set_Process(&windowEvent.user);
-					break;
+				}
+				break;
 				case SDL_USEREVENT_QUIT:
 				default:
 					break;

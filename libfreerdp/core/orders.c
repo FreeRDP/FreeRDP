@@ -4195,9 +4195,8 @@ static BOOL update_recv_secondary_order(rdpUpdate* update, wStream* s, WINPR_ATT
 	WLog_Print(up->log, WLOG_DEBUG, "%s %s", secondary_order_str, name);
 
 	up->stats.secondary[orderType]++;
-	rc = IFCALLRESULT(TRUE, secondary->CacheOrderInfo, context, orderLength, extraFlags, orderType,
-	                  name);
-	if (!rc)
+	if (!IFCALLRESULT(TRUE, secondary->CacheOrderInfo, context, orderLength, extraFlags, orderType,
+	                  name))
 		return FALSE;
 
 	/*
@@ -4310,6 +4309,8 @@ static BOOL update_recv_secondary_order(rdpUpdate* update, wStream* s, WINPR_ATT
 
 				case GLYPH_SUPPORT_NONE:
 				default:
+					rc = freerdp_settings_get_bool(settings,
+					                               FreeRDP_AllowUnanouncedOrdersFromServer);
 					break;
 			}
 		}
@@ -4330,6 +4331,7 @@ static BOOL update_recv_secondary_order(rdpUpdate* update, wStream* s, WINPR_ATT
 
 		default:
 			WLog_Print(up->log, WLOG_WARN, "%s %s not supported", secondary_order_str, name);
+			rc = freerdp_settings_get_bool(settings, FreeRDP_AllowUnanouncedOrdersFromServer);
 			break;
 	}
 

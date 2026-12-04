@@ -390,7 +390,11 @@ static int rdg_socket_read(BIO* bio, rdpContext* context, BYTE* pBuffer, size_t 
 {
 	WINPR_ASSERT(encodingContext != nullptr);
 	if (size > INT32_MAX)
+	{
+		/* fatal, callers must not take a stale retry flag for a blocked read */
+		BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 		return -1;
+	}
 
 	if (encodingContext->isWebsocketTransport)
 		return websocket_context_read(encodingContext->websocket, bio, pBuffer, size);
@@ -405,6 +409,7 @@ static int rdg_socket_read(BIO* bio, rdpContext* context, BYTE* pBuffer, size_t 
 		default:
 			WLog_ERR(TAG, "Unknown HTTP transfer encoding %u, aborting",
 			         encodingContext->httpTransferEncoding);
+			BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 			return -1;
 	}
 }

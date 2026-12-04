@@ -2222,9 +2222,12 @@ LONG smartcard_unpack_context_call(wStream* s, Context_Call* call, const char* n
 	status = smartcard_unpack_redir_scard_context_ref(log, s, pbContextNdrPtr,
 	                                                  &(call->handles.hContext));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_context_ref failed with error %" PRId32 "",
 		           status);
+		return status;
+	}
 
 	smartcard_trace_context_call(log, call, name);
 	return status;
@@ -2498,9 +2501,12 @@ LONG smartcard_unpack_connect_a_call(wStream* s, ConnectA_Call* call)
 	status = smartcard_unpack_redir_scard_context_ref(log, s, pbContextNdrPtr,
 	                                                  &(call->Common.handles.hContext));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_context_ref failed with error %" PRId32 "",
 		           status);
+		return status;
+	}
 
 	smartcard_trace_connect_a_call(log, call);
 	return status;
@@ -2534,9 +2540,12 @@ LONG smartcard_unpack_connect_w_call(wStream* s, ConnectW_Call* call)
 	status = smartcard_unpack_redir_scard_context_ref(log, s, pbContextNdrPtr,
 	                                                  &(call->Common.handles.hContext));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_context_ref failed with error %" PRId32 "",
 		           status);
+		return status;
+	}
 
 	smartcard_trace_connect_w_call(log, call);
 	return status;
@@ -2604,8 +2613,11 @@ LONG smartcard_unpack_reconnect_call(wStream* s, Reconnect_Call* call)
 
 	status = smartcard_unpack_redir_scard_handle_ref(log, s, &(call->handles.hCard));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_handle_ref failed with error %" PRId32 "", status);
+		return status;
+	}
 
 	smartcard_trace_reconnect_call(log, call);
 	return status;
@@ -4449,8 +4461,11 @@ LONG smartcard_unpack_get_transmit_count_call(wStream* s, GetTransmitCount_Call*
 
 	status = smartcard_unpack_redir_scard_handle_ref(log, s, &(call->handles.hCard));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_handle_ref failed with error %" PRId32 "", status);
+		return status;
+	}
 
 	smartcard_trace_get_transmit_count_call(log, call);
 	return status;

@@ -603,6 +603,50 @@ fail:
 	return rc;
 }
 
+/* A wImage has no color table, so an 8 bpp image can not be written as PNG.
+ * The writer must refuse it and release everything it allocated on the way
+ * (the latter is what leak checking builds verify here). */
+static BOOL test_png_write_indexed(void)
+{
+	BOOL rc = FALSE;
+	const UINT32 width = 5;
+	const UINT32 height = 4;
+	BYTE* out = nullptr;
+	size_t outSize = 0;
+	wImage* image = winpr_image_new();
+	if (!image)
+		goto fail;
+
+	if (!winpr_image_format_is_supported(WINPR_IMAGE_PNG))
+	{
+		rc = TRUE;
+		goto fail;
+	}
+
+	image->data = (BYTE*)calloc(height, width);
+	if (!image->data)
+		goto fail;
+	image->width = width;
+	image->height = height;
+	image->bitsPerPixel = 8;
+	image->bytesPerPixel = 1;
+	image->scanline = width;
+
+	out = winpr_image_write_buffer(image, WINPR_IMAGE_PNG, &outSize);
+	if (out || (outSize != 0))
+	{
+		(void)fprintf(stderr, "[%s] winpr_image_write_buffer(PNG) wrote an 8 bpp image\n",
+		              __func__);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	free(out);
+	winpr_image_free(image, TRUE);
+	return rc;
+}
+
 int TestImage(int argc, char* argv[])
 {
 	int rc = 0;
@@ -632,7 +676,7 @@ int TestImage(int argc, char* argv[])
 	if (!test_write_unpadded_rows())
 		rc -= 64;
 
-	if (!test_png_write_roundtrip())
+	if (!test_png_write_roundtrip() || !test_png_write_indexed())
 		rc -= 128;
 
 	return rc;

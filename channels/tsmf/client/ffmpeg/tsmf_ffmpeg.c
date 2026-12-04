@@ -225,7 +225,8 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 			if ((mdecoder->codec_context->extradata_size < 0) ||
 			    ((size_t)mdecoder->codec_context->extradata_size < required))
 				return FALSE;
-			if (media_type->ExtraDataSize < 21)
+			/* MPEG2VIDEOINFO fields up to dwSequenceHeader (20 bytes) + SPS length (2 bytes) */
+			if (media_type->ExtraDataSize < 22)
 				return FALSE;
 
 			*p++ = 1;                         /* Reserved? */
@@ -241,7 +242,7 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 			    ((size_t)mdecoder->codec_context->extradata_size < required))
 				return FALSE;
 
-			size_t offset = 12ull + size + 2ull;
+			size_t offset = 20ull + size + 2ull;
 			if (media_type->ExtraDataSize < offset)
 				return FALSE;
 
@@ -254,7 +255,7 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 				return FALSE;
 			*p++ = 1; /* #pps */
 
-			offset += 5;
+			offset += 2; /* PPS length */
 			if (media_type->ExtraDataSize < offset)
 				return FALSE;
 			size = ((UINT32)(*s)) * 256 + ((UINT32)(*(s + 1)));
@@ -263,7 +264,7 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 			    ((size_t)mdecoder->codec_context->extradata_size < required))
 				return FALSE;
 
-			offset += size + 2ull;
+			offset += size;
 			if (media_type->ExtraDataSize < offset)
 				return FALSE;
 			memcpy(p, s, size + 2);
@@ -553,13 +554,13 @@ static BOOL tsmf_ffmpeg_decode_audio(ITSMFDecoder* decoder, const BYTE* data, UI
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(57, 48, 101)
 			len = avcodec_decode_audio4(mdecoder->codec_context, decoded_frame, &got_frame, &pkt);
 #else
+			/* Returns 0 or an error, never a number of bytes: the packet is consumed as a
+			 * whole or not at all.
+			 * TODO: Fetch the decoded frames with avcodec_receive_frame. The copy below must
+			 * check the frame size and handle planar sample formats before that is enabled. */
 			len = avcodec_send_packet(mdecoder->codec_context, &pkt);
-			if (len > 0)
-			{
-				len = avcodec_receive_frame(mdecoder->codec_context, decoded_frame);
-				if (len == AVERROR(EAGAIN))
-					return TRUE;
-			}
+			if (len == 0)
+				len = pkt.size;
 #endif
 
 			if (len >= 0 && got_frame)
@@ -583,11 +584,16 @@ static BOOL tsmf_ffmpeg_decode_audio(ITSMFDecoder* decoder, const BYTE* data, UI
 		}
 #endif
 
-		if (len > 0)
+		/* Nothing was consumed, trying again with the same data would never end */
+		if (len <= 0)
 		{
-			src += len;
-			src_size -= len;
+			WLog_ERR(TAG, "data_size %" PRIu32 ", avcodec_decode_audio failed (%d)", data_size,
+			         len);
+			break;
 		}
+
+		src += len;
+		src_size -= len;
 
 		if (frame_size > 0)
 		{

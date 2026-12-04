@@ -604,6 +604,18 @@ error:
 	return nullptr;
 }
 
+static void xf_cliprdr_free_formats(CLIPRDR_FORMAT* formats, UINT32 numFormats)
+{
+	WINPR_ASSERT(formats || (numFormats == 0));
+
+	for (UINT32 i = 0; i < numFormats; i++)
+	{
+		free(formats[i].formatName);
+	}
+
+	free(formats);
+}
+
 static CLIPRDR_FORMAT* xf_cliprdr_parse_server_format_list(wLog* log, BYTE* data, size_t length,
                                                            UINT32* numFormats)
 {
@@ -667,21 +679,11 @@ static CLIPRDR_FORMAT* xf_cliprdr_parse_server_format_list(wLog* log, BYTE* data
 	return formats;
 error:
 	Stream_Free(s, FALSE);
-	free(formats);
+	/* formats is zero initialized, names not yet read are nullptr */
+	if (formats)
+		xf_cliprdr_free_formats(formats, *numFormats);
 	*numFormats = 0;
 	return nullptr;
-}
-
-static void xf_cliprdr_free_formats(CLIPRDR_FORMAT* formats, UINT32 numFormats)
-{
-	WINPR_ASSERT(formats || (numFormats == 0));
-
-	for (UINT32 i = 0; i < numFormats; i++)
-	{
-		free(formats[i].formatName);
-	}
-
-	free(formats);
 }
 
 static CLIPRDR_FORMAT* xf_cliprdr_get_raw_server_formats(xfClipboard* clipboard, UINT32* numFormats)

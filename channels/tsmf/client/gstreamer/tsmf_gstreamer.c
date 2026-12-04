@@ -459,7 +459,7 @@ static BOOL tsmf_gstreamer_set_format(ITSMFDecoder* decoder, TS_AM_MEDIA_TYPE* m
 			                        media_type->Channels, nullptr);
 			break;
 		case TSMF_SUB_TYPE_FLAC:
-			mdecoder->gst_caps = gst_caps_new_simple("audio/x-flac", "", nullptr);
+			mdecoder->gst_caps = gst_caps_new_empty_simple("audio/x-flac");
 			break;
 		default:
 			WLog_ERR(TAG, "unknown format:(%d).", media_type->SubType);
@@ -1061,6 +1061,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE gstreamer_freerdp_tsmf_client_decoder_subsyst
 
 	if (tsmf_platform_create(decoder) < 0)
 	{
+		(void)tsmf_platform_free(decoder);
 		free(decoder);
 		return ERROR_INTERNAL_ERROR;
 	}
