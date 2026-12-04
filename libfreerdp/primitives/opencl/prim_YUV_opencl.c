@@ -107,8 +107,16 @@ fail:
 	return nullptr;
 }
 
+static size_t cl_plane_size(UINT32 step, size_t width, UINT32 height)
+{
+	if ((width == 0) || (height == 0))
+		return 0;
+
+	return 1ull * step * (height - 1) + width;
+}
+
 static BOOL cl_kernel_set_sources(primitives_cl_kernel* ctx, const BYTE* WINPR_RESTRICT pSrc[3],
-                                  const UINT32 srcStep[3])
+                                  const UINT32 srcStep[3], UINT32 chromaWidth, UINT32 chromaHeight)
 {
 	const char* sourceNames[] = { "Y", "U", "V" };
 
@@ -121,8 +129,11 @@ static BOOL cl_kernel_set_sources(primitives_cl_kernel* ctx, const BYTE* WINPR_R
 		cl_int ret = CL_INVALID_VALUE;
 		const BYTE* csrc = pSrc[i];
 		void* WINPR_RESTRICT src = WINPR_CAST_CONST_PTR_AWAY(csrc, void* WINPR_RESTRICT);
+		const UINT32 width = (i == 0) ? ctx->roi.width : chromaWidth;
+		const UINT32 height = (i == 0) ? ctx->roi.height : chromaHeight;
+		const size_t size = cl_plane_size(srcStep[i], width, height);
 		ctx->srcObjs[i] = clCreateBuffer(ctx->cl->context, CL_MEM_READ_ONLY | CL_MEM_USE_HOST_PTR,
-		                                 1ull * srcStep[i] * ctx->roi.height, src, &ret);
+		                                 size, src, &ret);
 		if (ret != CL_SUCCESS)
 		{
 			WLog_ERR(TAG, "unable to create %sobj", sourceNames[i]);
@@ -153,9 +164,9 @@ static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, UINT32 dstStep)
 	WINPR_ASSERT(ctx);
 
 	ctx->dstStep = dstStep;
+	const size_t size = cl_plane_size(dstStep, 4ull * ctx->roi.width, ctx->roi.height);
 	cl_int ret = CL_INVALID_VALUE;
-	ctx->dstObj = clCreateBuffer(ctx->cl->context, CL_MEM_WRITE_ONLY,
-	                             1ull * dstStep * ctx->roi.height, nullptr, &ret);
+	ctx->dstObj = clCreateBuffer(ctx->cl->context, CL_MEM_WRITE_ONLY, size, nullptr, &ret);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to create dest obj");
@@ -197,8 +208,9 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 	}
 
 	/* Transfer result to host */
-	ret = clEnqueueReadBuffer(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, 0,
-	                          ctx->roi.height * ctx->dstStep, pDst, 0, nullptr, nullptr);
+	const size_t size = cl_plane_size(ctx->dstStep, 4ull * ctx->roi.width, ctx->roi.height);
+	ret = clEnqueueReadBuffer(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, 0, size, pDst, 0,
+	                          nullptr, nullptr);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to read back buffer");
@@ -210,15 +222,21 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 
 static pstatus_t opencl_YUVToRGB(const char* kernelName, const BYTE* WINPR_RESTRICT pSrc[3],
                                  const UINT32 srcStep[3], BYTE* WINPR_RESTRICT pDst, UINT32 dstStep,
-                                 const prim_size_t* WINPR_RESTRICT roi)
+                                 const prim_size_t* WINPR_RESTRICT roi, BOOL use420)
 {
 	pstatus_t res = -1;
+
+	if ((roi->width == 0) || (roi->height == 0))
+		return PRIMITIVES_SUCCESS;
+
+	const UINT32 chromaWidth = use420 ? (roi->width + 1) / 2 : roi->width;
+	const UINT32 chromaHeight = use420 ? (roi->height + 1) / 2 : roi->height;
 
 	primitives_cl_kernel* ctx = cl_kernel_new(kernelName, roi);
 	if (!ctx)
 		goto fail;
 
-	if (!cl_kernel_set_sources(ctx, pSrc, srcStep))
+	if (!cl_kernel_set_sources(ctx, pSrc, srcStep, chromaWidth, chromaHeight))
 		goto fail;
 
 	if (!cl_kernel_set_destination(ctx, dstStep))
@@ -434,7 +452,7 @@ static pstatus_t opencl_YUV420ToRGB_8u_P3AC4R(const BYTE* WINPR_RESTRICT pSrc[3]
 		}
 	}
 
-	return opencl_YUVToRGB(kernel_name, pSrc, srcStep, pDst, dstStep, roi);
+	return opencl_YUVToRGB(kernel_name, pSrc, srcStep, pDst, dstStep, roi, TRUE);
 }
 
 static pstatus_t opencl_YUV444ToRGB_8u_P3AC4R(const BYTE* WINPR_RESTRICT pSrc[3],
@@ -479,7 +497,7 @@ static pstatus_t opencl_YUV444ToRGB_8u_P3AC4R(const BYTE* WINPR_RESTRICT pSrc[3]
 		}
 	}
 
-	return opencl_YUVToRGB(kernel_name, pSrc, srcStep, pDst, dstStep, roi);
+	return opencl_YUVToRGB(kernel_name, pSrc, srcStep, pDst, dstStep, roi, FALSE);
 }
 
 BOOL primitives_init_opencl(primitives_t* prims)
