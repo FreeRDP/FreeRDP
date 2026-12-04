@@ -1409,43 +1409,6 @@ static const char* libusb_udev_get_path(IUDEVICE* idev)
 }
 
 WINPR_ATTR_NODISCARD
-static int libusb_udev_query_device_port_status(IUDEVICE* idev, UINT32* UsbdStatus,
-                                                UINT32* BufferSize, BYTE* Buffer)
-{
-	UDEVICE* pdev = (UDEVICE*)idev;
-	int success = 0;
-	URBDRC_PLUGIN* urbdrc = nullptr;
-
-	WINPR_ASSERT(BufferSize);
-
-	if (!pdev || !pdev->urbdrc)
-		return -1;
-
-	urbdrc = pdev->urbdrc;
-
-	if (pdev->hub_handle != nullptr)
-	{
-		const BOOL ret = idev->control_transfer(
-		    idev, 0xffff, 0, 0,
-		    (uint8_t)LIBUSB_ENDPOINT_IN | (uint8_t)LIBUSB_REQUEST_TYPE_CLASS |
-		        (uint8_t)LIBUSB_RECIPIENT_OTHER,
-		    LIBUSB_REQUEST_GET_STATUS, 0, pdev->port_number, UsbdStatus, BufferSize, Buffer, 1000);
-
-		if (!ret)
-			*BufferSize = 0;
-		else
-		{
-			WLog_Print(urbdrc->log, WLOG_DEBUG,
-			           "PORT STATUS:0x%02" PRIx8 "%02" PRIx8 "%02" PRIx8 "%02" PRIx8 "", Buffer[3],
-			           Buffer[2], Buffer[1], Buffer[0]);
-			success = 1;
-		}
-	}
-
-	return success;
-}
-
-WINPR_ATTR_NODISCARD
 static int libusb_udev_reset_device(IUDEVICE* idev)
 {
 	UDEVICE* pdev = (UDEVICE*)idev;
@@ -1815,7 +1778,6 @@ static void udev_free(IUDEVICE* idev)
 		WLog_Print(udev->urbdrc->log, WLOG_WARN, "attach_kernel_driver failed for device");
 	libusb_unref_device(udev->libusb_dev);
 	libusb_close(udev->libusb_handle);
-	libusb_close(udev->hub_handle);
 
 	ArrayList_Free(udev->request_queue);
 	libusb_free_config_descriptor(udev->LibusbConfig);
@@ -1867,7 +1829,6 @@ static void udev_load_interface(UDEVICE* pdev)
 	pdev->iface.query_device_speed = libusb_udev_query_device_speed;
 	pdev->iface.detach_kernel_driver = libusb_udev_detach_kernel_driver;
 	pdev->iface.attach_kernel_driver = libusb_udev_attach_kernel_driver;
-	pdev->iface.query_device_port_status = libusb_udev_query_device_port_status;
 	pdev->iface.reset_device = libusb_udev_reset_device;
 	pdev->iface.free = udev_free;
 }
@@ -1931,45 +1892,6 @@ static int udev_get_device_handle(URBDRC_PLUGIN* urbdrc, libusb_context* ctx, UD
 	return 0;
 }
 
-WINPR_ATTR_NODISCARD
-static int udev_get_hub_handle(URBDRC_PLUGIN* urbdrc, libusb_context* ctx, UDEVICE* pdev,
-                               UINT16 bus_number, WINPR_ATTR_UNUSED UINT16 dev_number)
-{
-	int error = -1;
-	LIBUSB_DEVICE** libusb_list = nullptr;
-	LIBUSB_DEVICE_HANDLE* handle = nullptr;
-	const ssize_t total_device = libusb_get_device_list(ctx, &libusb_list);
-
-	WINPR_ASSERT(urbdrc);
-
-	/* Look for device hub. */
-	for (ssize_t i = 0; i < total_device; i++)
-	{
-		LIBUSB_DEVICE* dev = libusb_list[i];
-
-		if ((bus_number != libusb_get_bus_number(dev)) ||
-		    (1 != libusb_get_device_address(dev))) /* Root hub always first on bus. */
-			libusb_unref_device(dev);
-		else
-		{
-			WLog_Print(urbdrc->log, WLOG_DEBUG, "  Open hub: %" PRIu16 "", bus_number);
-			error = libusb_open(dev, &handle);
-
-			if (!log_libusb_result(urbdrc->log, WLOG_ERROR, "libusb_open", error))
-				pdev->hub_handle = handle;
-			else
-				libusb_unref_device(dev);
-		}
-	}
-
-	libusb_free_device_list(libusb_list, 0);
-
-	if (error < 0)
-		return -1;
-
-	return 0;
-}
-
 static void request_free(void* value)
 {
 	ASYNC_TRANSFER_USER_DATA* user_data = nullptr;
@@ -2027,12 +1949,6 @@ static IUDEVICE* udev_init(URBDRC_PLUGIN* urbdrc, libusb_context* context, LIBUS
 		                  bus_number, port, dev_number, desc.idVendor, desc.idProduct);
 		goto fail;
 	}
-
-	/* Get HUB handle */
-	status = udev_get_hub_handle(urbdrc, context, pdev, bus_number, dev_number);
-
-	if (status < 0)
-		pdev->hub_handle = nullptr;
 
 	pdev->devDescriptor = udev_new_descript(urbdrc, pdev->libusb_dev);
 

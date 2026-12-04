@@ -57,7 +57,6 @@ typedef struct
 	int isCompositeDevice;
 
 	LIBUSB_DEVICE_HANDLE* libusb_handle;
-	LIBUSB_DEVICE_HANDLE* hub_handle;
 	LIBUSB_DEVICE* libusb_dev;
 	LIBUSB_DEVICE_DESCRIPTOR* devDescriptor;
 	MSUSB_CONFIG_DESCRIPTOR* MsConfig;
