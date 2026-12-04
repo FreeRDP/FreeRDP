@@ -1,6 +1,7 @@
 {
-	"builddir": true,
+	"name": "urlparser",
 	"buildsystem": "cmake-ninja",
+	"builddir": true,
 	"cleanup": [],
 	"config-opts": [
 		"-DCMAKE_VERBOSE_MAKEFILE=ON",
@@ -9,17 +10,16 @@
 		"-DURIPARSER_BUILD_DOCS:BOOL=OFF",
 		"-DURIPARSER_BUILD_TESTS:BOOL=OFF"
 	],
-	"name": "urlparser",
 	"sources": [
 		{
-			"sha256": "7b2496f9622b4b201186a3d159d278605f1fb7262402a10cc1c0824889798b00",
 			"type": "archive",
 			"url":
-			    "https://github.com/uriparser/uriparser/releases/download/uriparser-1.0.2/uriparser-1.0.2.tar.xz",
+			    "https://github.com/uriparser/uriparser/releases/download/uriparser-1.0.3/uriparser-1.0.3.tar.xz",
+			"sha256": "a327e438e238d6c9093f1845acc44dec20d4264639a3de1f3caf0927bd852e3b",
 			"x-checker-data": {
+				"type": "anitya",
 				"project-id": 10160,
 				"stable-only": true,
-				"type": "anitya",
 				"url-template":
 				    "https://github.com/uriparser/uriparser/releases/download/uriparser-${version0}.${version1}.${version2}/uriparser-${version0}.${version1}.${version2}.tar.xz"
 			}

@@ -1,19 +1,22 @@
 {
-	"buildsystem": "autotools",
 	"name": "krb5",
+	"buildsystem": "autotools",
+	"subdir": "src",
+	"make-args": [
+		"CFLAGS='-w'"
+	],
 	"sources": [
 		{
-			"sha256": "3243ffbc8ea4d4ac22ddc7dd2a1dc54c57874c40648b60ff97009763554eaf13",
 			"type": "archive",
-			"url": "https://kerberos.org/dist/krb5/1.22/krb5-1.22.2.tar.gz",
+			"url": "https://kerberos.org/dist/krb5/1.22/krb5-1.22.3.tar.gz",
+			"sha256": "fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b",
 			"x-checker-data": {
+				"type": "anitya",
 				"project-id": 13287,
 				"stable-only": true,
-				"type": "anitya",
 				"url-template":
 				    "https://kerberos.org/dist/krb5/${version0}.${version1}/krb5-${version0}.${version1}.${version2}.tar.gz"
 			}
 		}
-	],
-	"subdir": "src"
+	]
 }

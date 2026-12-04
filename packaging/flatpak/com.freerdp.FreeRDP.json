@@ -40,6 +40,7 @@
 		"modules/SDL3_image.json",
 		"modules/SDL3_ttf.json",
 		"modules/sso-mib.json",
+		"modules/xprop.json",
 		{
 			"builddir": true,
 			"buildsystem": "cmake-ninja",
@@ -105,6 +106,6 @@
 		}
 	],
 	"runtime": "org.freedesktop.Platform",
-	"runtime-version": "25.08",
+	"runtime-version": "26.08",
 	"sdk": "org.freedesktop.Sdk"
 }
