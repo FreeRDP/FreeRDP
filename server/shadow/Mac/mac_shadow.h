@@ -110,10 +110,13 @@ struct mac_shadow_subsystem
 
 	/* the display takes the size of the client (FREERDP_SHADOW_MAC_RESIZE). Under
 	 * clientLock: the interactive clients and the one whose size the display has.
+	 * The interactive clients are the ones counted when they connected: a client
+	 * can lose or gain its right to interact meanwhile (ENCOMSP), so it is looked
+	 * up when it leaves instead of being judged again.
 	 * Only on the subsystem thread: the mode the display had before (set again when
 	 * the last interactive client leaves) and the mode set for a client */
 	BOOL resize;
-	UINT32 interactive;
+	wArrayList *interactive;
 	rdpShadowClient *sizeClient;
 	CGDirectDisplayID originalDisplay;
 	CGDisplayModeRef originalMode;
