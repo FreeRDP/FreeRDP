@@ -44,7 +44,8 @@
 #include "rdpsnd_main.h"
 
 /* target latency when /sound:latency is not given */
-#define PULSE_DEFAULT_LATENCY_MS 100
+#define PULSE_DEFAULT_LATENCY_MS 100u
+#define PULSE_DRAIN_TIMEOUT_MS 1000ull
 
 typedef struct
 {
@@ -62,6 +63,7 @@ typedef struct
 	time_t reconnect_delay_seconds;
 	time_t reconnect_time;
 	UINT64 play_end; /* microsecond tick count when the queued audio has been played */
+	BOOL timed_out;
 } rdpsndPulsePlugin;
 
 WINPR_ATTR_NODISCARD
@@ -237,7 +239,23 @@ static void rdpsnd_pulse_stream_success_callback(WINPR_ATTR_UNUSED pa_stream* st
 	pa_threaded_mainloop_signal(pulse->mainloop, 0);
 }
 
-static void rdpsnd_pulse_wait_for_operation(rdpsndPulsePlugin* pulse, pa_operation* operation)
+static void rdpsnd_pulse_timeout_callback(WINPR_ATTR_UNUSED pa_mainloop_api* api,
+                                          WINPR_ATTR_UNUSED pa_time_event* event,
+                                          WINPR_ATTR_UNUSED const struct timeval* tv,
+                                          void* userdata)
+{
+	rdpsndPulsePlugin* pulse = (rdpsndPulsePlugin*)userdata;
+
+	WINPR_ASSERT(pulse);
+
+	pulse->timed_out = TRUE;
+	pa_threaded_mainloop_signal(pulse->mainloop, 0);
+}
+
+/* wait until operation is done, but not longer than timeoutMs: an operation that is still running
+ * then is cancelled; called with the mainloop locked */
+static void rdpsnd_pulse_wait_for_operation(rdpsndPulsePlugin* pulse, pa_operation* operation,
+                                            UINT64 timeoutMs)
 {
 	if (!rdpsnd_check_pulse(pulse, TRUE))
 		return;
@@ -245,10 +263,26 @@ static void rdpsnd_pulse_wait_for_operation(rdpsndPulsePlugin* pulse, pa_operati
 	if (!operation)
 		return;
 
+	/* pa_threaded_mainloop_wait has no timeout, a timer of the mainloop ends the wait instead */
+	pulse->timed_out = FALSE;
+	const pa_usec_t end = pa_rtclock_now() + timeoutMs * PA_USEC_PER_MSEC;
+	pa_time_event* timer =
+	    pa_context_rttime_new(pulse->context, end, rdpsnd_pulse_timeout_callback, pulse);
+
 	while (pa_operation_get_state(operation) == PA_OPERATION_RUNNING)
 	{
+		if (!timer || pulse->timed_out)
+		{
+			WLog_DBG(TAG, "operation not done after %" PRIu64 " ms, giving up", timeoutMs);
+			pa_operation_cancel(operation);
+			break;
+		}
+
 		pa_threaded_mainloop_wait(pulse->mainloop);
 	}
+
+	if (timer)
+		pa_threaded_mainloop_get_api(pulse->mainloop)->time_free(timer);
 
 	pa_operation_unref(operation);
 }
@@ -309,8 +343,10 @@ static void rdpsnd_pulse_close(rdpsndDevicePlugin* device)
 	pa_threaded_mainloop_lock(pulse->mainloop);
 	if (pulse->stream)
 	{
+		const UINT32 ms = (pulse->latency > 0) ? pulse->latency : PULSE_DEFAULT_LATENCY_MS;
 		rdpsnd_pulse_wait_for_operation(
-		    pulse, pa_stream_drain(pulse->stream, rdpsnd_pulse_stream_success_callback, pulse));
+		    pulse, pa_stream_drain(pulse->stream, rdpsnd_pulse_stream_success_callback, pulse),
+		    ms + PULSE_DRAIN_TIMEOUT_MS);
 		/* The stream may have died while draining; the state callback then
 		 * released it and cleared pulse->stream. */
 		if (pulse->stream)
