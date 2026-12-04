@@ -372,8 +372,14 @@ static BOOL tsmf_pulse_flush(ITSMFAudioDevice* audio)
 {
 	TSMFPulseAudioDevice* pulse = (TSMFPulseAudioDevice*)audio;
 	pa_threaded_mainloop_lock(pulse->mainloop);
-	tsmf_pulse_wait_for_operation(
-	    pulse, pa_stream_flush(pulse->stream, tsmf_pulse_stream_success_callback, pulse));
+
+	/* No stream (e.g. SetFormat failed or was not called yet), nothing to flush */
+	if (pulse->stream)
+	{
+		tsmf_pulse_wait_for_operation(
+		    pulse, pa_stream_flush(pulse->stream, tsmf_pulse_stream_success_callback, pulse));
+	}
+
 	pa_threaded_mainloop_unlock(pulse->mainloop);
 	return TRUE;
 }
