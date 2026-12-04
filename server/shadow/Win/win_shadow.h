@@ -51,14 +51,21 @@ struct win_shadow_subsystem
 	/* the sound capture (win_audio.c) */
 	HANDLE audioThread;
 	HANDLE audioStopEvent;
+	HANDLE captureThread;
+	HANDLE captureStopEvent;
 
 #ifdef WITH_WDS_API
 	HWND hWnd;
 	shwContext* shw;
 	HANDLE RdpUpdateEnterEvent;
 	HANDLE RdpUpdateLeaveEvent;
+	HANDLE RdpUpdateCancelEvent;
 	rdpAssistanceFile* pAssistanceFile;
 	_IRDPSessionEvents* pSessionEvents;
+	IConnectionPoint* pConnectionPoint;
+	DWORD sessionEventCookie;
+	BOOL wdsOleInitialized;
+	BOOL wdsComInitialized;
 	IRDPSRAPISharingSession* pSharingSession;
 	IRDPSRAPIInvitation* pInvitation;
 	IRDPSRAPIInvitationManager* pInvitationMgr;

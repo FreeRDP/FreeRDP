@@ -32,7 +32,6 @@ struct shw_context
 {
 	rdpClientContext common;
 
-	HANDLE StopEvent;
 	freerdp* instance;
 	rdpSettings* settings;
 	winShadowSubsystem* subsystem;
