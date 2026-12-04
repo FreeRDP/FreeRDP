@@ -329,7 +329,7 @@ static BOOL x11_shadow_input_synchronize_event(WINPR_ATTR_UNUSED rdpShadowSubsys
 		/* Reset all indicators currently set */
 		for (unsigned x = 0; x < XkbNumIndicators; x++)
 		{
-			unsigned bit = 1 << x;
+			const unsigned bit = 1u << x;
 			if ((state & bit) == 0)
 				continue;
 			char* name = nameForIndicator(x11->display, x);
