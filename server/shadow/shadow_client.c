@@ -3892,17 +3892,17 @@ BOOL shadow_client_accepted(freerdp_listener* listener, freerdp_peer* peer)
 	}
 #endif
 
-	if (!(client->thread = CreateThread(nullptr, 0, shadow_client_thread, client, 0, nullptr)))
+	/* The client thread owns peer and its context (client) from the moment it exists and
+	 * frees both when the connection ends: do not touch either of them after this call. */
+	HANDLE hThread = CreateThread(nullptr, 0, shadow_client_thread, client, 0, nullptr);
+	if (!hThread)
 	{
 		freerdp_peer_context_free(peer);
 		return FALSE;
 	}
-	else
-	{
-		/* Close the thread handle to make it detached. */
-		(void)CloseHandle(client->thread);
-		client->thread = nullptr;
-	}
+
+	/* Close the thread handle to make it detached. */
+	(void)CloseHandle(hThread);
 
 	return TRUE;
 }
