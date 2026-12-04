@@ -45,6 +45,7 @@
 /* [MS-RDPEUDP] 2.2.2.1 uFlags */
 #define FLAG_SYN 0x0001
 #define FLAG_ACK 0x0004
+#define FLAG_DATA 0x0008
 #define FLAG_SYNEX 0x1000
 
 /* [MS-RDPEUDP2] 2.2.1.1 Flags */
@@ -264,6 +265,47 @@ static BOOL send_aoa(TestCtx* ctx, UINT16 aoa)
 {
 	const V3Out out = { .hasAoA = TRUE, .aoa = aoa };
 	return server_send_v3(ctx, &out);
+}
+
+/* A version 1/2 source data packet, fed to the client directly through rdpudp_receive. */
+static BOOL inject_v1_data(TestCtx* ctx, UINT32 seq, const BYTE* payload, size_t payloadLength)
+{
+	BYTE wire[0x10000] = WINPR_C_ARRAY_INIT;
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, wire, sizeof(wire));
+	Stream_Write_UINT32_BE(s, 0);  /* snSourceAck: nothing of ours is acknowledged */
+	Stream_Write_UINT16_BE(s, 64); /* uReceiveWindowSize */
+	Stream_Write_UINT16_BE(s, FLAG_DATA);
+	Stream_Write_UINT32_BE(s, seq); /* snCoded */
+	Stream_Write_UINT32_BE(s, seq); /* snSourceStart */
+	Stream_Write(s, payload, payloadLength);
+	return rdpudp_receive(ctx->udp, wire, Stream_GetPosition(s));
+}
+
+/* Encodes a version 3 data packet the way server_send_v3 does, but feeds it to the client
+ * directly through rdpudp_receive: arrival does not depend on socket buffers, and the
+ * datagrams can be exactly as large as a hostile server would make them. */
+static BOOL inject_v3_data(TestCtx* ctx, UINT16 dataSeq, UINT16 channelSeq, const BYTE* payload,
+                           size_t payloadLength)
+{
+	BYTE wire[0x10000] = WINPR_C_ARRAY_INIT;
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, wire, sizeof(wire));
+
+	Stream_Seek(s, 1); /* the prefix byte */
+	Stream_Write_UINT16(s, (UINT16)(V3_DATA | (15u << 12)));
+	Stream_Write_UINT16(s, dataSeq);
+	Stream_Write_UINT16(s, channelSeq);
+	Stream_Write(s, payload, payloadLength);
+	if (Stream_GetPosition(s) < 8)
+		return FALSE;
+
+	const size_t length = Stream_GetPosition(s);
+	wire[0] = (BYTE)((7 << 5) | (V3_TYPE_STANDARD << 1));
+	const BYTE eighth = wire[7];
+	wire[7] = wire[0];
+	wire[0] = eighth;
+	return rdpudp_receive(ctx->udp, wire, length);
 }
 
 static BOOL send_ack(TestCtx* ctx, UINT16 ack)
@@ -552,6 +594,24 @@ static BOOL ctx_connect(TestCtx* ctx)
 	return FALSE;
 }
 
+/* A client connected with RDP-UDP version 2. */
+static BOOL ctx_connect_v2(TestCtx* ctx)
+{
+	SynInfo syn = WINPR_C_ARRAY_INIT;
+	if (!ctx_start(ctx, FALSE, &syn))
+		return FALSE;
+	if (!send_syn_ack(ctx, syn.initialSequence, RDPUDP_PROTOCOL_VERSION_2))
+		return FALSE;
+	for (size_t x = 0; x < 100; x++)
+	{
+		if (!pump(ctx))
+			return FALSE;
+		if (rdpudp_get_state(ctx->udp) == RDPUDP_STATE_ESTABLISHED)
+			return rdpudp_get_version(ctx->udp) == RDPUDP_PROTOCOL_VERSION_2;
+	}
+	return FALSE;
+}
+
 /* Delivers count chunks of one byte from the server, the stream moving on from channel
  * sequence *channel and data sequence *dataSeq. A batch stays well inside the socket buffer of
  * the client, which loses datagrams beyond it like any other. */
@@ -661,6 +721,99 @@ static BOOL retransmission_is_reordered_back_into_the_stream(void)
 	CHECK(send_data(&ctx, 103, 2, "b"));
 	CHECK(pump(&ctx));
 	CHECK(delivered_is(&ctx, "abcd"));
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
+/* Received datagrams are not bounded by the MTU - Windows servers exceed it during the TLS
+ * handshake - so chunks buffered behind a gap are bounded in total bytes instead. The window
+ * is 32767 chunks deep; without the bound, datagrams of up to 64 KiB would buffer close to
+ * 2 GiB per connection. Chunks beyond the budget are dropped as if lost: unacknowledged,
+ * they come back as retransmissions once the gap has closed. */
+static BOOL chunks_behind_a_gap_are_bounded_in_total_bytes(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	static BYTE payload[60000];
+	memset(payload, 0x5A, sizeof(payload));
+	CHECK(ctx_connect(&ctx));
+
+	CHECK(send_data(&ctx, FIRST_SEQUENCE, 1, "a"));
+	CHECK(pump(&ctx));
+	CHECK(delivered_is(&ctx, "a"));
+
+	/* channel 2 never arrives: behind the gap, 800 chunks of 60,000 bytes arrive, 48 MiB in
+	 * total. The receive budget of window × MTU (32767 × 1232 = 40,368,944 bytes) holds 672
+	 * of them; the rest are dropped as if lost. */
+	const size_t chunkSize = sizeof(payload);
+	const size_t count = 800;
+	for (size_t x = 0; x < count; x++)
+	{
+		CHECK(inject_v3_data(&ctx, (UINT16)(FIRST_SEQUENCE + 1 + x), (UINT16)(3 + x), payload,
+		                     chunkSize));
+	}
+	/* nothing moves while the gap is open */
+	CHECK(Stream_GetPosition(ctx.delivered) == 1);
+
+	/* the gap closes: the chunk next in line is exempt from the budget, and the buffered
+	 * chunks drain behind it */
+	CHECK(inject_v3_data(&ctx, (UINT16)(FIRST_SEQUENCE + 1 + count), 2, (const BYTE*)"b", 1));
+	const size_t budgeted = (32767ull * 1232ull) / chunkSize;
+	CHECK(budgeted < count);
+	CHECK(Stream_GetPosition(ctx.delivered) == 2 + budgeted * chunkSize);
+
+	/* the dropped chunks come back under new data sequence numbers and complete the stream,
+	 * the budget drained by then */
+	for (size_t x = budgeted; x < count; x++)
+	{
+		CHECK(inject_v3_data(&ctx, (UINT16)(FIRST_SEQUENCE + 2 + count + (x - budgeted)),
+		                     (UINT16)(3 + x), payload, chunkSize));
+	}
+	CHECK(Stream_GetPosition(ctx.delivered) == 2 + count * chunkSize);
+	CHECK(rdpudp_get_state(ctx.udp) == RDPUDP_STATE_ESTABLISHED);
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
+/* Versions 1 and 2 share the single sequence space of stream and datagrams; the byte budget
+ * bounds their out-of-order buffering the same way. */
+static BOOL v2_chunks_behind_a_gap_are_bounded_in_total_bytes(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	static BYTE payload[60000];
+	memset(payload, 0x5A, sizeof(payload));
+	CHECK(ctx_connect_v2(&ctx));
+
+	/* the stream starts at the peer's initial sequence number plus one, 0x1001 here */
+	CHECK(inject_v1_data(&ctx, 0x1001, (const BYTE*)"a", 1));
+	CHECK(delivered_is(&ctx, "a"));
+
+	/* 0x1002 never arrives: behind the gap, 800 chunks of 60,000 bytes arrive, 48 MiB in
+	 * total. The receive budget of window × MTU (32767 × 1232 = 40,368,944 bytes) holds 672
+	 * of them; the rest are dropped as if lost. */
+	const size_t chunkSize = sizeof(payload);
+	const size_t count = 800;
+	for (size_t x = 0; x < count; x++)
+		CHECK(inject_v1_data(&ctx, (UINT32)(0x1003 + x), payload, chunkSize));
+	CHECK(Stream_GetPosition(ctx.delivered) == 1);
+
+	/* the gap closes: the chunk next in line is exempt from the budget, and the buffered
+	 * chunks drain behind it */
+	CHECK(inject_v1_data(&ctx, 0x1002, (const BYTE*)"b", 1));
+	const size_t budgeted = (32767ull * 1232ull) / chunkSize;
+	CHECK(budgeted < count);
+	CHECK(Stream_GetPosition(ctx.delivered) == 2 + budgeted * chunkSize);
+
+	/* the dropped chunks come back and complete the stream, the budget drained by then */
+	for (size_t x = budgeted; x < count; x++)
+		CHECK(inject_v1_data(&ctx, (UINT32)(0x1003 + x), payload, chunkSize));
+	CHECK(Stream_GetPosition(ctx.delivered) == 2 + count * chunkSize);
+	CHECK(rdpudp_get_state(ctx.udp) == RDPUDP_STATE_ESTABLISHED);
 	rc = TRUE;
 fail:
 	ctx_free(&ctx);
@@ -2430,6 +2583,10 @@ static const TestCase cases[] = {
 	  dummy_packets_are_acknowledged_but_not_delivered },
 	{ "retransmission_is_reordered_back_into_the_stream",
 	  retransmission_is_reordered_back_into_the_stream },
+	{ "chunks_behind_a_gap_are_bounded_in_total_bytes",
+	  chunks_behind_a_gap_are_bounded_in_total_bytes },
+	{ "v2_chunks_behind_a_gap_are_bounded_in_total_bytes",
+	  v2_chunks_behind_a_gap_are_bounded_in_total_bytes },
 	{ "ack_of_acks_advances_the_window_without_touching_the_stream",
 	  ack_of_acks_advances_the_window_without_touching_the_stream },
 	{ "ack_of_acks_on_its_own_is_answered", ack_of_acks_on_its_own_is_answered },
