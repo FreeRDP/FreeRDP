@@ -54,6 +54,9 @@
 WINPR_ATTR_NODISCARD
 static UINT32 x11_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors);
 static int x11_shadow_subsystem_uninit(rdpShadowSubsystem* sub);
+static void x11_shadow_xshm_uninit(x11ShadowSubsystem* subsystem);
+WINPR_ATTR_NODISCARD
+static int x11_shadow_xshm_init(x11ShadowSubsystem* subsystem);
 
 #ifdef WITH_PAM
 
@@ -1101,12 +1104,15 @@ static int x11_shadow_blend_cursor(x11ShadowSubsystem* subsystem)
 #endif
 
 WINPR_ATTR_NODISCARD
-static BOOL x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
+static int x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 {
-	XWindowAttributes attr;
+	XWindowAttributes attr = WINPR_C_ARRAY_INIT;
 	XLockDisplay(subsystem->display);
-	XGetWindowAttributes(subsystem->display, subsystem->root_window, &attr);
+	const Status rc = XGetWindowAttributes(subsystem->display, subsystem->root_window, &attr);
 	XUnlockDisplay(subsystem->display);
+
+	if (rc == 0)
+		return -1;
 
 	if (attr.width != (INT64)subsystem->width || attr.height != (INT64)subsystem->height)
 	{
@@ -1115,7 +1121,7 @@ static BOOL x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 		/* Screen size changed. Refresh monitor definitions and trigger screen resize */
 		subsystem->common.numMonitors = x11_shadow_enum_monitors(subsystem->common.monitors, 16);
 		if (!shadow_screen_resize(subsystem->common.server->screen))
-			return FALSE;
+			return -1;
 
 		WINPR_ASSERT(attr.width > 0);
 		WINPR_ASSERT(attr.height > 0);
@@ -1128,10 +1134,20 @@ static BOOL x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 		virtualScreen->right = attr.width - 1;
 		virtualScreen->bottom = attr.height - 1;
 		virtualScreen->flags = 1;
-		return TRUE;
+
+		/* The shared-memory pixmap and image are sized for the old root
+		 * window. Recreate them before the next capture; if that fails the
+		 * capture loop can still use the XGetImage fallback. */
+		if (subsystem->use_xshm)
+		{
+			x11_shadow_xshm_uninit(subsystem);
+			if (x11_shadow_xshm_init(subsystem) < 0)
+				subsystem->use_xshm = FALSE;
+		}
+		return 1;
 	}
 
-	return FALSE;
+	return 0;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1996,6 +2012,7 @@ fail:
 
 static void x11_shadow_capture_thread_stop(x11ShadowSubsystem* subsystem)
 {
+	WINPR_ASSERT(subsystem);
 	if (subsystem->stopEvent)
 		(void)SetEvent(subsystem->stopEvent);
 
