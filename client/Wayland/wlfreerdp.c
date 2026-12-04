@@ -756,6 +756,17 @@ BOOL wlf_copy_image(const void* src, size_t srcStride, size_t srcWidth, size_t s
 	return rc;
 }
 
+/* Scale with the exact ratio: a factor rounded to an integer is 0 as soon as
+ * the window is less than half the size of the remote desktop. */
+static UINT32 wlf_scale_value(UINT32 value, INT32 numerator, INT32 denominator)
+{
+	WINPR_ASSERT(numerator > 0);
+	WINPR_ASSERT(denominator > 0);
+
+	const UINT64 scaled = (1ULL * value * (UINT32)numerator) / (UINT32)denominator;
+	return (UINT32)MIN(scaled, UINT32_MAX);
+}
+
 BOOL wlf_scale_coordinates(rdpContext* context, UINT32* px, UINT32* py, BOOL fromLocalToRDP)
 {
 	wlfContext* wlf = (wlfContext*)context;
@@ -778,18 +789,18 @@ BOOL wlf_scale_coordinates(rdpContext* context, UINT32* px, UINT32* py, BOOL fro
 	if (rc != UWAC_SUCCESS)
 		return FALSE;
 
-	const double sx = 1.0 * geometry.width / (double)gdi->width;
-	const double sy = 1.0 * geometry.height / (double)gdi->height;
+	if ((geometry.width <= 0) || (geometry.height <= 0) || (gdi->width <= 0) || (gdi->height <= 0))
+		return FALSE;
 
 	if (!fromLocalToRDP)
 	{
-		*px *= (UINT32)lround(sx);
-		*py *= (UINT32)lround(sy);
+		*px = wlf_scale_value(*px, geometry.width, gdi->width);
+		*py = wlf_scale_value(*py, geometry.height, gdi->height);
 	}
 	else
 	{
-		*px /= (UINT32)lround(sx);
-		*py /= (UINT32)lround(sy);
+		*px = wlf_scale_value(*px, gdi->width, geometry.width);
+		*py = wlf_scale_value(*py, gdi->height, geometry.height);
 	}
 
 	return TRUE;
