@@ -71,8 +71,10 @@ static UINT rdpsnd_server_send_formats(RdpsndServerContext* context)
 	Stream_Write_UINT16(s, 0); /* wDGramPort */
 	Stream_Write_UINT16(
 	    s, WINPR_ASSERTING_INT_CAST(uint16_t, context->num_server_formats)); /* wNumberOfFormats */
-	Stream_Write_UINT8(s, context->block_no);        /* cLastBlockConfirmed */
-	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX); /* wVersion */
+	/* cLastBlockConfirmed is the value before the next audio block. block_no is the
+	 * next block to send, so report its predecessor (modulo 256). */
+	Stream_Write_UINT8(s, (UINT8)(context->block_no - 1)); /* cLastBlockConfirmed */
+	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX);        /* wVersion */
 	Stream_Write_UINT8(s, 0);                        /* bPad */
 
 	for (size_t i = 0; i < context->num_server_formats; i++)
