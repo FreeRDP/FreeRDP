@@ -517,6 +517,11 @@ UINT tsmf_ifman_update_geometry_info(TSMF_IFMAN* ifman)
 
 	Stream_Seek(ifman->input, 16);
 	Stream_Read_UINT32(ifman->input, numGeometryInfo);
+	/* GeometryInfo must hold the 28 bytes read below and be contained in the message */
+	if (numGeometryInfo < 28)
+		return ERROR_INVALID_DATA;
+	if (!Stream_CheckAndLogRequiredLength(TAG, ifman->input, numGeometryInfo))
+		return ERROR_INVALID_DATA;
 	pos = Stream_GetPosition(ifman->input);
 	Stream_Seek(ifman->input, 12); /* VideoWindowId (8 bytes), VideoWindowState (4 bytes) */
 	Stream_Read_UINT32(ifman->input, Width);
