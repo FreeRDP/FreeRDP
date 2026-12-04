@@ -158,15 +158,18 @@ static BOOL cl_kernel_set_sources(primitives_cl_kernel* ctx, const BYTE* WINPR_R
 	return TRUE;
 }
 
-static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, UINT32 dstStep)
+static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, BYTE* WINPR_RESTRICT pDst,
+                                      UINT32 dstStep)
 {
 
 	WINPR_ASSERT(ctx);
+	WINPR_ASSERT(pDst);
 
 	ctx->dstStep = dstStep;
 	const size_t size = cl_plane_size(dstStep, 4ull * ctx->roi.width, ctx->roi.height);
 	cl_int ret = CL_INVALID_VALUE;
-	ctx->dstObj = clCreateBuffer(ctx->cl->context, CL_MEM_WRITE_ONLY, size, nullptr, &ret);
+	ctx->dstObj = clCreateBuffer(ctx->cl->context, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, size,
+	                             pDst, &ret);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to create dest obj");
@@ -239,7 +242,7 @@ static pstatus_t opencl_YUVToRGB(const char* kernelName, const BYTE* WINPR_RESTR
 	if (!cl_kernel_set_sources(ctx, pSrc, srcStep, chromaWidth, chromaHeight))
 		goto fail;
 
-	if (!cl_kernel_set_destination(ctx, dstStep))
+	if (!cl_kernel_set_destination(ctx, pDst, dstStep))
 		goto fail;
 
 	if (!cl_kernel_process(ctx, pDst))
@@ -419,27 +422,19 @@ static pstatus_t opencl_YUV420ToRGB_8u_P3AC4R(const BYTE* WINPR_RESTRICT pSrc[3]
 
 	switch (DstFormat)
 	{
+		case PIXEL_FORMAT_XBGR32:
 		case PIXEL_FORMAT_ABGR32:
 			kernel_name = "yuv420_to_abgr_1b";
 			break;
-		case PIXEL_FORMAT_XBGR32:
-			kernel_name = "yuv420_to_xbgr_1b";
-			break;
 		case PIXEL_FORMAT_RGBX32:
+		case PIXEL_FORMAT_RGBA32:
 			kernel_name = "yuv420_to_rgba_1b";
 			break;
-		case PIXEL_FORMAT_RGBA32:
-			kernel_name = "yuv420_to_rgbx_1b";
-			break;
+		case PIXEL_FORMAT_BGRX32:
 		case PIXEL_FORMAT_BGRA32:
 			kernel_name = "yuv420_to_bgra_1b";
 			break;
-		case PIXEL_FORMAT_BGRX32:
-			kernel_name = "yuv420_to_bgrx_1b";
-			break;
 		case PIXEL_FORMAT_XRGB32:
-			kernel_name = "yuv420_to_xrgb_1b";
-			break;
 		case PIXEL_FORMAT_ARGB32:
 			kernel_name = "yuv420_to_argb_1b";
 			break;
@@ -464,27 +459,19 @@ static pstatus_t opencl_YUV444ToRGB_8u_P3AC4R(const BYTE* WINPR_RESTRICT pSrc[3]
 
 	switch (DstFormat)
 	{
+		case PIXEL_FORMAT_XBGR32:
 		case PIXEL_FORMAT_ABGR32:
 			kernel_name = "yuv444_to_abgr_1b";
 			break;
-		case PIXEL_FORMAT_XBGR32:
-			kernel_name = "yuv444_to_xbgr_1b";
-			break;
 		case PIXEL_FORMAT_RGBX32:
+		case PIXEL_FORMAT_RGBA32:
 			kernel_name = "yuv444_to_rgba_1b";
 			break;
-		case PIXEL_FORMAT_RGBA32:
-			kernel_name = "yuv444_to_rgbx_1b";
-			break;
+		case PIXEL_FORMAT_BGRX32:
 		case PIXEL_FORMAT_BGRA32:
 			kernel_name = "yuv444_to_bgra_1b";
 			break;
-		case PIXEL_FORMAT_BGRX32:
-			kernel_name = "yuv444_to_bgrx_1b";
-			break;
 		case PIXEL_FORMAT_XRGB32:
-			kernel_name = "yuv444_to_xrgb_1b";
-			break;
 		case PIXEL_FORMAT_ARGB32:
 			kernel_name = "yuv444_to_argb_1b";
 			break;
