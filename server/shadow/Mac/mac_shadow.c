@@ -1707,13 +1707,23 @@ static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem, rdpShadowCl
 	WINPR_ASSERT(mac);
 	WINPR_ASSERT(client);
 
+	/* the client is remembered, not only counted: mayInteract can change until it
+	 * leaves, and the disconnect must undo exactly what is done here */
 	if (mac->resize && client->mayInteract)
 	{
+		BOOL counted = FALSE;
 		EnterCriticalSection(&mac->clientLock);
-		mac->interactive++;
-		mac->sizeClient = client;
+		if (ArrayList_Append(mac->interactive, client))
+		{
+			mac->sizeClient = client;
+			counted = TRUE;
+		}
 		LeaveCriticalSection(&mac->clientLock);
-		mac_shadow_follow_client(mac, client);
+
+		if (counted)
+			mac_shadow_follow_client(mac, client);
+		else
+			WLog_WARN(TAG, "cannot follow the size of a client: out of memory");
 	}
 
 	EnterCriticalSection(&mac->clientLock);
@@ -1751,16 +1761,17 @@ static void mac_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpShado
 		(void)IOPMAssertionRelease(mac->awake);
 		mac->awake = kIOPMNullAssertionID;
 	}
-	if (mac->resize && client->mayInteract)
+	if (mac->resize)
 	{
 		/* the size stays with the clients still there; the last one gives the display
-		 * its own mode back */
+		 * its own mode back. Whether this one was counted is not told by
+		 * client->mayInteract: it can have been changed since it connected. */
 		if (mac->sizeClient == client)
 			mac->sizeClient = nullptr;
-		if (mac->interactive > 0)
+		if (ArrayList_Contains(mac->interactive, client))
 		{
-			mac->interactive--;
-			restore = (mac->interactive == 0);
+			(void)ArrayList_Remove(mac->interactive, client);
+			restore = (ArrayList_Count(mac->interactive) == 0);
 		}
 	}
 	LeaveCriticalSection(&mac->clientLock);
@@ -1806,6 +1817,7 @@ static void mac_shadow_subsystem_free(rdpShadowSubsystem* subsystem)
 	if (mac->awake != kIOPMNullAssertionID)
 		(void)IOPMAssertionRelease(mac->awake);
 	region16_uninit(&mac->pending);
+	ArrayList_Free(mac->interactive);
 	DeleteCriticalSection(&mac->clientLock);
 	DeleteCriticalSection(&mac->frameLock);
 	if (mac->frameEvent)
@@ -1839,10 +1851,12 @@ static rdpShadowSubsystem* mac_shadow_subsystem_new(void)
 		return nullptr;
 	}
 
+	/* under clientLock, so not synchronized itself */
+	mac->interactive = ArrayList_New(FALSE);
 	mac->frameEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 	mac->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 	mac->lostEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-	if (!mac->frameEvent || !mac->stopEvent || !mac->lostEvent)
+	if (!mac->interactive || !mac->frameEvent || !mac->stopEvent || !mac->lostEvent)
 	{
 		mac_shadow_subsystem_free(&mac->common);
 		return nullptr;
