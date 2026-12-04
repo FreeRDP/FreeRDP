@@ -7,6 +7,9 @@ on:
   schedule:
     - cron: '30 5 * * SUN'
 
+permissions:
+  contents: read
+
 concurrency:
   # A newer commit cancels the older in-progress run of the same PR.
   # Other events (pushes, tags, schedules, manual runs) get a unique group and are never cancelled.
