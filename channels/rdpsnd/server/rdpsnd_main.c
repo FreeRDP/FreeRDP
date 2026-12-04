@@ -74,8 +74,8 @@ static UINT rdpsnd_server_send_formats(RdpsndServerContext* context)
 	/* cLastBlockConfirmed is the value before the next audio block. block_no is the
 	 * next block to send, so report its predecessor (modulo 256). */
 	Stream_Write_UINT8(s, (UINT8)(context->block_no - 1)); /* cLastBlockConfirmed */
-	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX);        /* wVersion */
-	Stream_Write_UINT8(s, 0);                        /* bPad */
+	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX);       /* wVersion */
+	Stream_Write_UINT8(s, 0);                              /* bPad */
 
 	for (size_t i = 0; i < context->num_server_formats; i++)
 	{
@@ -555,11 +555,14 @@ static UINT rdpsnd_server_training(RdpsndServerContext* context, UINT16 timestam
  * Not an Opus packet: it has no frame sync, every byte after it is taken as
  * part of it, and with zeros there it no longer decodes (the client echoes
  * back the alignment the server offered, which may well be more than 1). */
-static BOOL rdpsnd_server_align_wave_pdu(wStream* s, const AUDIO_FORMAT* format)
+static BOOL rdpsnd_server_align_wave_pdu(wStream* s, size_t payloadOffset,
+                                         const AUDIO_FORMAT* format)
 {
-	size_t size = 0;
 	Stream_SealLength(s);
-	size = Stream_Length(s);
+	const size_t end = Stream_Length(s);
+	if (end < payloadOffset)
+		return FALSE;
+	const size_t size = end - payloadOffset;
 
 	WINPR_ASSERT(format);
 	const UINT32 alignment = format->nBlockAlign;
@@ -617,7 +620,7 @@ static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16
 		return ERROR_INTERNAL_ERROR;
 
 	/* Set stream size */
-	if (!rdpsnd_server_align_wave_pdu(s, format))
+	if (!rdpsnd_server_align_wave_pdu(s, start, format))
 		return ERROR_INTERNAL_ERROR;
 
 	const size_t end = Stream_GetPosition(s);
@@ -711,6 +714,7 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT32(s, audioTimeStamp);   /* dwAudioTimeStamp */
+	const size_t start = Stream_GetPosition(s);
 
 	if (encoded)
 	{
@@ -732,7 +736,7 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 
 		EnterCriticalSection(&context->priv->lock);
 		const AUDIO_FORMAT* format = &context->client_formats[formatNo];
-		const BOOL rc = rdpsnd_server_align_wave_pdu(s, format);
+		const BOOL rc = rdpsnd_server_align_wave_pdu(s, start, format);
 		LeaveCriticalSection(&context->priv->lock);
 		if (!rc)
 		{
