@@ -727,7 +727,7 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 	varPropertyValue.vt = VT_I4;
 	// varPropertyValue.intVal = 0; // AF_UNSPEC
 	varPropertyValue.intVal = 2; // AF_INET
-	// varPropertyValue.intVal = 23; // AF_INET6
+	                             // varPropertyValue.intVal = 23; // AF_INET6
 #endif
 	hr = subsystem->pSessionProperties->lpVtbl->put_Property(subsystem->pSessionProperties,
 	                                                         bstrPropertyName, varPropertyValue);
@@ -840,6 +840,14 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 
 int win_shadow_wds_uninit(winShadowSubsystem* subsystem)
 {
+	/* Stop and free the loopback client before tearing down the WDS session,
+	 * window and events it depends on. */
+	if (subsystem->shw)
+	{
+		win_shadow_rdp_uninit(subsystem);
+		subsystem->shw = nullptr;
+	}
+
 	if (subsystem->pSharingSession)
 	{
 		subsystem->pSharingSession->lpVtbl->Close(subsystem->pSharingSession);
@@ -893,12 +901,6 @@ int win_shadow_wds_uninit(winShadowSubsystem* subsystem)
 	{
 		DestroyWindow(subsystem->hWnd);
 		subsystem->hWnd = nullptr;
-	}
-
-	if (subsystem->shw)
-	{
-		win_shadow_rdp_uninit(subsystem);
-		subsystem->shw = nullptr;
 	}
 
 	return 1;

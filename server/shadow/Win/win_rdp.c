@@ -80,8 +80,11 @@ static BOOL shw_end_paint(rdpContext* context)
 	}
 
 	(void)SetEvent(subsystem->RdpUpdateEnterEvent);
-	(void)WaitForSingleObject(subsystem->RdpUpdateLeaveEvent, INFINITE);
-	(void)ResetEvent(subsystem->RdpUpdateLeaveEvent);
+
+	HANDLE events[2] = { subsystem->RdpUpdateLeaveEvent, subsystem->RdpUpdateCancelEvent };
+	const DWORD status = WaitForMultipleObjects(ARRAYSIZE(events), events, FALSE, INFINITE);
+	if (status == WAIT_OBJECT_0)
+		(void)ResetEvent(subsystem->RdpUpdateLeaveEvent);
 	return TRUE;
 }
 
@@ -240,7 +243,10 @@ static DWORD WINAPI shw_client_thread(LPVOID arg)
 		}
 	}
 
-	freerdp_free(instance);
+	/* freerdp_disconnect also cleans up a partially established connection after
+	 * freerdp_connect failed, as the other client loops do. */
+	(void)freerdp_disconnect(instance);
+
 	ExitThread(0);
 	return 0;
 }
@@ -275,9 +281,7 @@ static int shw_freerdp_client_start(rdpContext* context)
 
 static int shw_freerdp_client_stop(rdpContext* context)
 {
-	shwContext* shw = (shwContext*)context;
-	(void)SetEvent(shw->StopEvent);
-	return 0;
+	return freerdp_client_common_stop(context);
 }
 
 static BOOL shw_freerdp_client_new(freerdp* instance, rdpContext* context)
@@ -290,9 +294,6 @@ static BOOL shw_freerdp_client_new(freerdp* instance, rdpContext* context)
 
 	shw = (shwContext*)instance->context;
 	WINPR_ASSERT(shw);
-
-	if (!(shw->StopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr)))
-		return FALSE;
 
 	instance->LoadChannels = freerdp_client_load_channels;
 	instance->PreConnect = shw_pre_connect;
@@ -388,7 +389,8 @@ static BOOL shw_freerdp_client_new(freerdp* instance, rdpContext* context)
 
 static void shw_freerdp_client_free(freerdp* instance, rdpContext* context)
 {
-	shwContext* shw = (shwContext*)instance->context;
+	WINPR_UNUSED(context);
+	gdi_free(instance);
 }
 
 int shw_RdpClientEntry(RDP_CLIENT_ENTRY_POINTS* pEntryPoints)
@@ -421,6 +423,9 @@ int win_shadow_rdp_init(winShadowSubsystem* subsystem)
 	if (!(subsystem->RdpUpdateLeaveEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr)))
 		goto fail_leave_event;
 
+	if (!(subsystem->RdpUpdateCancelEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr)))
+		goto fail_cancel_event;
+
 	if (!(context = freerdp_client_context_new(&clientEntryPoints)))
 		goto fail_context;
 
@@ -429,7 +434,11 @@ int win_shadow_rdp_init(winShadowSubsystem* subsystem)
 	subsystem->shw->subsystem = subsystem;
 	return 1;
 fail_context:
+	(void)CloseHandle(subsystem->RdpUpdateCancelEvent);
+	subsystem->RdpUpdateCancelEvent = nullptr;
+fail_cancel_event:
 	(void)CloseHandle(subsystem->RdpUpdateLeaveEvent);
+	subsystem->RdpUpdateLeaveEvent = nullptr;
 fail_leave_event:
 	(void)CloseHandle(subsystem->RdpUpdateEnterEvent);
 fail_enter_event:
@@ -456,6 +465,33 @@ int win_shadow_rdp_stop(winShadowSubsystem* subsystem)
 
 int win_shadow_rdp_uninit(winShadowSubsystem* subsystem)
 {
-	win_shadow_rdp_stop(subsystem);
+	shwContext* shw = subsystem->shw;
+	if (!shw)
+		return 1;
+
+	/* EndPaint can be waiting for the capture thread to consume a frame.
+	 * Cancel that handshake before joining the client thread: during shutdown
+	 * the capture thread may already have exited and never signal leave again. */
+	if (subsystem->RdpUpdateCancelEvent)
+		(void)SetEvent(subsystem->RdpUpdateCancelEvent);
+	(void)win_shadow_rdp_stop(subsystem);
+	freerdp_client_context_free((rdpContext*)shw);
+	subsystem->shw = nullptr;
+
+	if (subsystem->RdpUpdateCancelEvent)
+	{
+		(void)CloseHandle(subsystem->RdpUpdateCancelEvent);
+		subsystem->RdpUpdateCancelEvent = nullptr;
+	}
+	if (subsystem->RdpUpdateLeaveEvent)
+	{
+		(void)CloseHandle(subsystem->RdpUpdateLeaveEvent);
+		subsystem->RdpUpdateLeaveEvent = nullptr;
+	}
+	if (subsystem->RdpUpdateEnterEvent)
+	{
+		(void)CloseHandle(subsystem->RdpUpdateEnterEvent);
+		subsystem->RdpUpdateEnterEvent = nullptr;
+	}
 	return 1;
 }
