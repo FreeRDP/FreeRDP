@@ -117,14 +117,18 @@ static BOOL channel_bridge_send(CHANNEL_OPEN_DATA* pChannelOpenData, const CHANN
 	WINPR_ASSERT(ret);
 
 	rdpChannels* channels = pChannelOpenData->channels;
-	EnterCriticalSection(&pChannelOpenData->dataLock);
+
 	EnterCriticalSection(&channels->channelsLock);
+	EnterCriticalSection(&pChannelOpenData->dataLock);
+
 	struct rdp_channel_bridge* bridge = pChannelOpenData->bridge;
 	const BOOL tunneled = pChannelOpenData->tunneled;
 	if (bridge)
 		(void)InterlockedIncrement(&bridge->refs);
-	LeaveCriticalSection(&channels->channelsLock);
+
 	LeaveCriticalSection(&pChannelOpenData->dataLock);
+	LeaveCriticalSection(&channels->channelsLock);
+
 	if (!bridge)
 	{
 		if (!tunneled)
@@ -653,6 +657,7 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
                                            size_t dataSize, UINT32 flags, size_t totalSize,
                                            BOOL fromBridge)
 {
+	BOOL rc = FALSE;
 	union
 	{
 		const BYTE* pcb;
@@ -682,6 +687,7 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 		return FALSE;
 	}
 
+	EnterCriticalSection(&channels->channelsLock);
 	rdpMcsChannel* channel = nullptr;
 	for (UINT32 index = 0; index < mcs->channelCount; index++)
 	{
@@ -695,9 +701,7 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 	}
 
 	if (!channel)
-	{
-		return FALSE;
-	}
+		goto out;
 
 	CHANNEL_OPEN_DATA* pChannelOpenData =
 	    freerdp_channels_find_channel_open_data_by_name(channels, channel->Name);
@@ -715,7 +719,8 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 	if (pChannelOpenData->tunneled && !fromBridge)
 	{
 		LeaveCriticalSection(&pChannelOpenData->dataLock);
-		return TRUE;
+		rc = TRUE;
+		goto out;
 	}
 #else
 	WINPR_UNUSED(fromBridge);
@@ -742,7 +747,13 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 #if defined(WITH_RDPEUDP)
 	LeaveCriticalSection(&pChannelOpenData->dataLock);
 #endif
-	return TRUE;
+
+	rc = TRUE;
+
+out:
+
+	LeaveCriticalSection(&channels->channelsLock);
+	return rc;
 }
 
 BOOL freerdp_channels_data(freerdp* instance, UINT16 channelId, const BYTE* cdata, size_t dataSize,
@@ -811,8 +822,8 @@ BOOL freerdp_channels_set_static_bridge(freerdp* instance, const char* name,
 
 	struct rdp_channel_bridge* old = nullptr;
 	BOOL found = FALSE;
-	EnterCriticalSection(&pChannelOpenData->dataLock);
 	EnterCriticalSection(&channels->channelsLock);
+	EnterCriticalSection(&pChannelOpenData->dataLock);
 	CHANNEL_OPEN_DATA* current = freerdp_channels_find_channel_open_data_by_name(channels, name);
 	if (current == pChannelOpenData)
 	{
@@ -827,8 +838,8 @@ BOOL freerdp_channels_set_static_bridge(freerdp* instance, const char* name,
 				pChannelOpenData->tunneled = TRUE;
 		}
 	}
-	LeaveCriticalSection(&channels->channelsLock);
 	LeaveCriticalSection(&pChannelOpenData->dataLock);
+	LeaveCriticalSection(&channels->channelsLock);
 
 	if (!found)
 	{
