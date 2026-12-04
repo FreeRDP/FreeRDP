@@ -315,6 +315,7 @@ static void rdpsnd_alsa_close(rdpsndDevicePlugin* device)
 	if (!alsa)
 		return;
 
+	rdpsnd_alsa_pcm_close(alsa);
 	rdpsnd_alsa_close_mixer(alsa);
 }
 
