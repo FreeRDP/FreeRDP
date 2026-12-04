@@ -934,6 +934,16 @@ SdlWindow::SdlWindow(SDL_Window* parent, const SDL_Rect& rect, bool transparent,
 	/* Hidden until first paint, like the app constructor. */
 	SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
 
+	auto isHighDpi = true;
+	if (parent)
+	{
+		auto flags = SDL_GetWindowFlags(parent);
+		if ((flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) != 0)
+			isHighDpi = true;
+	}
+
+	SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, isHighDpi);
+
 	_window = SDL_CreateWindowWithProperties(props);
 	SDL_DestroyProperties(props);
 	if (_window)
