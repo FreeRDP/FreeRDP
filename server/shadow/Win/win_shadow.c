@@ -31,6 +31,7 @@
 #include "win_shadow.h"
 #include "win_sas.h"
 #include "win_audio.h"
+#include "../shadow_input.h"
 
 #if defined(CHANNEL_CLIPRDR_SERVER)
 #include "win_shadow_cliprdr.h"
@@ -195,10 +196,78 @@ static void win_shadow_send_sas(void)
 	(void)CloseHandle(event);
 }
 
+typedef struct
+{
+	UINT32 flag;
+	UINT16 vk;
+} WIN_SHADOW_TOGGLE_KEY;
+
+static const WIN_SHADOW_TOGGLE_KEY win_shadow_toggle_keys[] = {
+	{ KBD_SYNC_SCROLL_LOCK, VK_SCROLL },
+	{ KBD_SYNC_NUM_LOCK, VK_NUMLOCK },
+	{ KBD_SYNC_CAPS_LOCK, VK_CAPITAL },
+	{ KBD_SYNC_KANA_LOCK, VK_KANA },
+};
+
+/* Toggle keys change state on a key press: inject one full press, never a
+ * plain key-down (which would leave the key pressed on the desktop). */
+static void win_shadow_input_tap_toggle_key(UINT16 vk)
+{
+	INPUT events[2] = WINPR_C_ARRAY_INIT;
+	const UINT count = (UINT)ARRAYSIZE(events);
+
+	for (UINT x = 0; x < count; x++)
+	{
+		KEYBDINPUT* ki =
+#if defined(NONAMELESSUNION)
+		    &events[x].u.ki;
+#else
+		    &events[x].ki;
+#endif
+
+		events[x].type = INPUT_KEYBOARD;
+		ki->wVk = vk;
+		ki->dwFlags = (x == 0) ? 0 : KEYEVENTF_KEYUP;
+	}
+
+	const UINT sent = SendInput(count, events, sizeof(INPUT));
+	if (sent != count)
+		WLog_WARN(TAG,
+		          "keyboard synchronize: SendInput inserted %u of %u events (0x%08lX), "
+		          "the rest are dropped",
+		          sent, count, GetLastError());
+}
+
 static BOOL win_shadow_input_synchronize_event(rdpShadowSubsystem* subsystem,
                                                rdpShadowClient* client, UINT32 flags)
 {
-	WLog_WARN(TAG, "TODO: Implement!");
+	UINT32 localState = 0;
+
+	(void)subsystem;
+	(void)client;
+	(void)win_shadow_follow_input_desktop();
+
+	for (size_t x = 0; x < ARRAYSIZE(win_shadow_toggle_keys); x++)
+	{
+		const WIN_SHADOW_TOGGLE_KEY* key = &win_shadow_toggle_keys[x];
+		if ((GetKeyState(key->vk) & 1) != 0)
+			localState |= key->flag;
+	}
+
+	const UINT32 diff = shadow_input_toggle_key_diff(flags, localState);
+	if (diff == 0)
+		return TRUE;
+
+	WLog_DBG(TAG,
+	         "synchronize toggle keys: client 0x%08" PRIx32 ", local 0x%08" PRIx32
+	         ", changing 0x%08" PRIx32,
+	         flags, localState, diff);
+	for (size_t x = 0; x < ARRAYSIZE(win_shadow_toggle_keys); x++)
+	{
+		const WIN_SHADOW_TOGGLE_KEY* key = &win_shadow_toggle_keys[x];
+		if ((diff & key->flag) != 0)
+			win_shadow_input_tap_toggle_key(key->vk);
+	}
 	return TRUE;
 }
 
