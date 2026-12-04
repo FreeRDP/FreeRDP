@@ -183,6 +183,8 @@ if(WITH_RDPEUDP)
     rdpemt.c
     rdpemt.h
     udplistener.h
+    stun.c
+    stun.h
   )
   if(WITH_RDPEUDP_SERVER)
     list(
