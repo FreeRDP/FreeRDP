@@ -53,3 +53,7 @@ installwithrpath(
 )
 
 set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "Server/Common")
+
+if(BUILD_TESTING AND CHANNEL_ENCOMSP_SERVER)
+  add_subdirectory(test)
+endif()
