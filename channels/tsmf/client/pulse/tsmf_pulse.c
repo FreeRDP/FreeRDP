@@ -301,9 +301,14 @@ static BOOL tsmf_pulse_set_format(ITSMFAudioDevice* audio, UINT32 sample_rate, U
 	TSMFPulseAudioDevice* pulse = (TSMFPulseAudioDevice*)audio;
 	DEBUG_TSMF("sample_rate %" PRIu32 " channels %" PRIu32 " bits_per_sample %" PRIu32 "",
 	           sample_rate, channels, bits_per_sample);
-	pulse->sample_spec.rate = sample_rate;
 
-	WINPR_ASSERT(channels <= UINT8_MAX);
+	if ((channels < 1) || (channels > PA_CHANNELS_MAX))
+	{
+		WLog_ERR(TAG, "unsupported number of channels %" PRIu32 "", channels);
+		return FALSE;
+	}
+
+	pulse->sample_spec.rate = sample_rate;
 	pulse->sample_spec.channels = (uint8_t)channels;
 	pulse->sample_spec.format = PA_SAMPLE_S16LE;
 	return tsmf_pulse_open_stream(pulse);
