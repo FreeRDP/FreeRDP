@@ -1515,6 +1515,9 @@ void cliprdr_server_context_free(CliprdrServerContext* context)
 	if (!context)
 		return;
 
+	if (context->handle)
+		(void)cliprdr_server_stop(context);
+
 	free(context->handle);
 	free(context);
 }
