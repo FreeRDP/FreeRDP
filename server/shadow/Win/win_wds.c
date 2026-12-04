@@ -25,6 +25,7 @@
 #include "win_rdp.h"
 
 #include "win_wds.h"
+#include "win_wds_port.h"
 
 /**
  * Windows Desktop Sharing API:
@@ -679,12 +680,8 @@ static int win_shadow_wds_init_inner(winShadowSubsystem* subsystem)
 		return -1;
 	}
 
-	/* Several shadow servers may run on one host. Deriving the loopback endpoint
-	 * from the public server port keeps their RDPSessions apart; the range stays
-	 * below the ephemeral port range. */
-	long wdsPort = 40000;
-	if (subsystem->base.server)
-		wdsPort += (long)(subsystem->base.server->port % 5000);
+	const DWORD serverPort = subsystem->base.server ? subsystem->base.server->port : 0;
+	const long wdsPort = win_shadow_wds_port_id(serverPort);
 
 	bstrPropertyName = SysAllocString(L"PortId");
 #if defined(NONAMELESSUNION)
