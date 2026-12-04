@@ -837,6 +837,21 @@ BOOL rdp_server_accept_client_font_list_pdu(rdpRdp* rdp, wStream* s)
 	WINPR_ASSERT(rdp);
 	WINPR_ASSERT(s);
 
+	/* [MS-RDPBCGR] 1.3.1.1 Connection Sequence: the Font List PDU ends the connection
+	 * finalization and activates the peer. It must not be accepted before the capability
+	 * exchange and the preceding finalization PDUs were processed (or once already active) */
+	const CONNECTION_STATE state = rdp_get_state(rdp);
+	switch (state)
+	{
+		case CONNECTION_STATE_FINALIZATION_PERSISTENT_KEY_LIST: /* optional PDU was not sent */
+		case CONNECTION_STATE_FINALIZATION_FONT_LIST:
+			break;
+		default:
+			WLog_WARN(TAG, "Invalid state, got %s, expected %s", rdp_state_string(state),
+			          rdp_state_string(CONNECTION_STATE_FINALIZATION_FONT_LIST));
+			return FALSE;
+	}
+
 	if (!rdp_recv_client_font_list_pdu(s))
 		return FALSE;
 	rdp_finalize_set_flag(rdp, FINALIZE_CS_FONT_LIST_PDU);
