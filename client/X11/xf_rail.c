@@ -22,6 +22,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
+#include <X11/Xresource.h>
 
 #include <winpr/cast.h>
 #include <winpr/assert.h>
@@ -1516,6 +1517,7 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	rail->ServerMinMaxInfo = xf_rail_server_min_max_info;
 	rail->ServerLanguageBarInfo = xf_rail_server_language_bar_info;
 	rail->ServerGetAppIdResponse = xf_rail_server_get_appid_response;
+	xfc->railWindowContext = XUniqueContext();
 	xfc->railWindows = HashTable_New(TRUE);
 
 	if (!xfc->railWindows)
