@@ -502,6 +502,22 @@ static UINT cliprdr_server_receive_general_capability(CliprdrServerContext* cont
 	return CHANNEL_RC_OK;
 }
 
+/* The server implementation sets the feature flags in the context to the
+ * features it wants to use. A feature stays enabled only if the client
+ * announced it too, so a client that does not announce a feature (no general
+ * capability set, or no capability PDU at all) has all flags at their default
+ * of zero, which turns the server flags off. */
+static void cliprdr_server_clear_features(CliprdrServerContext* context)
+{
+	WINPR_ASSERT(context);
+
+	context->useLongFormatNames = FALSE;
+	context->streamFileClipEnabled = FALSE;
+	context->fileClipNoFilePaths = FALSE;
+	context->canLockClipData = FALSE;
+	context->hasHugeFileSupport = FALSE;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL cliprdr_capabilities_contain_capset(wLog* log, const CLIPRDR_CAPABILITIES* capabilities,
                                                 size_t capabilitiesSize,
@@ -541,6 +557,7 @@ static UINT cliprdr_server_receive_capabilities(CliprdrServerContext* context, w
 {
 	UINT error = ERROR_INVALID_DATA;
 	size_t cap_sets_size = 0;
+	BOOL generalCapabilitySeen = FALSE;
 	CLIPRDR_CAPABILITIES capabilities = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(context);
@@ -603,6 +620,7 @@ static UINT cliprdr_server_receive_capabilities(CliprdrServerContext* context, w
 		switch (capSet->capabilitySetType)
 		{
 			case CB_CAPSTYPE_GENERAL:
+				generalCapabilitySeen = TRUE;
 				error = cliprdr_server_receive_general_capability(
 				    context, s, WINPR_PACKED_ALIGN_CAST(CLIPRDR_GENERAL_CAPABILITY_SET*, capSet));
 				if (error)
@@ -622,7 +640,11 @@ static UINT cliprdr_server_receive_capabilities(CliprdrServerContext* context, w
 		}
 	}
 
+	if (!generalCapabilitySeen)
+		cliprdr_server_clear_features(context);
+
 	error = CHANNEL_RC_OK;
+	cliprdr->capabilitiesComplete = TRUE;
 	IFCALLRET(context->ClientCapabilities, error, context, &capabilities);
 out:
 	free(capabilities.capabilitySets);
@@ -1027,6 +1049,14 @@ static UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s
 		           header->dataLen);
 	}
 
+	if (!cliprdr->capabilitiesComplete && (header->msgType != CB_CLIP_CAPS))
+	{
+		/* The capabilities PDU is optional. A client that continues the
+		 * initialization sequence without it announces no optional features. */
+		cliprdr_server_clear_features(context);
+		cliprdr->capabilitiesComplete = TRUE;
+	}
+
 	const size_t start = Stream_GetPosition(s);
 	switch (header->msgType)
 	{
@@ -1411,6 +1441,8 @@ static UINT cliprdr_server_start(CliprdrServerContext* context)
 
 	if (cliprdr->Thread)
 		return ERROR_ALREADY_EXISTS;
+
+	cliprdr->capabilitiesComplete = FALSE;
 
 	if (!cliprdr->ChannelHandle)
 	{
