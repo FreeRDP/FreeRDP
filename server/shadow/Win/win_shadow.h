@@ -60,6 +60,7 @@ struct win_shadow_subsystem
 	HANDLE RdpUpdateEnterEvent;
 	HANDLE RdpUpdateLeaveEvent;
 	HANDLE RdpUpdateCancelEvent;
+	CRITICAL_SECTION wdsProducerLock;
 	rdpAssistanceFile* pAssistanceFile;
 	_IRDPSessionEvents* pSessionEvents;
 	IConnectionPoint* pConnectionPoint;
