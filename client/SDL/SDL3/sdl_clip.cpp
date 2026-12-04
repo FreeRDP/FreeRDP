@@ -641,13 +641,8 @@ uint32_t sdlClip::serverIdForMime(const std::string& mime)
 	if (mime_is_file(mime))
 		cmp = s_type_FileGroupDescriptorW;
 
-	for (auto& format : _serverFormats)
-	{
-		if (!format.formatName())
-			continue;
-		if (cmp == format.formatName())
-			return format.formatId();
-	}
+	if (const auto formatId = sdl_clip_format_selection::formatIdForName(_serverFormats, cmp))
+		return formatId;
 
 	if (mime_is_image(mime) || mime_is_bmp(mime))
 	{
@@ -662,10 +657,10 @@ uint32_t sdlClip::serverIdForMime(const std::string& mime)
 			    (mime_is_image(format.formatName()) || mime_is_bmp(format.formatName())))
 				named = format.formatId();
 		}
-		return named ? named : CF_DIB;
+		return named;
 	}
 	if (mime_is_text(mime))
-		return CF_UNICODETEXT;
+		return sdl_clip_format_selection::textFormat(_serverFormats);
 
 	return 0;
 }
@@ -1258,6 +1253,12 @@ const void* sdlClip::ClipDataCb(void* userdata, const char* mime_type, size_t* s
 		}
 
 		auto formatID = clip->serverIdForMime(mime_type);
+		if (formatID == 0)
+		{
+			WLog_Print(clip->_log, WLOG_DEBUG, "server did not announce a format for mime type %s",
+			           mime_type);
+			return nullptr;
+		}
 
 		/* Can we convert the data from existing formats in the clibpard? */
 		uint32_t fsize = 0;
@@ -1456,24 +1457,6 @@ bool ClipRequest::success() const
 void ClipRequest::setSuccess(bool status)
 {
 	_success = status;
-}
-
-CliprdrFormat::CliprdrFormat(uint32_t formatID, const char* formatName) : _formatID(formatID)
-{
-	if (formatName)
-		_formatName = formatName;
-}
-
-uint32_t CliprdrFormat::formatId() const
-{
-	return _formatID;
-}
-
-const char* CliprdrFormat::formatName() const
-{
-	if (_formatName.empty())
-		return nullptr;
-	return _formatName.c_str();
 }
 
 #if defined(__EMSCRIPTEN__)
