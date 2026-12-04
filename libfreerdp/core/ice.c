@@ -74,8 +74,13 @@
 #define TURN_MAX_SENDS 6
 #define TURN_MAX_REDIRECTS 3
 #define TURN_LIFETIME 600
-#define TURN_PERMISSION_REFRESH_MS 240000 /* permissions last 300 s */
-#define TURN_CHANNEL_REFRESH_MS 300000    /* channel bindings last 600 s */
+/* Permissions last 300 s and channel bindings 600 s (RFC 8656). A permission is refreshed with
+ * its own CreatePermission, also for a peer with a channel: a refresh that comes late, or a
+ * ChannelBind the relay does not answer, stops the relay forwarding at the 300 s mark. */
+#define TURN_PERMISSION_REFRESH_MS 120000
+#define TURN_CHANNEL_REFRESH_MS 240000
+#define TURN_MAX_REFRESH_MS 120000 /* allocation refresh, at most this far apart */
+#define TURN_REBIND_MS 5000        /* a new channel after a failed ChannelBind */
 
 /* RFC 8445 5.1.2.1 type preferences */
 #define ICE_TYPE_HOST 126
@@ -206,6 +211,7 @@ struct rdp_ice
 	size_t selectedBase;
 	size_t selectedPeer;
 	BOOL hostChecksSeen;
+	UINT64 rebindDue; /* the nominated pair lost its channel; 0 if it has one */
 	BOOL failed;
 	UINT32 dropped;
 
@@ -688,6 +694,8 @@ static iceTx* ice_tx_start(rdpIce* ice, ICE_TX_KIND kind, size_t turn, size_t ba
 		tx->turn = turn;
 		tx->base = base;
 		tx->peer = peer;
+		/* set before the first send: a Refresh with LIFETIME 0 frees the allocation */
+		tx->lifetime = (kind == ICE_TX_REFRESH) ? TURN_LIFETIME : 0;
 		if (kind == ICE_TX_CHECK)
 		{
 			tx->rto = ice->stunTimeoutMs;
@@ -1045,6 +1053,29 @@ static BOOL ice_check_gathering(rdpIce* ice)
 	return ice_gather_done(ice);
 }
 
+WINPR_ATTR_NODISCARD
+static UINT64 ice_refresh_interval(UINT32 lifetime)
+{
+	const UINT64 half = (UINT64)lifetime * 1000 / 2;
+	return (half > TURN_MAX_REFRESH_MS) ? TURN_MAX_REFRESH_MS : half;
+}
+
+/* A ChannelBind failed: the channel may be gone at the relay. Data goes out in Send
+ * indications, which only need the permission, and the nominated pair tries the same channel
+ * number again later (a relay refuses another number for a peer that still has one). What still
+ * comes on the channel is taken. */
+static void ice_channel_lost(rdpIce* ice, size_t t, size_t peer)
+{
+	icePeer* p = &ice->peers[peer];
+	p->channelBound[t] = FALSE;
+	if (ice->nominated && (ice->selectedBase == 1 + t) && (ice->selectedPeer == peer))
+	{
+		WLog_Print(ice->log, WLOG_WARN,
+		           "TURN %" PRIuz ": the nominated pair has no channel, using Send indications", t);
+		ice->rebindDue = ice_now() + TURN_REBIND_MS;
+	}
+}
+
 /* ---- TURN responses --------------------------------------------------------------------- */
 
 /* 401 and 438 carry the realm and nonce to (re)authenticate with. */
@@ -1130,6 +1161,7 @@ static BOOL ice_turn_error(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg, UI
 			WLog_Print(ice->log, WLOG_WARN,
 			           "TURN %" PRIuz ": ChannelBind for %s failed with %" PRIu16, tx->turn,
 			           ADDR(&ice->peers[tx->peer].addr), code);
+			ice_channel_lost(ice, tx->turn, tx->peer);
 			break;
 		case ICE_TX_REFRESH:
 		default:
@@ -1185,7 +1217,7 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 				turn->lifetime = TURN_LIFETIME;
 			if (turn->lifetime < 60)
 				turn->lifetime = 60;
-			turn->refreshDue = now + (UINT64)turn->lifetime * 1000 / 2;
+			turn->refreshDue = now + ice_refresh_interval(turn->lifetime);
 			turn->state = TURN_STATE_READY;
 			WLog_Print(ice->log, WLOG_INFO,
 			           "TURN %" PRIuz ": relayed %s, mapped %s, lifetime %" PRIu32 " s", tx->turn,
@@ -1193,12 +1225,20 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 			return TRUE;
 		}
 		case ICE_TX_REFRESH:
-			if (stun_get_attr_u32(msg, STUN_ATTR_LIFETIME, &turn->lifetime) &&
-			    (turn->lifetime >= 60))
-				turn->refreshDue = now + (UINT64)turn->lifetime * 1000 / 2;
-			else
-				turn->refreshDue = now + 30000;
-			WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": refreshed", tx->turn);
+			if (!stun_get_attr_u32(msg, STUN_ATTR_LIFETIME, &turn->lifetime))
+				turn->lifetime = TURN_LIFETIME;
+			if (turn->lifetime == 0)
+			{
+				WLog_Print(ice->log, WLOG_ERROR, "TURN %" PRIuz ": the relay freed the allocation",
+				           tx->turn);
+				turn->state = TURN_STATE_FAILED;
+				return TRUE;
+			}
+			turn->refreshDue =
+			    now + ice_refresh_interval((turn->lifetime < 60) ? 60 : turn->lifetime);
+			WLog_Print(ice->log, WLOG_DEBUG,
+			           "TURN %" PRIuz ": allocation refreshed, lifetime %" PRIu32 " s", tx->turn,
+			           turn->lifetime);
 			return TRUE;
 		case ICE_TX_PERMISSION:
 		{
@@ -1206,22 +1246,23 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 			const BOOL first = !peer->permission[tx->turn];
 			peer->permission[tx->turn] = TRUE;
 			peer->permissionDue[tx->turn] = now + TURN_PERMISSION_REFRESH_MS;
+			WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": permission for %s%s", tx->turn,
+			           ADDR(&peer->addr), first ? "" : " refreshed");
 			if (first)
-			{
-				WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": permission for %s", tx->turn,
-				           ADDR(&peer->addr));
 				ice_queue_check(ice, 1 + tx->turn, tx->peer);
-			}
 			return TRUE;
 		}
 		case ICE_TX_CHANNEL_BIND:
 		{
 			icePeer* peer = &ice->peers[tx->peer];
-			if (!peer->channelBound[tx->turn])
-				WLog_Print(ice->log, WLOG_INFO,
-				           "TURN %" PRIuz ": channel 0x%04" PRIx16 " bound to %s", tx->turn,
-				           peer->channel[tx->turn], ADDR(&peer->addr));
+			WLog_Print(ice->log, peer->channelBound[tx->turn] ? WLOG_DEBUG : WLOG_INFO,
+			           "TURN %" PRIuz ": channel 0x%04" PRIx16 " %s to %s", tx->turn,
+			           peer->channel[tx->turn],
+			           peer->channelBound[tx->turn] ? "still bound" : "bound", ADDR(&peer->addr));
 			peer->channelBound[tx->turn] = TRUE;
+			if (ice->nominated && (ice->selectedBase == 1 + tx->turn) &&
+			    (ice->selectedPeer == tx->peer))
+				ice->rebindDue = 0;
 			peer->channelDue[tx->turn] = now + TURN_CHANNEL_REFRESH_MS;
 			/* a channel binding installs the permission too */
 			peer->permission[tx->turn] = TRUE;
@@ -1389,7 +1430,7 @@ static BOOL ice_recv_turn(rdpIce* ice, size_t t, BYTE* data, size_t length, rdpI
 	{
 		for (size_t p = 0; p < ice->peerCount; p++)
 		{
-			if (ice->peers[p].channelBound[t] && (ice->peers[p].channel[t] == channel))
+			if (ice->peers[p].channel[t] == channel)
 				return ice_recv_peer(ice, 1 + t, &ice->peers[p].addr, &data[payload - data],
 				                     payloadLength, deliver, custom);
 		}
@@ -1450,9 +1491,15 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to Refresh", tx->turn);
 			ice->turn[tx->turn].refreshDue = ice_now() + 10000;
 			break;
+		case ICE_TX_CHANNEL_BIND:
+			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to ChannelBind for %s",
+			           tx->turn, ADDR(&ice->peers[tx->peer].addr));
+			ice_channel_lost(ice, tx->turn, tx->peer);
+			break;
+		case ICE_TX_PERMISSION:
 		default:
-			WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": request %d unanswered", tx->turn,
-			           tx->kind);
+			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to CreatePermission for %s",
+			           tx->turn, ADDR(&ice->peers[tx->peer].addr));
 			break;
 	}
 	return TRUE;
@@ -1504,9 +1551,8 @@ static BOOL ice_run_timers(rdpIce* ice)
 		if ((turn->refreshDue <= now) && !ice_has_tx(ice, ICE_TX_REFRESH, t, SIZE_MAX))
 		{
 			turn->refreshDue = now + 30000; /* until the answer sets it */
-			iceTx* tx = ice_tx_start(ice, ICE_TX_REFRESH, t, 0, SIZE_MAX);
-			if (tx)
-				tx->lifetime = TURN_LIFETIME;
+			if (!ice_tx_start(ice, ICE_TX_REFRESH, t, 0, SIZE_MAX))
+				WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": refresh not sent", t);
 		}
 		for (size_t p = 0; p < ice->peerCount; p++)
 		{
@@ -1518,14 +1564,26 @@ static BOOL ice_run_timers(rdpIce* ice)
 				if (!ice_bind_channel(ice, t, p))
 					return FALSE;
 			}
-			else if (!peer->channelBound[t] && peer->permission[t] && peer->permissionAsked[t] &&
-			         (peer->permissionDue[t] <= now) && !ice_has_tx(ice, ICE_TX_PERMISSION, t, p))
+			/* every peer the relay lets through, also those with a channel and those only
+			 * learned from the host's checks */
+			if (peer->permission[t] && (peer->permissionDue[t] <= now) &&
+			    !ice_has_tx(ice, ICE_TX_PERMISSION, t, p))
 			{
 				peer->permissionDue[t] = now + 30000;
 				if (!ice_tx_start(ice, ICE_TX_PERMISSION, t, 0, p))
 					WLog_Print(ice->log, WLOG_DEBUG, "permission refresh not sent");
 			}
 		}
+	}
+
+	/* the nominated pair lost its channel: a new one, Send indications until then */
+	if ((ice->rebindDue != 0) && (ice->rebindDue <= now) && (ice->selectedBase > 0))
+	{
+		const size_t t = ice->selectedBase - 1;
+		ice->rebindDue = now + TURN_REBIND_MS;
+		if (!ice_has_tx(ice, ICE_TX_CHANNEL_BIND, t, ice->selectedPeer) &&
+		    !ice_bind_channel(ice, t, ice->selectedPeer))
+			return FALSE;
 	}
 
 	if (!ice->nominated && (now - ice->started > ICE_NOMINATION_TIMEOUT_MS))
@@ -1639,6 +1697,20 @@ BOOL ice_send(rdpIce* ice, const BYTE* data, size_t length)
 	if (!ice->nominated)
 		return TRUE; /* lost */
 	return ice_send_on_base(ice, ice->selectedBase, ice->selectedPeer, data, length);
+}
+
+void ice_expire_timers(rdpIce* ice)
+{
+	WINPR_ASSERT(ice);
+	for (size_t t = 0; t < ice->turnCount; t++)
+	{
+		ice->turn[t].refreshDue = 0;
+		for (size_t p = 0; p < ice->peerCount; p++)
+		{
+			ice->peers[p].permissionDue[t] = 0;
+			ice->peers[p].channelDue[t] = 0;
+		}
+	}
 }
 
 const char* ice_get_local_password(const rdpIce* ice)

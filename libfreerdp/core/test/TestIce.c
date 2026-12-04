@@ -80,11 +80,12 @@ static BOOL same_addr(const struct sockaddr_in* a, const struct sockaddr_in* b)
 	return (a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr);
 }
 
-/* Runs the agent until sock gets a datagram, or 2 s pass. */
+/* Runs the agent until sock gets a datagram, or 7 s pass (longer than the agent's retry
+ * delays). */
 static size_t pump(rdpIce* ice, Delivered* d, SOCKET sock, BYTE* buffer, size_t size,
                    struct sockaddr_in* from)
 {
-	const UINT64 end = GetTickCount64() + 2000;
+	const UINT64 end = GetTickCount64() + 7000;
 	while (GetTickCount64() < end)
 	{
 		if (!ice_check(ice, deliver, d))
@@ -536,8 +537,49 @@ static BOOL test_turn(void)
 	if (!length || !inner || (innerLength != 5) || (memcmp(inner, "early", 5) != 0))
 		FAIL("data before the channel");
 
+	/* the nominated peer was only learned from the host's check: it gets its own permission,
+	 * refreshed apart from the channel */
+	BOOL permitted = FALSE;
+	for (size_t i = 0; (i < 32) && !permitted; i++)
+	{
+		length = expect(ice, &d, relay, TURN_CREATE_PERMISSION_REQUEST, buffer, sizeof(buffer),
+		                &from, &msg);
+		if (!length)
+			break;
+		permitted = stun_get_address(&msg, STUN_ATTR_XOR_PEER_ADDRESS, &peer, &peerLength) &&
+		            same_addr((const struct sockaddr_in*)&peer, &hostNat);
+	}
+	if (!permitted)
+		FAIL("no CreatePermission for the nominated peer");
+
+	/* a failed ChannelBind: data goes on in Send indications ... */
 	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
-	if (!stun_write_header(s, TURN_CHANNEL_BIND_SUCCESS, bindTid) ||
+	BYTE code500[4] = { 0, 0, 5, 0 };
+	if (!stun_write_header(s, TURN_CHANNEL_BIND_ERROR, bindTid) ||
+	    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code500, sizeof(code500)) ||
+	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+		FAIL("bind error");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+	for (size_t i = 0; i < 20; i++)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if (!ice_send(ice, (const BYTE*)"later", 5))
+		FAIL("ice_send");
+	length = expect(ice, &d, relay, TURN_SEND_INDICATION, buffer, sizeof(buffer), &from, &msg);
+	inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
+	if (!length || !inner || (innerLength != 5) || (memcmp(inner, "later", 5) != 0))
+		FAIL("no Send indication after the failed ChannelBind");
+
+	/* ... and the same channel number is asked for again */
+	length = expect(ice, &d, relay, TURN_CHANNEL_BIND_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length || !stun_get_attr_u32(&msg, STUN_ATTR_CHANNEL_NUMBER, &channel) ||
+	    ((channel >> 16) != TURN_CHANNEL_MIN))
+		FAIL("no second ChannelBind with the same number");
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_CHANNEL_BIND_SUCCESS, msg.tid) ||
 	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
 		FAIL("bind success");
 	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
@@ -567,6 +609,62 @@ static BOOL test_turn(void)
 	}
 	if ((d.count != 1) || (d.length != 9) || (memcmp(d.data, "from host", 9) != 0))
 		FAIL("ChannelData not delivered");
+
+	/* the refreshes: the allocation is kept (LIFETIME not 0), the channel and the nominated
+	 * peer's permission are renewed, and data still flows */
+	ice_expire_timers(ice);
+	length = expect(ice, &d, relay, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	UINT32 lifetime = 0;
+	if (!length || !stun_check_integrity(&msg, key, sizeof(key)) ||
+	    !stun_get_attr_u32(&msg, STUN_ATTR_LIFETIME, &lifetime) || (lifetime == 0))
+		FAIL("Refresh asks for LIFETIME %" PRIu32, lifetime);
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_REFRESH_SUCCESS, msg.tid) ||
+	    !stun_write_attr_u32(s, STUN_ATTR_LIFETIME, lifetime) ||
+	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+		FAIL("refresh success");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+
+	BOOL rebound = FALSE;
+	permitted = FALSE;
+	for (size_t i = 0; (i < 64) && (!rebound || !permitted); i++)
+	{
+		length = pump(ice, &d, relay, buffer, sizeof(buffer), &from);
+		if (!length)
+			break;
+		if (!stun_parse(&msg, buffer, length) ||
+		    !stun_get_address(&msg, STUN_ATTR_XOR_PEER_ADDRESS, &peer, &peerLength) ||
+		    !same_addr((const struct sockaddr_in*)&peer, &hostNat))
+			continue;
+		if (msg.type == TURN_CHANNEL_BIND_REQUEST)
+			rebound = stun_get_attr_u32(&msg, STUN_ATTR_CHANNEL_NUMBER, &channel) &&
+			          ((channel >> 16) == TURN_CHANNEL_MIN);
+		else if (msg.type == TURN_CREATE_PERMISSION_REQUEST)
+			permitted = TRUE;
+		else
+			continue;
+		s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+		if (!stun_write_header(s, msg.type | STUN_CLASS_SUCCESS, msg.tid) ||
+		    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+			FAIL("refresh answers");
+		send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+	}
+	if (!rebound || !permitted)
+		FAIL("channel refreshed %d, permission refreshed %d", rebound, permitted);
+
+	if (!ice_send(ice, (const BYTE*)"payload", 7))
+		FAIL("ice_send");
+	BOOL gotData = FALSE;
+	for (size_t i = 0; (i < 32) && !gotData; i++)
+	{
+		length = pump(ice, &d, relay, buffer, sizeof(buffer), &from);
+		if (!length)
+			break;
+		gotData =
+		    (length == 4 + 8) && (buffer[0] == 0x40) && (memcmp(&buffer[4], "payload", 7) == 0);
+	}
+	if (!gotData)
+		FAIL("no ChannelData after the refreshes");
 
 	/* freeing the agent frees the allocation */
 	ice_free(ice);
