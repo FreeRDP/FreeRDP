@@ -35,8 +35,11 @@ typedef struct
 	UINT32 synchronizeCalls;
 	UINT32 synchronizeFlags;
 	UINT32 mouseCalls;
+	UINT16 mouseFlags;
 	UINT16 mouseX;
 	UINT16 mouseY;
+	UINT32 extendedCalls;
+	UINT16 extendedFlags;
 } INPUT_LOG;
 
 static INPUT_LOG g_log;
@@ -74,10 +77,22 @@ static BOOL test_mouse_event(rdpShadowSubsystem* subsystem, rdpShadowClient* cli
 {
 	WINPR_UNUSED(subsystem);
 	WINPR_UNUSED(client);
-	WINPR_UNUSED(flags);
 	g_log.mouseCalls++;
+	g_log.mouseFlags = flags;
 	g_log.mouseX = x;
 	g_log.mouseY = y;
+	return TRUE;
+}
+
+static BOOL test_extended_mouse_event(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
+                                      UINT16 flags, UINT16 x, UINT16 y)
+{
+	WINPR_UNUSED(subsystem);
+	WINPR_UNUSED(client);
+	WINPR_UNUSED(x);
+	WINPR_UNUSED(y);
+	g_log.extendedCalls++;
+	g_log.extendedFlags = flags;
 	return TRUE;
 }
 
@@ -114,6 +129,7 @@ static BOOL fixture_init(INPUT_FIXTURE* fixture)
 	fixture->subsystem.KeyboardEvent = test_keyboard_event;
 	fixture->subsystem.SynchronizeEvent = test_synchronize_event;
 	fixture->subsystem.MouseEvent = test_mouse_event;
+	fixture->subsystem.ExtendedMouseEvent = test_extended_mouse_event;
 	fixture_init_client(fixture, &fixture->client1, &fixture->input1);
 	fixture_init_client(fixture, &fixture->client2, &fixture->input2);
 	log_reset();
@@ -352,6 +368,91 @@ static BOOL test_control_request_is_capped_by_server_permissions(void)
 	return ok;
 }
 
+static BOOL test_shared_button_cleanup(void)
+{
+	INPUT_FIXTURE fixture;
+	if (!fixture_init(&fixture))
+		return FALSE;
+
+	/* both clients hold the left button, the first one also an extended one */
+	BOOL ok = TRUE;
+	const UINT16 left = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON1;
+	ok &= fixture.input1.MouseEvent(&fixture.input1, left, 7, 9);
+	ok &= fixture.input2.MouseEvent(&fixture.input2, left, 20, 30);
+	ok &= fixture.input1.ExtendedMouseEvent(&fixture.input1, PTR_XFLAGS_DOWN | PTR_XFLAGS_BUTTON1,
+	                                        7, 9);
+
+	/* the first leaves: only the button nobody else holds comes up */
+	log_reset();
+	ok &= shadow_input_release_buttons(&fixture.client1);
+	if (!ok || (g_log.mouseCalls != 0) || (g_log.extendedCalls != 1) ||
+	    (g_log.extendedFlags != PTR_XFLAGS_BUTTON1))
+	{
+		(void)fprintf(stderr, "a button another client holds was released, or an own one not\n");
+		ok = FALSE;
+	}
+
+	/* the second leaves: one left button up, where its pointer was */
+	log_reset();
+	ok &= shadow_input_release_buttons(&fixture.client2);
+	if (!ok || (g_log.mouseCalls != 1) || (g_log.mouseFlags != PTR_FLAGS_BUTTON1) ||
+	    (g_log.mouseX != 20) || (g_log.mouseY != 30) || (g_log.extendedCalls != 0))
+	{
+		(void)fprintf(stderr, "the last holder's button was not released once\n");
+		ok = FALSE;
+	}
+
+	/* a button that came up by itself is not released again */
+	ok &= fixture.input1.MouseEvent(&fixture.input1, left, 7, 9);
+	ok &= fixture.input1.MouseEvent(&fixture.input1, PTR_FLAGS_BUTTON1, 7, 9);
+	log_reset();
+	ok &= shadow_input_release_buttons(&fixture.client1);
+	if (!ok || (g_log.mouseCalls != 0))
+	{
+		(void)fprintf(stderr, "a button that was up was released again\n");
+		ok = FALSE;
+	}
+
+	/* one pressed by a relative event comes up too */
+	ok &= fixture.input1.RelMouseEvent(&fixture.input1, left, 1, 1);
+	log_reset();
+	ok &= shadow_input_release_buttons(&fixture.client1);
+	if (!ok || (g_log.mouseCalls != 1) || (g_log.mouseFlags != PTR_FLAGS_BUTTON1))
+	{
+		(void)fprintf(stderr, "a button pressed by a relative event was not released\n");
+		ok = FALSE;
+	}
+
+	fixture_uninit(&fixture);
+	return ok;
+}
+
+static BOOL test_control_revocation_releases_buttons(void)
+{
+	INPUT_FIXTURE fixture;
+	if (!fixture_init(&fixture))
+		return FALSE;
+
+	BOOL ok = fixture.input1.MouseEvent(&fixture.input1, PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON2, 7, 9);
+
+	log_reset();
+	EncomspServerContext context = WINPR_C_ARRAY_INIT;
+	context.custom = &fixture.client1;
+	ENCOMSP_CHANGE_PARTICIPANT_CONTROL_LEVEL_PDU pdu = WINPR_C_ARRAY_INIT;
+	pdu.Flags = ENCOMSP_REQUEST_VIEW;
+	pdu.ParticipantId = 1;
+	const UINT rc = encomsp_change_participant_control_level(&context, &pdu);
+	if (!ok || (rc != CHANNEL_RC_OK) || fixture.client1.mayInteract || (g_log.mouseCalls != 1) ||
+	    (g_log.mouseFlags != PTR_FLAGS_BUTTON2))
+	{
+		(void)fprintf(stderr, "control revocation did not release the held button\n");
+		ok = FALSE;
+	}
+
+	fixture_uninit(&fixture);
+	return ok;
+}
+
 int TestShadowInputKeys(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -364,6 +465,10 @@ int TestShadowInputKeys(int argc, char* argv[])
 	if (!test_input_permissions_and_offsets())
 		return -1;
 	if (!test_control_revocation_releases_keys())
+		return -1;
+	if (!test_shared_button_cleanup())
+		return -1;
+	if (!test_control_revocation_releases_buttons())
 		return -1;
 	if (!test_control_request_is_capped_by_server_permissions())
 		return -1;

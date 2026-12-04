@@ -45,6 +45,11 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	FREERDP_LOCAL BOOL shadow_input_release_keys(rdpShadowClient* client);
 
+	/** @brief Releases the mouse buttons the client holds down and no other client does, as
+	 *  shadow_input_release_keys does keys */
+	WINPR_ATTR_NODISCARD
+	FREERDP_LOCAL BOOL shadow_input_release_buttons(rdpShadowClient* client);
+
 #ifdef __cplusplus
 }
 #endif
