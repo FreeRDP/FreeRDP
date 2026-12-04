@@ -1,3 +1,76 @@
+# 2026-12-07 Version 3.34.2
+
+Bug and regression fix release.
+
+## What's Changed
+* [shadow,mac] share the pasteboard with the clients (#14366)
+* [shadow,mac] send the cursor at the Accessibility pointer size (#14373)
+* [server,shadow] fix GFX frame ids: the picture freezes after 8 frames (#14375)
+* [client,sdl] Don't cancel dialogs when minimized or occluded (#14377)
+* [client,x11] detectable auto repeat: two quick presses of the same key are two keystrokes (#14380)
+* Antropic12 (#14382)
+* [client,android] copy HTML through the clipboard (#14384)
+* [shadow,mac] clipboard: images both ways, HTML to the Mac (#14376)
+* [channels,rdpsnd] alsa: queue some silence when the stream starts (#14379)
+* [shadow,mac] resize the display to the client's size (#14372)
+* [channels,rdpewa] reply with an empty CBOR array when the list is empty (#14386)
+* [server,shadow,win] ride out DXGI display mode changes (#14392)
+* [primitives,sse] use masked load in *_image_copy_bgr24_bgrx32 (#14394)
+* Papercuts 3.35.0 (#14395)
+* transport: add no-progress deadline to blocking writes (#14360)
+* Antropic13 (#14396)
+* [codec,mf] use real input intervals for encoder timestamps (#14400)
+* [client,sdl2] keep the negotiated size in the first display layout (#14387)
+* [server,shadow,win] derive the WDS loopback port from the server port (#14399)
+* [server,shadow,win] pin the embedded WDS viewer to RDP security (#14398)
+* [core,listener] use exclusive address binding on Windows (#14403)
+* [server,shadow] release dying client subscribers before teardown (#14404)
+* [utils,scard] fix inverted reader filter in ConnectA (#14405)
+* Antropic14 (#14397)
+* [channels,smartcard] fix DeviceServiceEntry error paths (#14406)
+* [core,udp] fix lost relay wake-up in the relay thread (#14408)
+* [client,sdl] show rdpewa notifications without blocking (#14407)
+* [core,gateway] RDG: RFC 6455 GET fallback, reuse working method (#14413)
+* [codec,openh264] check runtime loaded version (#14416)
+* [utils,smartcard] fix partial ATR matches in LocateCardsByATR (#14415)
+* [client,common] fix build with CHANNEL_RAIL=OFF (#14417)
+* [winpr,interlocked] fix the InterlockedExchange fallback race (#14424)
+* Revert "[shadow] wire RFX dirty tile skip into the GFX send path" (#14419)
+* [server,shadow,win] close WDS capture and loopback client lifetime (#14422)
+* [channels,rdpsnd] close the audio device on CHANNEL_EVENT_DETACHED (#14423)
+* [codec,h264,mf] enforce VBR bitrate with adaptive quality (#14421)
+* [codec,zgfx] implement RDP8 bulk compression (#14425)
+* [core,rdpudp] bound out-of-order receive buffering in total bytes (#14429)
+* [primitives,opencl] fix YUV conversion correctness (#14430)
+* [server,shadow,win] synchronize keyboard toggle keys (#14427)
+* [channels,urbdrc] remove the broken hub port status query (#14428)
+* [server,shadow] expand unit test coverage (#14432)
+* [client,sdl] request only announced clipboard formats (#14431)
+* [server,shadow,win] consume refresh requests in WDS (#14420)
+* [channels,rdpsnd] alsa: report queued playback latency (#14433)
+* [core,server] avoid signed shifts for bit 31 (#14436)
+* rdpgfx server: fix zgfx output buffer size estimate (#14435)
+* Antropic15 (#14438)
+* [server,shadow,x11] close capture and resource lifetimes (#14437)
+* [channels,cliprdr] fix server lifecycle and capability negotiation (#14439)
+* [server,shadow] mac: count the interactive clients that connected (#14440)
+* [codec,zgfx] fuzz harnesses and empty input fix (#14442)
+* [client,sdl] map pointer input with the monitor layout (#13431)
+* [packaging,flatpak] update the nightly flatpak deps (#14443)
+* [core,client] lock channels during freerdp_channels_data (#14444)
+* [channels,smartcard] fix ReleaseContext deadlock with queued calls (#14414)
+* [utils,smartcard] lock the context table on every change (#14418)
+* [client,sdl] propagate highdpi flag to popup windows (#14445)
+
+## New Contributors
+* @rbwork2024 made their first contribution in #14375
+* @0xced made their first contribution in #14377
+* @pcressant made their first contribution in #14363
+
+For a complete and detailed change log since the last release run:
+git log 3.34.2...3.34.1
+
+
 # 2026-12-01 Version 3.34.1
 
 Minor bug and regression fix
