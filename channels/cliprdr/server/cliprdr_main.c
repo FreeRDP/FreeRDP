@@ -769,6 +769,13 @@ static UINT cliprdr_server_receive_lock_clipdata(CliprdrServerContext* context, 
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 4))
 		return ERROR_INVALID_DATA;
 
+	if (!context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard lock requested, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	CLIPRDR_LOCK_CLIPBOARD_DATA lockClipboardData = { .common = { .msgType = CB_LOCK_CLIPDATA,
 		                                                          .msgFlags = header->msgFlags,
 		                                                          .dataLen = header->dataLen },
@@ -799,6 +806,13 @@ static UINT cliprdr_server_receive_unlock_clipdata(CliprdrServerContext* context
 	WINPR_ASSERT(cliprdr);
 
 	WLog_Print(cliprdr->log, WLOG_DEBUG, "CliprdrClientUnlockClipData");
+
+	if (!context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard unlock requested, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	CLIPRDR_UNLOCK_CLIPBOARD_DATA unlockClipboardData = { .common = { .msgType = CB_UNLOCK_CLIPDATA,
 		                                                              .msgFlags = header->msgFlags,
@@ -920,6 +934,13 @@ static UINT cliprdr_server_receive_filecontents_request(CliprdrServerContext* co
 	if (error)
 		return error;
 
+	if (!context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents requested, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	if (!context->hasHugeFileSupport)
 	{
 		if (request.nPositionHigh > 0)
@@ -953,6 +974,13 @@ static UINT cliprdr_server_receive_filecontents_response(CliprdrServerContext* c
 	WINPR_ASSERT(cliprdr);
 
 	WLog_Print(cliprdr->log, WLOG_DEBUG, "CliprdrClientFileContentsResponse");
+
+	if (!context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents response received, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	CLIPRDR_FILE_CONTENTS_RESPONSE response = { .common = { .msgType = CB_FILECONTENTS_RESPONSE,
 		                                                    .msgFlags = header->msgFlags,
