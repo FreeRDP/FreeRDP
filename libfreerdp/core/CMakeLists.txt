@@ -185,6 +185,8 @@ if(WITH_RDPEUDP)
     udplistener.h
     gateway/rdgudp.c
     gateway/rdgudp.h
+    ice.c
+    ice.h
   )
   if(WITH_RDPEUDP_SERVER)
     list(
