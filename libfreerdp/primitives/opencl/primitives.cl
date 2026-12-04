@@ -27,12 +27,18 @@ uchar clamp_uc(int v, short l, short h)
 
 short avgUV(__global const uchar* buf, unsigned stride, unsigned x, unsigned y)
 {
-	const short U00 = buf[y * stride];
-	if ((x != 0) || (y != 0))
+	const short U00 = buf[y * stride + x];
+	if (((x % 2) != 0) || ((y % 2) != 0))
 		return U00;
-	const short U01 = buf[y * stride + 1];
-	const short U10 = buf[(y + 1) * stride];
-	const short U11 = buf[(y + 1) * stride + 1];
+
+	const unsigned width = get_global_size(0);
+	const unsigned height = get_global_size(1);
+	if ((x + 1 >= width) || (y + 1 >= height))
+		return U00;
+
+	const short U01 = buf[y * stride + x + 1];
+	const short U10 = buf[(y + 1) * stride + x];
+	const short U11 = buf[(y + 1) * stride + x + 1];
 	const short avg = U00 * 4 - U01 - U10 - U11;
 	const short avgU = clamp_uc(avg, 0, 255);
 	const short diff = abs(U00 - avgU);
