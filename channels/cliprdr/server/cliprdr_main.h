@@ -42,6 +42,8 @@ typedef struct
 	HANDLE ChannelEvent;
 	ChannelPduTracker* channelPduTracker;
 
+	BOOL capabilitiesComplete;
+
 	char temporaryDirectory[260];
 	wLog* log;
 } CliprdrServerPrivate;
