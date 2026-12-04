@@ -1524,6 +1524,25 @@ static UINT rdpsnd_virtual_channel_event_disconnected(rdpsndPlugin* rdpsnd)
 	return error;
 }
 
+/* CHANNEL_EVENT_DETACHED means the session is taken over by another instance:
+ * release the audio hardware so it can be acquired there, but keep the
+ * protocol state. rdpsnd_ensure_device_is_open() lazily reopens the device
+ * once the channel is attached again and new waves arrive. */
+static void rdpsnd_yield_device(rdpsndPlugin* rdpsnd)
+{
+	WINPR_ASSERT(rdpsnd);
+
+	if (rdpsnd->async)
+		EnterCriticalSection(&rdpsnd->asyncLock);
+
+	rdpsnd->isOpen = FALSE;
+	if (rdpsnd->device)
+		IFCALL(rdpsnd->device->Close, rdpsnd->device);
+
+	if (rdpsnd->async)
+		LeaveCriticalSection(&rdpsnd->asyncLock);
+}
+
 static void queue_free(void* obj)
 {
 	wMessage* msg = obj;
@@ -1722,6 +1741,7 @@ static VOID VCAPITYPE rdpsnd_virtual_channel_init_event_ex(LPVOID lpUserParam, L
 
 		case CHANNEL_EVENT_DETACHED:
 			plugin->attached = FALSE;
+			rdpsnd_yield_device(plugin);
 			break;
 
 		default:
