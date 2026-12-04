@@ -790,6 +790,28 @@ static inline BYTE zgfx_compressor_byte_at(ZGFX_CONTEXT* WINPR_RESTRICT zgfx,
 	return zgfx->HistoryBuffer[index];
 }
 
+static inline UINT32 zgfx_common_prefix_length(const BYTE* WINPR_RESTRICT a,
+                                               const BYTE* WINPR_RESTRICT b, UINT32 maximumLength)
+{
+	size_t length = 0;
+
+	while (length + sizeof(UINT64) <= maximumLength)
+	{
+		UINT64 av = 0;
+		UINT64 bv = 0;
+		CopyMemory(&av, &a[length], sizeof(av));
+		CopyMemory(&bv, &b[length], sizeof(bv));
+		if (av != bv)
+			break;
+		length += sizeof(UINT64);
+	}
+
+	while ((length < maximumLength) && (a[length] == b[length]))
+		length++;
+
+	return WINPR_ASSERTING_INT_CAST(UINT32, length);
+}
+
 static BOOL zgfx_find_match(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, const BYTE* WINPR_RESTRICT pSrcData,
                             UINT32 SrcSize, UINT32 position, UINT64 base,
                             UINT32* WINPR_RESTRICT pDistance, UINT32* WINPR_RESTRICT pLength)
@@ -832,11 +854,19 @@ static BOOL zgfx_find_match(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, const BYTE* WINPR
 		    MIN(SrcSize - position, WINPR_ASSERTING_INT_CAST(uint32_t, ZGFX_MAX_MATCH_LENGTH));
 		UINT32 length = 0;
 
-		while ((length < maximumLength) &&
-		       (zgfx_compressor_byte_at(zgfx, pSrcData, base, candidate + length) ==
-		        pSrcData[position + length]))
+		if (candidate >= base)
 		{
-			length++;
+			length = zgfx_common_prefix_length(&pSrcData[candidate - base], &pSrcData[position],
+			                                   maximumLength);
+		}
+		else
+		{
+			while ((length < maximumLength) &&
+			       (zgfx_compressor_byte_at(zgfx, pSrcData, base, candidate + length) ==
+			        pSrcData[position + length]))
+			{
+				length++;
+			}
 		}
 
 		if ((length >= ZGFX_MIN_MATCH_LENGTH) && (length > bestLength))
