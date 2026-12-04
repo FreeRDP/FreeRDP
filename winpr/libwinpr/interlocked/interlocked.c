@@ -271,7 +271,7 @@ LONG InterlockedExchange(LONG volatile* Target, LONG Value)
 #if defined(__GNUC__) || defined(__clang__)
 	WINPR_PRAGMA_DIAG_PUSH
 	WINPR_PRAGMA_DIAG_IGNORED_ATOMIC_SEQ_CST
-	return __sync_val_compare_and_swap(Target, *Target, Value);
+	return __atomic_exchange_n(Target, Value, __ATOMIC_SEQ_CST);
 	WINPR_PRAGMA_DIAG_POP
 #else
 	return 0;
