@@ -82,6 +82,13 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	FREERDP_API UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option);
 
+	/** Compress an image region as AVC420.
+	 *
+	 *  @return \b <0 for an error, \b 0 when there is no output, \b 1 when output was
+	 *  produced, or \b 2 when rate control dropped the input. For \b 2 no output was
+	 *  produced and the encoder reference frame did not advance; callers must keep or
+	 *  requeue the damage so a later input can carry the pending image change.
+	 */
 	WINPR_ATTR_NODISCARD
 	FREERDP_API INT32 avc420_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	                                  UINT32 nSrcStep, UINT32 nSrcWidth, UINT32 nSrcHeight,

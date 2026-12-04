@@ -1207,6 +1207,23 @@ static void mf_encoder_rate_refill(H264_CONTEXT_MF* sys, UINT32 bitRate, H264_RA
 		sys->encRateTokens = credit;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL mf_encoder_rate_gate(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT32 bitRate,
+                                 H264_RATECONTROL_MODE mode)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	if ((mode != H264_RATECONTROL_VBR) || (bitRate == 0))
+		return TRUE;
+
+	mf_encoder_rate_refill(sys, bitRate, mode);
+	if (h264->compressDropDisabled || !sys->encRateStarted || (sys->encRateTokens >= 0))
+		return TRUE;
+
+	return FALSE;
+}
+
 static void mf_encoder_rate_account(H264_CONTEXT_MF* sys, UINT32 bitRate,
                                     H264_RATECONTROL_MODE mode, size_t bytes)
 {
@@ -1357,6 +1374,8 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 	WINPR_ASSERT(ppDstData);
 	WINPR_ASSERT(pDstSize);
 
+	h264->compressDropped = FALSE;
+
 	H264_CONTEXT_MF* sys = (H264_CONTEXT_MF*)h264->pSystemData;
 	if (!sys || !ppSrcYuv[0] || !ppSrcYuv[1] || !ppSrcYuv[2])
 		return -1;
@@ -1381,7 +1400,11 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 	if (!mf_encoder_update(h264, sys, width, height, frameRate, bitRate))
 		return -1;
 
-	mf_encoder_rate_refill(sys, bitRate, h264->RateControlMode);
+	if (!mf_encoder_rate_gate(h264, sys, bitRate, h264->RateControlMode))
+	{
+		h264->compressDropped = TRUE;
+		return 0;
+	}
 
 	HRESULT hr = sys->MFCreateMemoryBuffer(size, &buffer);
 	if (FAILED(hr))
@@ -1442,6 +1465,10 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 		if (sampleTime < minNext)
 			sampleTime = minNext;
 		duration = sampleTime - sys->encSampleTime;
+		/* Long gaps created by rate-control drops otherwise make the quality-mode
+		 * encoder emit disproportionately large catch-up frames. */
+		if (duration > 2500000LL)
+			duration = 2500000LL;
 	}
 	else
 	{
