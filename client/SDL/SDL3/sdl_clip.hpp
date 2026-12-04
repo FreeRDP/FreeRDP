@@ -34,6 +34,7 @@
 
 #include "sdl_types.hpp"
 #include "sdl_utils.hpp"
+#include "sdl_clip_format_selection.hpp"
 #include "sdl_web_clip_offers.hpp"
 
 /** @brief a clipboard format request */
@@ -58,19 +59,6 @@ class ClipRequest
 	uint32_t _format;
 	std::string _mime;
 	bool _success;
-};
-
-class CliprdrFormat
-{
-  public:
-	CliprdrFormat(uint32_t formatID, const char* formatName);
-
-	[[nodiscard]] uint32_t formatId() const;
-	[[nodiscard]] const char* formatName() const;
-
-  private:
-	uint32_t _formatID;
-	std::string _formatName;
 };
 
 /** @brief object that handles clipboard context for the SDL3 client */

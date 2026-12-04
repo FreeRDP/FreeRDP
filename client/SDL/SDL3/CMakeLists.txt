@@ -50,6 +50,7 @@ set(SRCS
     sdl_overlay_model.cpp
     sdl_clip.hpp
     sdl_clip.cpp
+    sdl_clip_format_selection.hpp
     sdl_web_clip_offers.hpp
     sdl_context.hpp
     sdl_context.cpp
@@ -203,6 +204,12 @@ if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
   set_target_properties(TestSDLDisplayOffsets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
   add_test(NAME TestSDLDisplayOffsets COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLDisplayOffsets)
   set_property(TARGET TestSDLDisplayOffsets PROPERTY FOLDER "FreeRDP/Client/Test")
+
+  add_executable(TestSDLClipFormatSelection test/TestSDLClipFormatSelection.cpp)
+  target_link_libraries(TestSDLClipFormatSelection PRIVATE winpr)
+  set_target_properties(TestSDLClipFormatSelection PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLClipFormatSelection COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLClipFormatSelection)
+  set_property(TARGET TestSDLClipFormatSelection PROPERTY FOLDER "FreeRDP/Client/Test")
 endif()
 
 add_subdirectory(man)
