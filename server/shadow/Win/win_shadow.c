@@ -636,10 +636,13 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 	HANDLE events[32];
 	HANDLE StopEvent;
 	StopEvent = subsystem->base.server->StopEvent;
+	wMessagePipe* MsgPipe = subsystem->base.MsgPipe;
+	WINPR_ASSERT(MsgPipe);
 	nCount = 0;
 	events[nCount++] = StopEvent;
 	events[nCount++] = subsystem->captureStopEvent;
 	events[nCount++] = subsystem->RdpUpdateEnterEvent;
+	events[nCount++] = MessageQueue_Event(MsgPipe->In);
 
 	while (1)
 	{
@@ -656,9 +659,42 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 			/* the shared desktop can be resized between two updates: keep the
 			 * shadow screen in step before the copy, as the DXGI variant does */
 			(void)win_shadow_check_resize(subsystem);
+			EnterCriticalSection(&subsystem->wdsProducerLock);
 			win_shadow_surface_copy(subsystem);
+			LeaveCriticalSection(&subsystem->wdsProducerLock);
 			(void)ResetEvent(subsystem->RdpUpdateEnterEvent);
 			(void)SetEvent(subsystem->RdpUpdateLeaveEvent);
+		}
+
+		/* Answer full-frame refresh requests in the WDS backend too.
+		 * The embedded rdpencom client only raises EndPaint for desktop
+		 * changes; on a static desktop its primary_buffer is still the
+		 * authoritative composited frame, so republishing the full
+		 * surface implements the refresh semantics of the other
+		 * subsystems. Coalesce bursts into one copy. */
+		{
+			wMessage message = WINPR_C_ARRAY_INIT;
+			BOOL quit = FALSE;
+			BOOL refresh = FALSE;
+			while (!quit && MessageQueue_Peek(MsgPipe->In, &message, TRUE))
+			{
+				quit = (message.id == WMQ_QUIT);
+				if (message.id == SHADOW_MSG_IN_REFRESH_REQUEST_ID)
+					refresh = TRUE;
+				if (message.Free)
+					message.Free(&message);
+			}
+			if (quit)
+				break;
+			if (refresh)
+			{
+				(void)win_shadow_check_resize(subsystem);
+				EnterCriticalSection(&subsystem->wdsProducerLock);
+				(void)win_shadow_invalidate_region(subsystem, 0, 0, subsystem->width,
+				                                   subsystem->height);
+				(void)win_shadow_surface_copy(subsystem);
+				LeaveCriticalSection(&subsystem->wdsProducerLock);
+			}
 		}
 	}
 
