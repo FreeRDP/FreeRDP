@@ -2381,7 +2381,11 @@ int rdp_check_fds(rdpRdp* rdp)
 			return -1;
 		}
 
-		if (tsg_get_state(tsg) != TSG_STATE_PIPE_CREATED)
+		/* Only skip the transport once the tunnel is closing. A re-authentication requested
+		 * by the gateway takes a running tunnel through the states before
+		 * TSG_STATE_PIPE_CREATED again: the receive pipe stays in use and its event, like the
+		 * reread, timer and multitransport events, is only reset by the checks below. */
+		if (tsg_get_state(tsg) > TSG_STATE_PIPE_CREATED)
 			return 1;
 	}
 
