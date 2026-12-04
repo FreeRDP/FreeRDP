@@ -48,6 +48,14 @@ static wStream* rdpsnd_server_get_buffer(RdpsndServerContext* context)
 	return s;
 }
 
+WINPR_ATTR_NODISCARD
+static UINT8 getBlockNumber(RdpsndServerContext* context)
+{
+	context->block_no++;
+	context->block_no %= 256;
+	return context->block_no;
+}
+
 /**
  * Send Server Audio Formats and Version PDU (2.2.2.1)
  *
@@ -71,9 +79,9 @@ static UINT rdpsnd_server_send_formats(RdpsndServerContext* context)
 	Stream_Write_UINT16(s, 0); /* wDGramPort */
 	Stream_Write_UINT16(
 	    s, WINPR_ASSERTING_INT_CAST(uint16_t, context->num_server_formats)); /* wNumberOfFormats */
-	Stream_Write_UINT8(s, context->block_no);        /* cLastBlockConfirmed */
-	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX); /* wVersion */
-	Stream_Write_UINT8(s, 0);                        /* bPad */
+	Stream_Write_UINT8(s, (UINT8)(context->block_no & 0xff)); /* cLastBlockConfirmed */
+	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX);          /* wVersion */
+	Stream_Write_UINT8(s, 0);                                 /* bPad */
 
 	for (size_t i = 0; i < context->num_server_formats; i++)
 	{
@@ -604,7 +612,8 @@ static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16
 	Stream_Write_UINT16(s, 0);                               /* BodySize */
 	Stream_Write_UINT16(s, wTimestamp);                      /* wTimeStamp */
 	Stream_Write_UINT16(s, context->selected_client_format); /* wFormatNo */
-	Stream_Write_UINT8(s, context->block_no);                /* cBlockNo */
+	const UINT8 block = getBlockNumber(context);
+	Stream_Write_UINT8(s, block);                            /* cBlockNo */
 	Stream_Seek(s, 3);                                       /* bPad */
 	const size_t start = Stream_GetPosition(s);
 	const BYTE* src = context->priv->out_buffer;
@@ -662,8 +671,6 @@ static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16
 		error = ERROR_INTERNAL_ERROR;
 	}
 
-	context->block_no = (context->block_no + 1) % 256;
-
 out:
 	Stream_ResetPosition(s);
 	context->priv->out_pending_frames = 0;
@@ -704,7 +711,8 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 	Stream_Write_UINT16(s, 0);                /* BodySize */
 	Stream_Write_UINT16(s, timestamp);        /* wTimeStamp */
 	Stream_Write_UINT16(s, formatNo);         /* wFormatNo */
-	Stream_Write_UINT8(s, context->block_no); /* cBlockNo */
+	const UINT8 block = getBlockNumber(context);
+	Stream_Write_UINT8(s, block);             /* cBlockNo */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
@@ -765,8 +773,6 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 			error = ERROR_INTERNAL_ERROR;
 		}
 	}
-
-	context->block_no = (context->block_no + 1) % 256;
 
 out:
 	Stream_ResetPosition(s);
