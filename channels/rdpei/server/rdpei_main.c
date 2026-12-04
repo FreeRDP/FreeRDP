@@ -769,6 +769,17 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 		}
 	}
 
+	/* Input PDUs are only expected once the initialization phase has completed.
+	 * Ignore them before CS_READY as specified by [MS-RDPEI] 3.1.5.1. */
+	if (((priv->currentMsgType == EVENTID_TOUCH) || (priv->currentMsgType == EVENTID_PEN) ||
+	     (priv->currentMsgType == EVENTID_DISMISS_HOVERING_CONTACT)) &&
+	    (priv->automataState != STATE_WAITING_FRAME) && (priv->automataState != STATE_SUSPENDED))
+	{
+		WLog_WARN(TAG, "ignoring input PDU 0x%" PRIx16 " before client ready",
+		          priv->currentMsgType);
+		goto out;
+	}
+
 	/* when here we have the header + the body */
 	switch (priv->currentMsgType)
 	{
