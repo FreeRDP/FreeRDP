@@ -96,7 +96,6 @@ WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL tsmf_stream_push_sample(TSMF_STREAM* str
 
 WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL tsmf_media_init(void);
 
-FREERDP_LOCAL
-void tsmf_stream_start_threads(TSMF_STREAM* stream);
+WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL tsmf_stream_start_threads(TSMF_STREAM* stream);
 
 #endif /* FREERDP_CHANNEL_TSMF_CLIENT_MEDIA_H */
