@@ -68,6 +68,8 @@ typedef struct
 {
 	rdpShadowClient* client;
 	CliprdrServerContext* ctx;
+	/* channel send function replaced by srv_monitor_ready */
+	psCliprdrMonitorReady sendMonitorReady;
 
 	HANDLE thread;  /* clipboard watcher thread */
 	HWND hwnd;      /* message-only window owned by the thread */
@@ -955,8 +957,20 @@ static UINT srv_client_capabilities(CliprdrServerContext* ctx, const CLIPRDR_CAP
 static UINT srv_monitor_ready(CliprdrServerContext* ctx, const CLIPRDR_MONITOR_READY* ready)
 {
 	WINPR_ASSERT(ctx);
+	WINPR_ASSERT(ready);
 
 	ShadowClip* clip = clipOf(ctx);
+	if (!clip->sendMonitorReady)
+		return ERROR_INTERNAL_ERROR;
+
+	/* MonitorReady is a server-to-client send operation in the server channel
+	 * interface, not a client notification. Forward to the channel implementation
+	 * first: replacing it without chaining would silently drop the PDU that
+	 * starts the client-side clipboard synchronization. */
+	const UINT rc = clip->sendMonitorReady(ctx, ready);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
+
 	WLog_INFO(TAG, "cliprdr ready -- announcing current remote clipboard");
 	announce_local(clip);
 	return CHANNEL_RC_OK;
@@ -1145,6 +1159,7 @@ int win_shadow_cliprdr_init(rdpShadowClient* client)
 	clip->ctx->streamFileClipEnabled = TRUE;
 	clip->ctx->hasHugeFileSupport = TRUE;
 	clip->ctx->ClientCapabilities = srv_client_capabilities;
+	clip->sendMonitorReady = clip->ctx->MonitorReady;
 	clip->ctx->MonitorReady = srv_monitor_ready;
 	clip->ctx->TempDirectory = srv_temp_directory;
 	clip->ctx->ClientFormatList = srv_client_format_list;
