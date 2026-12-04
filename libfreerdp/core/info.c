@@ -1158,22 +1158,36 @@ static BOOL rdp_info_read_string(const char* what, wStream* s, size_t size, size
 		return FALSE;
 	}
 
-	const WCHAR* str = Stream_ConstPointer(s);
-	if (!Stream_SafeSeek(s, skipMax ? max : size))
+	const size_t wcharCount = size / sizeof(WCHAR);
+	WCHAR* str = (WCHAR*)calloc(wcharCount, sizeof(WCHAR));
+	if (!str)
 		return FALSE;
 
-	if (str[size / sizeof(WCHAR) - 1])
+	if (!Stream_Read_UTF16_String(s, str, wcharCount))
+	{
+		free(str);
+		return FALSE;
+	}
+
+	if (skipMax && !Stream_SafeSeek(s, max - size))
+	{
+		free(str);
+		return FALSE;
+	}
+
+	if (str[wcharCount - 1])
 	{
 		WLog_ERR(TAG, "protocol error: %s must be null terminated", what);
+		free(str);
 		return FALSE;
 	}
 
 	size_t len = 0;
-	char* rc = ConvertWCharNToUtf8Alloc(str, size / sizeof(WCHAR), &len);
+	char* rc = ConvertWCharNToUtf8Alloc(str, wcharCount, &len);
+	free(str);
 	if (!rc)
 	{
 		WLog_ERR(TAG, "failed to convert the %s string", what);
-		free(rc);
 		return FALSE;
 	}
 
