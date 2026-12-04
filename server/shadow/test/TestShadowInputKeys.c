@@ -294,7 +294,7 @@ static BOOL test_control_revocation_releases_keys(void)
 	EncomspServerContext context = WINPR_C_ARRAY_INIT;
 	context.custom = &fixture.client1;
 	ENCOMSP_CHANGE_PARTICIPANT_CONTROL_LEVEL_PDU pdu = WINPR_C_ARRAY_INIT;
-	pdu.Flags = ENCOMSP_MAY_VIEW;
+	pdu.Flags = ENCOMSP_REQUEST_VIEW;
 	pdu.ParticipantId = 1;
 	const UINT rc = encomsp_change_participant_control_level(&context, &pdu);
 	if ((rc != CHANNEL_RC_OK) || fixture.client1.mayInteract || !fixture.client1.mayView ||
@@ -306,6 +306,33 @@ static BOOL test_control_revocation_releases_keys(void)
 		              "control revocation did not release the held key "
 		              "(rc=%" PRIu32 ", calls=%" PRIu32 ", held=%" PRIu16 ")\n",
 		              rc, g_log.keyboardCalls, keys_held(&fixture, 0, code));
+		ok = FALSE;
+	}
+
+	fixture_uninit(&fixture);
+	return ok;
+}
+
+static BOOL test_control_request_is_capped_by_server_permissions(void)
+{
+	INPUT_FIXTURE fixture;
+	if (!fixture_init(&fixture))
+		return FALSE;
+
+	fixture.server.mayInteract = FALSE;
+	fixture.client1.mayInteract = FALSE;
+
+	EncomspServerContext context = WINPR_C_ARRAY_INIT;
+	context.custom = &fixture.client1;
+	ENCOMSP_CHANGE_PARTICIPANT_CONTROL_LEVEL_PDU pdu = WINPR_C_ARRAY_INIT;
+	pdu.Flags = ENCOMSP_REQUEST_INTERACT;
+	pdu.ParticipantId = 1;
+	const UINT rc = encomsp_change_participant_control_level(&context, &pdu);
+
+	BOOL ok = TRUE;
+	if ((rc != CHANNEL_RC_OK) || fixture.client1.mayInteract)
+	{
+		(void)fprintf(stderr, "interaction request escaped the server permission cap\n");
 		ok = FALSE;
 	}
 
@@ -325,6 +352,8 @@ int TestShadowInputKeys(int argc, char* argv[])
 	if (!test_input_permissions_and_offsets())
 		return -1;
 	if (!test_control_revocation_releases_keys())
+		return -1;
+	if (!test_control_request_is_capped_by_server_permissions())
 		return -1;
 	return 0;
 }

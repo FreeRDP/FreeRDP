@@ -48,11 +48,19 @@ encomsp_change_participant_control_level(EncomspServerContext* context,
 
 	const BOOL wasInteractive = client->mayInteract;
 
-	mayView = (pdu->Flags & ENCOMSP_MAY_VIEW) != 0;
-	mayInteract = (pdu->Flags & ENCOMSP_MAY_INTERACT) != 0;
+	mayView = (pdu->Flags & ENCOMSP_REQUEST_VIEW) != 0;
+	mayInteract = (pdu->Flags & ENCOMSP_REQUEST_INTERACT) != 0;
 
 	if (mayInteract && !mayView)
 		mayView = TRUE; /* may interact implies may view */
+
+	/* The PDU is a request, not a grant: the server options are the maximum
+	 * permissions a participant is entitled to. Interaction implies viewing,
+	 * so a server that allows interaction implicitly allows viewing too. */
+	const BOOL serverMayInteract = client->server->mayInteract;
+	const BOOL serverMayView = client->server->mayView || serverMayInteract;
+	mayInteract = mayInteract && serverMayInteract;
+	mayView = mayView && serverMayView;
 
 	if (mayInteract)
 	{
