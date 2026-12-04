@@ -1132,6 +1132,11 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	if (!appWindow->handle)
 		return FALSE;
 
+	/* Allows xf_AppWindowFromX11Window to map the handle back without a scan of all windows */
+	if (XSaveContext(xfc->display, appWindow->handle, xfc->railWindowContext,
+	                 (XPointer)appWindow) != 0)
+		return FALSE;
+
 	appWindow->gc =
 	    LogDynAndXCreateGC(xfc->log, xfc->display, appWindow->handle, GCGraphicsExposures, &gcv);
 
@@ -1533,6 +1538,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 
 	if (appWindow->handle)
 	{
+		(void)XDeleteContext(xfc->display, appWindow->handle, xfc->railWindowContext);
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
 		LogDynAndXDestroyWindow(xfc->log, xfc->display, appWindow->handle);
 	}
@@ -1581,35 +1587,24 @@ xfAppWindow* xf_rail_get_windowFrom(xfContext* xfc, UINT64 id, BOOL alreadyLocke
 xfAppWindow* xf_AppWindowFromX11WindowFrom(xfContext* xfc, Window wnd, BOOL haveX11Lock,
                                            const char* file, const char* fkt, size_t line)
 {
-	ULONG_PTR* pKeys = nullptr;
+	XPointer data = nullptr;
 
 	WINPR_ASSERT(xfc);
 	if (!xfc->railWindows)
 		return nullptr;
 
 	xfAppWindowsLockFrom(xfc, haveX11Lock, file, fkt, line);
-	size_t count = HashTable_GetKeys(xfc->railWindows, &pKeys);
 
-	for (size_t index = 0; index < count; index++)
+	/* Called for every X11 event: look the handle up directly (see xf_AppWindowCreate)
+	 * instead of walking all windows, their number is controlled by the server. */
+	if (XFindContext(xfc->display, wnd, xfc->railWindowContext, &data) == 0)
 	{
-		xfAppWindow* appWindow = get_windowUnlocked(xfc, *(UINT64*)pKeys[index]);
-
-		if (!appWindow)
-		{
-			xfAppWindowsUnlockFrom(xfc, haveX11Lock, file, fkt, line);
-			free(pKeys);
-			return nullptr;
-		}
-
-		if (appWindow->handle == wnd)
-		{
-			free(pKeys);
+		xfAppWindow* appWindow = WINPR_PACKED_ALIGN_CAST(xfAppWindow*, data);
+		if (appWindow)
 			return appWindow;
-		}
 	}
 
 	xfAppWindowsUnlockFrom(xfc, haveX11Lock, file, fkt, line);
-	free(pKeys);
 	return nullptr;
 }
 
