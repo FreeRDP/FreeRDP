@@ -376,6 +376,25 @@ error:
 	return 0;
 }
 
+/* offset is a position in the whole key list (all five caches, one after the other),
+ * *end is the position where the current cache ends in that list. */
+WINPR_ATTR_NODISCARD
+static UINT16 rdp_persist_entries(UINT32* offset, UINT16* step, UINT32* end, UINT16 totalEntries)
+{
+	WINPR_ASSERT(offset);
+	WINPR_ASSERT(step);
+	WINPR_ASSERT(end);
+
+	*end += totalEntries;
+	if (*offset >= *end)
+		return 0;
+
+	const UINT16 numEntries = WINPR_ASSERTING_INT_CAST(UINT16, MIN(*step, *end - *offset));
+	*step -= numEntries;
+	*offset += numEntries;
+	return numEntries;
+}
+
 WINPR_ATTR_NODISCARD
 static RDP_BITMAP_PERSISTENT_INFO rdp_persist_update(UINT32 offset, UINT16 step,
                                                      const RDP_BITMAP_PERSISTENT_INFO* info)
@@ -386,42 +405,12 @@ static RDP_BITMAP_PERSISTENT_INFO rdp_persist_update(UINT32 offset, UINT16 step,
 	RDP_BITMAP_PERSISTENT_INFO copy = *info;
 	copy.keyList = &info->keyList[offset];
 
-	if (offset < info->totalEntriesCache0)
-	{
-		copy.numEntriesCache0 =
-		    MIN(step, WINPR_ASSERTING_INT_CAST(UINT16, (info->totalEntriesCache0 - offset)));
-		step -= copy.numEntriesCache0;
-		offset += copy.numEntriesCache0;
-	}
-
-	if (offset < 1ull * info->totalEntriesCache0 + info->totalEntriesCache1)
-	{
-		copy.numEntriesCache1 =
-		    MIN(step, WINPR_ASSERTING_INT_CAST(UINT16, (info->totalEntriesCache1 - offset)));
-		step -= copy.numEntriesCache1;
-		offset += copy.numEntriesCache1;
-	}
-	if (offset <
-	    1ull * info->totalEntriesCache0 + info->totalEntriesCache1 + info->totalEntriesCache2)
-	{
-		copy.numEntriesCache2 =
-		    MIN(step, WINPR_ASSERTING_INT_CAST(UINT16, (info->totalEntriesCache2 - offset)));
-		step -= copy.numEntriesCache2;
-	}
-	if (offset < 1ull * info->totalEntriesCache0 + info->totalEntriesCache1 +
-	                 info->totalEntriesCache2 + info->totalEntriesCache3)
-	{
-		copy.numEntriesCache3 =
-		    MIN(step, WINPR_ASSERTING_INT_CAST(UINT16, (info->totalEntriesCache3 - offset)));
-		step -= copy.numEntriesCache3;
-	}
-	if (offset < 1ull * info->totalEntriesCache0 + info->totalEntriesCache1 +
-	                 info->totalEntriesCache2 + info->totalEntriesCache3 + info->totalEntriesCache4)
-	{
-		copy.numEntriesCache4 =
-		    MIN(step, WINPR_ASSERTING_INT_CAST(UINT16, (info->totalEntriesCache4 - offset)));
-		step -= copy.numEntriesCache4;
-	}
+	UINT32 end = 0;
+	copy.numEntriesCache0 = rdp_persist_entries(&offset, &step, &end, info->totalEntriesCache0);
+	copy.numEntriesCache1 = rdp_persist_entries(&offset, &step, &end, info->totalEntriesCache1);
+	copy.numEntriesCache2 = rdp_persist_entries(&offset, &step, &end, info->totalEntriesCache2);
+	copy.numEntriesCache3 = rdp_persist_entries(&offset, &step, &end, info->totalEntriesCache3);
+	copy.numEntriesCache4 = rdp_persist_entries(&offset, &step, &end, info->totalEntriesCache4);
 	copy.keyCount = maxSlots - step;
 	return copy;
 }
