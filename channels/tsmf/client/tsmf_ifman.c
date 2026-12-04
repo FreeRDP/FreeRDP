@@ -82,6 +82,9 @@ UINT tsmf_ifman_exchange_capability_request(TSMF_IFMAN* ifman)
 
 	const size_t xpos = Stream_GetPosition(ifman->output);
 	Stream_Copy(ifman->input, ifman->output, ifman->input_size);
+
+	/* The request is parsed in place, limit the stream length to the data received */
+	Stream_SealLength(ifman->output);
 	if (!Stream_SetPosition(ifman->output, xpos))
 		return ERROR_INVALID_DATA;
 
@@ -121,7 +124,7 @@ UINT tsmf_ifman_exchange_capability_request(TSMF_IFMAN* ifman)
 				if (!Stream_CheckAndLogRequiredLength(TAG, ifman->output, 4))
 					return ERROR_INVALID_DATA;
 
-				const UINT32 v = Stream_Get_UINT32(ifman->output);
+				const UINT32 v = Stream_Peek_Get_UINT32(ifman->output);
 				WINPR_UNUSED(v);
 				DEBUG_TSMF("server supported platform %" PRIu32 "", v);
 				/* Claim that we support both MF and DShow platforms. */
