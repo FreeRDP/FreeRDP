@@ -10,10 +10,16 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/codec/color.h>
 
+#if defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_MEDIA_FOUNDATION)
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 #include <CoreMedia/CoreMedia.h>
+#endif
 #include <freerdp/codec/video.h>
 #include "../h264.h"
+#endif
+
+#if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)
+#include <windows.h>
 #endif
 
 #if defined(WITH_MEDIA_FOUNDATION) || defined(WITH_OPENH264) || defined(WITH_VIDEO_FFMPEG) || \
@@ -946,6 +952,165 @@ fail:
 }
 #endif
 
+#if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)
+
+typedef struct
+{
+	UINT32 inputs;
+	UINT32 outputs;
+	UINT64 bytes;
+} MF_RATE_STATS;
+
+static UINT32 mf_test_rand(UINT32* state)
+{
+	UINT32 x = *state;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*state = x;
+	return x;
+}
+
+/* High entropy input makes the target impossible without frame drops. Use a
+ * small frame so this test stays fast; at 320x180 even the lowest quality P
+ * frames cost close to 100 kbit each. */
+WINPR_ATTR_NODISCARD
+static BOOL testMFVbrTarget(UINT32 bitRate, MF_RATE_STATS* stats)
+{
+	BOOL rc = FALSE;
+	UINT32 rng = 1;
+	const UINT32 width = 320;
+	const UINT32 height = 180;
+	BYTE* planes[3] = WINPR_C_ARRAY_INIT;
+	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
+	H264_CONTEXT* encoder = h264_context_new(TRUE);
+
+	WINPR_ASSERT(stats);
+	memset(stats, 0, sizeof(*stats));
+
+	if (!encoder || !h264_context_reset(encoder, width, height))
+		goto fail;
+	if (!h264_context_set_option(encoder, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_VBR) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_BITRATE, bitRate) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_FRAMERATE, 30) ||
+	    (h264_get_yuv_buffer(encoder, width, width, height, planes, strides) < 0))
+		goto fail;
+
+	for (UINT32 frame = 0; frame < 20; frame++)
+	{
+		for (UINT32 y = 0; y < height; y++)
+			for (UINT32 x = 0; x < width; x++)
+				planes[0][(size_t)y * strides[0] + x] = (BYTE)mf_test_rand(&rng);
+		for (UINT32 y = 0; y < height / 2; y++)
+			for (UINT32 x = 0; x < width / 2; x++)
+			{
+				planes[1][(size_t)y * strides[1] + x] = (BYTE)mf_test_rand(&rng);
+				planes[2][(size_t)y * strides[2] + x] = (BYTE)mf_test_rand(&rng);
+			}
+
+		BYTE* encoded = nullptr;
+		UINT32 encodedSize = 0;
+		if (h264_compress(encoder, &encoded, &encodedSize) < 0)
+			goto fail;
+		stats->inputs++;
+		if (encodedSize > 0)
+		{
+			stats->outputs++;
+			stats->bytes += encodedSize;
+		}
+		Sleep(50);
+	}
+
+	rc = TRUE;
+fail:
+	h264_context_free(encoder);
+	return rc;
+}
+
+/* avc420_compress must tell the caller when rate control dropped a frame:
+ * treating it like an unchanged frame would lose the damage after the user
+ * stops changing the desktop. */
+WINPR_ATTR_NODISCARD
+static BOOL testMFVbrDropResult(void)
+{
+	BOOL rc = FALSE;
+	UINT32 rng = 7;
+	UINT32 dropped = 0;
+	UINT32 stride = 0;
+	const UINT32 width = 320;
+	const UINT32 height = 180;
+	const RECTANGLE_16 full = { .left = 0, .top = 0, .right = width, .bottom = height };
+	H264_CONTEXT* encoder = h264_context_new(TRUE);
+	BYTE* src = allocRGB(PIXEL_FORMAT_BGRA32, width, height, &stride);
+
+	if (!encoder || !src || !h264_context_reset(encoder, width, height))
+		goto fail;
+	if (!h264_context_set_option(encoder, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_VBR) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_BITRATE, 100000) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_FRAMERATE, 30))
+		goto fail;
+
+	for (UINT32 frame = 0; frame < 12; frame++)
+	{
+		for (size_t x = 0; x < (size_t)stride * height; x++)
+			src[x] = (BYTE)mf_test_rand(&rng);
+
+		BYTE* encoded = nullptr;
+		UINT32 encodedSize = 0;
+		RDPGFX_H264_METABLOCK meta = WINPR_C_ARRAY_INIT;
+		const INT32 compressRc = avc420_compress(encoder, src, PIXEL_FORMAT_BGRA32, stride, width,
+		                                         height, &full, &encoded, &encodedSize, &meta);
+		free_h264_metablock(&meta);
+		if (compressRc < 0)
+			goto fail;
+		if (compressRc == 2)
+			dropped++;
+		Sleep(50);
+	}
+
+	rc = dropped > 0;
+fail:
+	if (!rc)
+		(void)fprintf(stderr, "[%s] no AVC420 rate-control drop was reported\n", __func__);
+	h264_context_free(encoder);
+	free(src);
+	return rc;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL testMFVbrRateControl(void)
+{
+	H264_CONTEXT* probe = h264_context_new(TRUE);
+	const BOOL isMF =
+	    probe && probe->subsystem && (strcmp(probe->subsystem->name, "MediaFoundation") == 0);
+	h264_context_free(probe);
+	if (!isMF)
+	{
+		(void)fprintf(stderr, "[%s] MediaFoundation encoder not in use, test skipped\n", __func__);
+		return TRUE;
+	}
+
+	MF_RATE_STATS low = WINPR_C_ARRAY_INIT;
+	MF_RATE_STATS high = WINPR_C_ARRAY_INIT;
+	if (!testMFVbrTarget(100000, &low) || !testMFVbrTarget(8000000, &high))
+		return FALSE;
+
+	printf("[%s] 100k: %u/%u outputs, %llu bytes; 8000k: %u/%u outputs, %llu bytes\n", __func__,
+	       low.outputs, low.inputs, (unsigned long long)low.bytes, high.outputs, high.inputs,
+	       (unsigned long long)high.bytes);
+
+	if ((high.outputs < (high.inputs * 3) / 4) || (low.outputs > high.outputs / 2) ||
+	    (low.bytes > high.bytes / 4))
+	{
+		(void)fprintf(stderr, "[%s] VBR targets do not discriminate encoder cost\n", __func__);
+		return FALSE;
+	}
+
+	return testMFVbrDropResult();
+}
+
+#endif
+
 WINPR_ATTR_NODISCARD
 int TestFreeRDPCodecH264(int argc, char* argv[])
 {
@@ -1033,6 +1198,11 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 		return -1;
 	if (!testEncodeAvc444v2NarrowFrame())
 		return -1;
+
+#if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)
+	if (!testMFVbrRateControl())
+		return -1;
+#endif
 
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 	H264_CONTEXT* vtEncoder = h264_context_new(TRUE);
