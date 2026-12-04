@@ -164,6 +164,11 @@ typedef struct
 	DWORD encOutputFlags;
 	DWORD encOutputSize;
 	LONGLONG encClockBase;
+	LONGLONG encRateLast100ns;
+	LONGLONG encRateTokens;
+	LONGLONG encRateLastAdapt100ns;
+	UINT32 encAdaptiveQP;
+	BOOL encRateStarted;
 	LONGLONG encSampleTime;
 	BOOL encHaveSampleTime;
 	BYTE* encData;
@@ -875,10 +880,17 @@ static BOOL mf_encoder_rate_control(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UI
 
 		case H264_RATECONTROL_VBR:
 		default:
-			/* a target bit rate, like OpenH264's RC_BITRATE_MODE; the bit rate is also on the
-			 * output type (MF_MT_AVG_BITRATE), which every encoder reads */
+			/* The MFT's bitrate driven modes do not converge on input whose cost is
+			 * above the encoder's minimum cost. Run it in quality mode instead and
+			 * control that quality from the measured output cost below. Keep the
+			 * mean bitrate property as a hint for encoders that use it in quality
+			 * mode; the media type bitrate stays authoritative for the public target. */
 			if (!mf_encoder_set_optional(h264, sys, &sCODECAPI_AVEncCommonRateControlMode,
-			                             "AVEncCommonRateControlMode", VT_UI4, FREERDP_MF_RC_CBR))
+			                             "AVEncCommonRateControlMode", VT_UI4,
+			                             FREERDP_MF_RC_QUALITY))
+				return FALSE;
+			if (FAILED(mf_encoder_set_value(h264, sys, &sCODECAPI_AVEncVideoEncodeQP,
+			                                "AVEncVideoEncodeQP", VT_UI8, sys->encAdaptiveQP)))
 				return FALSE;
 			if (!mf_encoder_set_optional(h264, sys, &sCODECAPI_AVEncCommonMeanBitRate,
 			                             "AVEncCommonMeanBitRate", VT_UI4, bitRate))
@@ -889,6 +901,29 @@ static BOOL mf_encoder_rate_control(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UI
 	return TRUE;
 }
 
+/* Seed quality from the target bits/pixel/frame. The controller corrects this
+ * estimate from measured output cost; the seed only avoids a needlessly large
+ * initial burst on low bitrate targets. */
+WINPR_ATTR_NODISCARD
+static UINT32 mf_encoder_initial_qp(UINT32 width, UINT32 height, UINT32 frameRate, UINT32 bitRate)
+{
+	if ((width == 0) || (height == 0) || (frameRate == 0) || (bitRate == 0))
+		return 51;
+
+	const double bpp = (double)bitRate / ((double)width * (double)height * (double)frameRate);
+	if (bpp < 0.04)
+		return 51;
+	if (bpp < 0.08)
+		return 48;
+	if (bpp < 0.15)
+		return 45;
+	if (bpp < 0.30)
+		return 42;
+	if (bpp < 0.60)
+		return 38;
+	return 34;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL mf_encoder_configure(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT32 width,
                                  UINT32 height, UINT32 frameRate, UINT32 bitRate)
@@ -897,6 +932,8 @@ static BOOL mf_encoder_configure(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT3
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(sys);
+
+	sys->encAdaptiveQP = mf_encoder_initial_qp(width, height, frameRate, bitRate);
 
 	/* the types of a running encoder can't change, start a new one */
 	if (sys->encStreaming || !sys->transform)
@@ -999,6 +1036,10 @@ static BOOL mf_encoder_configure(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT3
 	sys->encClockBase = 0;
 	sys->encSampleTime = 0;
 	sys->encHaveSampleTime = FALSE;
+	sys->encRateLast100ns = mf_encoder_now_100ns();
+	sys->encRateTokens = (LONGLONG)bitRate / 2;
+	sys->encRateStarted = FALSE;
+	sys->encRateLastAdapt100ns = sys->encRateLast100ns;
 	sys->encHeld = 0;
 	WLog_Print(h264->log, WLOG_DEBUG,
 	           "MediaFoundation H264 encoder: %" PRIu32 "x%" PRIu32 " %" PRIu32
@@ -1136,6 +1177,106 @@ static HRESULT mf_encoder_drain(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 	return S_OK;
 }
 
+/* Keep a wall clock token bucket of the public bitrate target. The MFT is run
+ * in quality mode, so these tokens are the measurement used to adapt quality;
+ * they deliberately do not rely on the MFT's own bitrate driven mode. */
+static void mf_encoder_rate_refill(H264_CONTEXT_MF* sys, UINT32 bitRate, H264_RATECONTROL_MODE mode)
+{
+	WINPR_ASSERT(sys);
+
+	if ((mode != H264_RATECONTROL_VBR) || (bitRate == 0))
+		return;
+
+	const LONGLONG now100ns = mf_encoder_now_100ns();
+	if (sys->encRateLast100ns == 0)
+		sys->encRateLast100ns = now100ns;
+	LONGLONG elapsed = now100ns - sys->encRateLast100ns;
+	if (elapsed < 0)
+		elapsed = 0;
+	if (elapsed > 10000000LL)
+		elapsed = 10000000LL;
+	sys->encRateLast100ns = now100ns;
+	sys->encRateTokens += ((LONGLONG)bitRate * elapsed) / 10000000LL;
+
+	/* Half a second of credit is enough for normal scene changes without
+	 * allowing long idle periods to become an unbounded bitrate burst. */
+	LONGLONG credit = (LONGLONG)bitRate / 2;
+	if (credit < 1)
+		credit = 1;
+	if (sys->encRateTokens > credit)
+		sys->encRateTokens = credit;
+}
+
+static void mf_encoder_rate_account(H264_CONTEXT_MF* sys, UINT32 bitRate,
+                                    H264_RATECONTROL_MODE mode, size_t bytes)
+{
+	WINPR_ASSERT(sys);
+
+	if ((mode != H264_RATECONTROL_VBR) || (bitRate == 0))
+		return;
+
+	sys->encRateStarted = TRUE;
+	if (bytes == 0)
+		return;
+
+	if (bytes > (size_t)INT64_MAX / 8u)
+	{
+		sys->encRateTokens = INT64_MIN / 2;
+		return;
+	}
+
+	const LONGLONG bits = (LONGLONG)bytes * 8;
+	if (sys->encRateTokens < (INT64_MIN / 2) + bits)
+		sys->encRateTokens = INT64_MIN / 2;
+	else
+		sys->encRateTokens -= bits;
+}
+
+static void mf_encoder_rate_adapt_qp(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT32 bitRate,
+                                     H264_RATECONTROL_MODE mode)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	if ((mode != H264_RATECONTROL_VBR) || (bitRate == 0))
+		return;
+
+	const LONGLONG now100ns = mf_encoder_now_100ns();
+	if ((sys->encRateLastAdapt100ns != 0) && (now100ns - sys->encRateLastAdapt100ns < 2000000LL))
+		return;
+	sys->encRateLastAdapt100ns = now100ns;
+
+	UINT32 qp = sys->encAdaptiveQP;
+	if (sys->encRateTokens < 0)
+	{
+		/* Compare in bit units to avoid overflowing while converting the debt
+		 * to milliseconds. */
+		const ULONGLONG debt = (ULONGLONG)(-sys->encRateTokens);
+		UINT32 step = 1;
+		if (debt > (ULONGLONG)bitRate / 2)
+			step++;
+		if (debt > ((ULONGLONG)bitRate * 3) / 2)
+			step++;
+		if (debt > (ULONGLONG)bitRate * 4)
+			step++;
+		qp += step;
+	}
+	else if ((sys->encRateTokens > (LONGLONG)bitRate / 4) && (qp > 22))
+	{
+		qp--;
+	}
+	if (qp < 22)
+		qp = 22;
+	if (qp > 51)
+		qp = 51;
+
+	if (qp == sys->encAdaptiveQP)
+		return;
+	if (SUCCEEDED(mf_encoder_set_value(h264, sys, &sCODECAPI_AVEncVideoEncodeQP,
+	                                   "AVEncVideoEncodeQP", VT_UI8, qp)))
+		sys->encAdaptiveQP = qp;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL mf_encoder_update(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT32 width, UINT32 height,
                               UINT32 frameRate, UINT32 bitRate)
@@ -1154,6 +1295,8 @@ static BOOL mf_encoder_update(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT32 w
 		                                "AVEncCommonMeanBitRate", VT_UI4, bitRate)))
 			return mf_encoder_configure(h264, sys, width, height, frameRate, bitRate);
 		sys->encBitRate = bitRate;
+		sys->encRateTokens = (LONGLONG)bitRate / 2;
+		sys->encRateLast100ns = mf_encoder_now_100ns();
 	}
 
 	if ((h264->RateControlMode == H264_RATECONTROL_CQP) && (sys->encQP != h264->QP))
@@ -1237,6 +1380,8 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 
 	if (!mf_encoder_update(h264, sys, width, height, frameRate, bitRate))
 		return -1;
+
+	mf_encoder_rate_refill(sys, bitRate, h264->RateControlMode);
 
 	HRESULT hr = sys->MFCreateMemoryBuffer(size, &buffer);
 	if (FAILED(hr))
@@ -1335,6 +1480,9 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 	hr = mf_encoder_drain(h264, sys);
 	if (FAILED(hr))
 		goto out;
+
+	mf_encoder_rate_account(sys, bitRate, h264->RateControlMode, sys->encDataLength);
+	mf_encoder_rate_adapt_qp(h264, sys, bitRate, h264->RateControlMode);
 
 	if (sys->encDataLength > UINT32_MAX)
 		goto out;
