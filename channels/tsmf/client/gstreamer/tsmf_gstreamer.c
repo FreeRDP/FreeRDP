@@ -1061,6 +1061,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE gstreamer_freerdp_tsmf_client_decoder_subsyst
 
 	if (tsmf_platform_create(decoder) < 0)
 	{
+		(void)tsmf_platform_free(decoder);
 		free(decoder);
 		return ERROR_INTERNAL_ERROR;
 	}

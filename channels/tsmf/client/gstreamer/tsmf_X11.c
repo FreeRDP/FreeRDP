@@ -173,6 +173,7 @@ const char* tsmf_platform_get_audio_sink(void)
 int tsmf_platform_create(TSMFGstreamerDecoder* decoder)
 {
 	struct X11Handle* hdl;
+	struct stat sb = WINPR_C_ARRAY_INIT;
 
 	if (!decoder)
 		return -1;
@@ -188,7 +189,9 @@ int tsmf_platform_create(TSMFGstreamerDecoder* decoder)
 	}
 
 	decoder->platform = hdl;
-	hdl->shmid = shm_open(get_shm_id(), (O_RDWR | O_CREAT), (PROT_READ | PROT_WRITE));
+	/* The object is created and filled with the parent window id by xfreerdp,
+	 * do not create an empty one here. */
+	hdl->shmid = shm_open(get_shm_id(), O_RDWR, 0);
 	if (hdl->shmid == -1)
 	{
 		char ebuffer[256] = WINPR_C_ARRAY_INIT;
@@ -197,10 +200,17 @@ int tsmf_platform_create(TSMFGstreamerDecoder* decoder)
 		return -2;
 	}
 
+	if ((fstat(hdl->shmid, &sb) != 0) || (sb.st_size < (off_t)sizeof(Window)))
+	{
+		WLog_ERR(TAG, "shared memory %s does not contain a window id", get_shm_id());
+		return -2;
+	}
+
 	hdl->xfwin = mmap(0, sizeof(void*), PROT_READ | PROT_WRITE, MAP_SHARED, hdl->shmid, 0);
 	if (hdl->xfwin == MAP_FAILED)
 	{
 		WLog_ERR(TAG, "shmat failed!");
+		hdl->xfwin = nullptr;
 		return -3;
 	}
 
