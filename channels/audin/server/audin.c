@@ -36,6 +36,7 @@
 #define AUDIN_TAG CHANNELS_TAG("audin.server")
 
 #define SNDIN_HEADER_SIZE 1
+#define SNDIN_AUDIO_FORMAT_FIXED_SIZE 18
 
 typedef enum
 {
@@ -137,9 +138,9 @@ static UINT audin_server_recv_formats(audin_server_context* context, wStream* s,
 		return ERROR_INVALID_DATA;
 	}
 
-	/* basic sanity check, we need at least pdu.NumFormats * sizeof(AUDIO_FORMAT) bytes of data */
+	/* basic sanity check, we need at least pdu.NumFormats fixed-size wire format entries */
 	if (!Stream_CheckAndLogRequiredCapacityOfSizeWLog(audin->log, s, pdu.NumFormats,
-	                                                  sizeof(AUDIO_FORMAT)))
+	                                                  SNDIN_AUDIO_FORMAT_FIXED_SIZE))
 		return ERROR_INVALID_DATA;
 
 	if (pdu.NumFormats > 512)
