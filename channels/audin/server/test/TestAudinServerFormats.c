@@ -37,6 +37,7 @@ size_t server_audin_get_formats(AUDIO_FORMAT** dst_formats)
 #include "../audin.c"
 
 static const AUDIO_FORMAT test_pcm = { WAVE_FORMAT_PCM, 2, 44100, 176400, 4, 16, 0, nullptr };
+static const AUDIO_FORMAT test_alaw = { WAVE_FORMAT_ALAW, 1, 8000, 8000, 1, 8, 0, nullptr };
 
 typedef struct
 {
@@ -130,9 +131,80 @@ fail:
 	return rc;
 }
 
+typedef struct
+{
+	BOOL called;
+	UINT32 initialFormat;
+} OpenCapture;
+
+static UINT test_send_open(audin_server_context* context, const SNDIN_OPEN* open)
+{
+	OpenCapture* capture = (OpenCapture*)context->userdata;
+	capture->called = TRUE;
+	capture->initialFormat = open->initialFormat;
+	return CHANNEL_RC_OK;
+}
+
+static BOOL test_open_initial_format_is_client_index(void)
+{
+	BOOL rc = FALSE;
+	OpenCapture capture = WINPR_C_ARRAY_INIT;
+	audin_server_context* context = audin_server_context_new(nullptr);
+
+	if (!context)
+		return FALSE;
+	context->userdata = &capture;
+	context->SendOpen = test_send_open;
+
+	AUDIO_FORMAT clientPcm = test_pcm;
+	const AUDIO_FORMAT serverFormats[] = { test_alaw, test_pcm };
+	if (!audin_server_set_formats(context, ARRAYSIZE(serverFormats), serverFormats))
+	{
+		(void)fprintf(stderr, "failed to set server formats\n");
+		goto fail;
+	}
+
+	SNDIN_FORMATS clientFormats = WINPR_C_ARRAY_INIT;
+	clientFormats.NumFormats = 1;
+	clientFormats.SoundFormats = &clientPcm;
+
+	/* The client list contains PCM at index 0. The same format is at index 1 in
+	 * the server list, but MS-RDPEAI requires initialFormat to reference the
+	 * client-established list. */
+	const UINT error = context->ReceiveFormats(context, &clientFormats);
+	if ((error != CHANNEL_RC_OK) || !capture.called)
+	{
+		(void)fprintf(stderr, "format negotiation failed: error %" PRIu32 ", called %" PRIu8 "\n",
+		              error, (UINT8)capture.called);
+		goto fail;
+	}
+	if (capture.initialFormat != 0)
+	{
+		(void)fprintf(stderr, "open initialFormat %" PRIu32 " is not client index 0\n",
+		              capture.initialFormat);
+		goto fail;
+	}
+
+	SNDIN_FORMATCHANGE confirm = WINPR_C_ARRAY_INIT;
+	confirm.NewFormat = 0;
+	const UINT confirmError = context->ReceiveFormatChange(context, &confirm);
+	if (confirmError != CHANNEL_RC_OK)
+	{
+		(void)fprintf(stderr, "client format confirmation rejected: %" PRIu32 "\n", confirmError);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	audin_server_context_free(context);
+	return rc;
+}
+
 int TestAudinServerFormats(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	if (!test_formats_pdu_wire_size())
+		return -1;
+	if (!test_open_initial_format_is_client_index())
 		return -1;
 	return 0;
 }

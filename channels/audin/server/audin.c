@@ -804,7 +804,7 @@ static UINT audin_server_receive_formats_default(audin_server_context* context,
 			if (audio_format_compatible(&audin->audin_server_formats[i], &formats->SoundFormats[j]))
 			{
 				audin->audin_negotiated_format = &audin->audin_server_formats[i];
-				audin->audin_client_format_idx = i;
+				audin->audin_client_format_idx = j;
 				return send_open(audin);
 			}
 		}
