@@ -1375,6 +1375,7 @@ static DWORD WINAPI x11_shadow_subsystem_thread(LPVOID arg)
 	wMessagePipe* MsgPipe = nullptr;
 	MsgPipe = subsystem->common.MsgPipe;
 	nCount = 0;
+	events[nCount++] = subsystem->stopEvent;
 	events[nCount++] = subsystem->common.event;
 	events[nCount++] = MessageQueue_Event(MsgPipe->In);
 	subsystem->common.captureFrameRate = 16;
@@ -1387,6 +1388,9 @@ static DWORD WINAPI x11_shadow_subsystem_thread(LPVOID arg)
 		const DWORD dwTimeout =
 		    (DWORD)((cTime > frameTime) ? 0 : MIN(UINT32_MAX, frameTime - cTime));
 		status = WaitForMultipleObjects(nCount, events, FALSE, dwTimeout);
+
+		if (WaitForSingleObject(subsystem->stopEvent, 0) == WAIT_OBJECT_0)
+			break;
 
 		if (WaitForSingleObject(MessageQueue_Event(MsgPipe->In), 0) == WAIT_OBJECT_0)
 		{
@@ -1886,12 +1890,36 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	return 1;
 }
 
+static void x11_shadow_capture_thread_stop(x11ShadowSubsystem* subsystem)
+{
+	if (subsystem->stopEvent)
+		(void)SetEvent(subsystem->stopEvent);
+
+	if (subsystem->thread)
+	{
+		(void)WaitForSingleObject(subsystem->thread, INFINITE);
+		(void)CloseHandle(subsystem->thread);
+		subsystem->thread = nullptr;
+	}
+
+	if (subsystem->stopEvent)
+	{
+		(void)CloseHandle(subsystem->stopEvent);
+		subsystem->stopEvent = nullptr;
+	}
+}
+
 static int x11_shadow_subsystem_uninit(rdpShadowSubsystem* sub)
 {
 	x11ShadowSubsystem* subsystem = (x11ShadowSubsystem*)sub;
 
 	if (!subsystem)
 		return -1;
+
+	/* Normally the capture thread is joined in Stop, before the server core
+	 * releases screen and capture state. Keep this idempotent fallback for
+	 * partial init/error lifetimes that never reached Stop. */
+	x11_shadow_capture_thread_stop(subsystem);
 
 	if (subsystem->display)
 	{
@@ -1922,10 +1950,20 @@ static int x11_shadow_subsystem_start(rdpShadowSubsystem* sub)
 	if (!subsystem)
 		return -1;
 
-	if (!(subsystem->thread =
-	          CreateThread(nullptr, 0, x11_shadow_subsystem_thread, (void*)subsystem, 0, nullptr)))
+	if (subsystem->thread)
+		return 1; /* already started */
+
+	subsystem->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	if (!subsystem->stopEvent)
+		return -1;
+
+	subsystem->thread =
+	    CreateThread(nullptr, 0, x11_shadow_subsystem_thread, (void*)subsystem, 0, nullptr);
+	if (!subsystem->thread)
 	{
 		WLog_ERR(TAG, "Failed to create thread");
+		(void)CloseHandle(subsystem->stopEvent);
+		subsystem->stopEvent = nullptr;
 		return -1;
 	}
 
@@ -1940,15 +1978,7 @@ static int x11_shadow_subsystem_stop(rdpShadowSubsystem* sub)
 	if (!subsystem)
 		return -1;
 
-	if (subsystem->thread)
-	{
-		if (MessageQueue_PostQuit(subsystem->common.MsgPipe->In, 0))
-			(void)WaitForSingleObject(subsystem->thread, INFINITE);
-
-		(void)CloseHandle(subsystem->thread);
-		subsystem->thread = nullptr;
-	}
-
+	x11_shadow_capture_thread_stop(subsystem);
 	return 1;
 }
 

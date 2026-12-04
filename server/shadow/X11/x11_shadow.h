@@ -56,6 +56,7 @@ struct x11_shadow_subsystem
 	rdpShadowSubsystem common;
 
 	HANDLE thread;
+	HANDLE stopEvent;
 
 	UINT32 bpp;
 	int xfds;
