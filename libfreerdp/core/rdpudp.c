@@ -289,9 +289,12 @@ typedef enum WINPR_C23_ENUM_TYPE(uint8_t)
  * Windows moves at most ~2500 per second. */
 #define RDPUDP2_STALE_AOA_REACH 16384
 
-/* Server: Limits the distance between the newest data sequence number and the oldest one in
+/* Limits the distance between the newest data sequence number and the oldest one in
  * flight, including resends. [MS-RDPEUDP2] 3.1.1.1.3 limits the active range to 32767, as
- * exceeding half the space causes serial arithmetic to treat AckOfAcks as a number ahead. */
+ * exceeding half the space causes serial arithmetic to treat AckOfAcks as a number ahead.
+ * A client stops sending new data here as well (span_has_room): its window only counts the
+ * datagrams in flight, and a server that acknowledges all but the oldest one would lead the
+ * sequence numbers once around the space, back onto that datagram (see send_base_advance). */
 #define RDPUDP2_MAX_RESEND_SPAN (RDPUDP_RECEIVE_REACH - 1)
 
 /* [MS-RDPEUDP2] 3.1.5.1.3: the peer resends a lost chunk under a new data sequence number, and
@@ -1509,8 +1512,9 @@ static BOOL send_chunk_now(rdpUdp* udp, BYTE* data, size_t length)
 	return rdpudp_transmit(udp, p);
 }
 
-/* Check if another datagram can be sent without exceeding RDPUDP2_MAX_SPAN from the
- * oldest unacked packet, and without taking the index entry of one still in flight. */
+/* Check if another datagram can be sent without exceeding RDPUDP2_MAX_SPAN (a client:
+ * RDPUDP2_MAX_RESEND_SPAN) from the oldest unacked packet, and without taking the index entry
+ * of one still in flight. Versions 1 and 2 have 32 bit numbers, the index entry bounds them. */
 WINPR_ATTR_NODISCARD
 static BOOL span_has_room(const rdpUdp* udp)
 {
@@ -1519,10 +1523,11 @@ static BOOL span_has_room(const rdpUdp* udp)
 		return TRUE;
 	if (udp->pendingIndex[next_send_seq(udp) & 0xFFFF] != 0)
 		return FALSE;
-	if (!udp->server)
+	if (udp->version != RDPUDP_PROTOCOL_VERSION_3)
 		return TRUE;
 	const UINT16 base = WINPR_ASSERTING_INT_CAST(UINT16, sender_base(udp));
-	return seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded), base) < RDPUDP2_MAX_SPAN;
+	const UINT16 limit = udp->server ? RDPUDP2_MAX_SPAN : RDPUDP2_MAX_RESEND_SPAN;
+	return seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded), base) < limit;
 }
 
 WINPR_ATTR_NODISCARD
@@ -2961,7 +2966,7 @@ static BOOL run_timers(rdpUdp* udp)
 		/* Resends use new sequence numbers. If the gap between the newest and oldest in-flight
 		 * packets reaches the limit, the oldest is resent first to advance sendBase; others
 		 * are handled in the next scan, which occurs immediately. */
-		if (udp->server && v3 && (p->seq != udp->sendBase) &&
+		if (v3 && (p->seq != udp->sendBase) &&
 		    (seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded),
 		                WINPR_ASSERTING_INT_CAST(UINT16, udp->sendBase)) >=
 		     RDPUDP2_MAX_RESEND_SPAN))

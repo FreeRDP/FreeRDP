@@ -2145,6 +2145,147 @@ fail:
 	return rc;
 }
 
+/* An ACK vector whose base is reported as received: count datagrams from base on arrived, and
+ * nothing is said about those below it. */
+static BOOL send_ack_vector(TestCtx* ctx, UINT16 base, size_t count)
+{
+	BYTE wire[8] = WINPR_C_ARRAY_INIT;
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, wire, sizeof(wire));
+	if ((count == 0) || (count > 63))
+		return FALSE;
+	Stream_Seek(s, 1); /* the prefix byte */
+	Stream_Write_UINT16(s, (UINT16)(V3_ACKVEC | (15u << 12)));
+	Stream_Write_UINT16(s, base);                       /* BaseSeqNum */
+	Stream_Write_UINT8(s, 1);                           /* codedAckVecSize, no timestamp */
+	Stream_Write_UINT8(s, (BYTE)(0x80 | 0x40 | count)); /* a run of received packets */
+	const size_t layout = Stream_GetPosition(s) - 1;
+	wire[0] = (BYTE)((layout << 5) | (V3_TYPE_STANDARD << 1));
+	const BYTE eighth = wire[7];
+	wire[7] = wire[0];
+	wire[0] = eighth;
+	return server_send_raw(ctx, wire, sizeof(wire));
+}
+
+/* A client's window only counts the datagrams in flight. Its oldest one and the one after it
+ * stay unacknowledged here, and every later one is acknowledged with an ACK vector that says
+ * nothing about what lies below its base, until the client sends no new ones. The oldest has
+ * timed out once by then, which leaves it the longer timeout of the two; after that the clock
+ * stands still. */
+static BOOL client_sends_on_past_an_unacknowledged_datagram(TestCtx* ctx, V3Packet* oldest,
+                                                            UINT16* newest)
+{
+	SynInfo syn = WINPR_C_ARRAY_INIT;
+	if (!ctx_start(ctx, TRUE, &syn))
+		return FALSE;
+	/* the test clock takes over from the system clock without going back */
+	g_serverTime = GetTickCount64() * 1000000ULL;
+	rdpudp_set_clock(ctx->udp, server_clock, nullptr);
+	if (!send_syn_ack(ctx, syn.initialSequence, RDPUDP_PROTOCOL_VERSION_3))
+		return FALSE;
+	for (size_t x = 0; (x < 100) && (rdpudp_get_state(ctx->udp) != RDPUDP_STATE_ESTABLISHED); x++)
+	{
+		if (!pump(ctx))
+			return FALSE;
+	}
+	if (rdpudp_get_state(ctx->udp) != RDPUDP_STATE_ESTABLISHED)
+		return FALSE;
+
+	if (!rdpudp_send(ctx->udp, (const BYTE*)"x", 1) || !collect_data(ctx, 1, 1000))
+		return FALSE;
+	/* its first timeout, the resend has a new data sequence number */
+	g_serverTime += 300ULL * 1000000ULL;
+	if (!rdpudp_check(ctx->udp) || !collect_data(ctx, 1, 1000))
+		return FALSE;
+	const V3Packet* sent = first_data(ctx);
+	if (!sent)
+		return FALSE;
+	*oldest = *sent;
+	if (!rdpudp_send(ctx->udp, (const BYTE*)"x", 1) || !collect_data(ctx, 1, 1000))
+		return FALSE;
+	sent = first_data(ctx);
+	if (!sent)
+		return FALSE;
+	*newest = sent->dataSeq;
+
+	for (size_t total = 0; total < 0x10000;)
+	{
+		for (size_t x = 0; x < 60; x++)
+		{
+			if (!rdpudp_send(ctx->udp, (const BYTE*)"x", 1))
+				return FALSE;
+		}
+		if (!pump(ctx) || !drain(ctx, 0))
+			return FALSE;
+		/* nothing, and nothing a little later either: the client has stopped */
+		if ((count_data(ctx) == 0) && !drain(ctx, 20))
+			return FALSE;
+		const size_t count = count_data(ctx);
+		if (count == 0)
+			break;
+		sent = first_data(ctx);
+		if (!sent || (sent->dataSeq != (UINT16)(*newest + 1)) ||
+		    !send_ack_vector(ctx, sent->dataSeq, count))
+			return FALSE;
+		*newest = (UINT16)(*newest + count);
+		total += count;
+	}
+	return TRUE;
+}
+
+/* A server that acknowledged all but the oldest datagram led the client's data sequence numbers
+ * once around the space and back onto that datagram. Acknowledged then, it left sendBase on the
+ * next sequence number with a datagram still in flight, which send_base_advance asserts cannot
+ * happen. The client stops short of half the space ([MS-RDPEUDP2] 3.1.1.1.3) and goes on when the
+ * oldest datagram is acknowledged. */
+static BOOL client_keeps_its_sequence_numbers_within_half_the_space(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	V3Packet oldest = WINPR_C_ARRAY_INIT;
+	UINT16 newest = 0;
+	CHECK(client_sends_on_past_an_unacknowledged_datagram(&ctx, &oldest, &newest));
+	CHECK((UINT16)(newest - oldest.dataSeq) < 32767);
+
+	CHECK(send_ack(&ctx, oldest.dataSeq));
+	CHECK(pump(&ctx));
+	CHECK(drain(&ctx, 20));
+	CHECK(rdpudp_get_state(ctx.udp) == RDPUDP_STATE_ESTABLISHED);
+	const V3Packet* sent = first_data(&ctx);
+	CHECK(sent && (sent->dataSeq == (UINT16)(newest + 1)));
+	CHECK(sent->hasAoA && (sent->aoa == (UINT16)(oldest.dataSeq + 1)));
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
+/* A resend takes a new data sequence number, and at that limit there is no room for one either.
+ * When the second datagram times out the oldest is resent first, before its own timeout, which
+ * moves sendBase on. */
+static BOOL client_resends_its_oldest_datagram_first_at_the_limit(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	V3Packet oldest = WINPR_C_ARRAY_INIT;
+	UINT16 newest = 0;
+	CHECK(client_sends_on_past_an_unacknowledged_datagram(&ctx, &oldest, &newest));
+
+	g_serverTime += 300ULL * 1000000ULL;
+	CHECK(rdpudp_check(ctx.udp));
+	CHECK(rdpudp_check(ctx.udp));
+	CHECK(drain(&ctx, 20));
+	CHECK(count_data(&ctx) == 2);
+	const V3Packet* sent = first_data(&ctx);
+	CHECK(sent && (sent->channelSeq == oldest.channelSeq));
+	CHECK(sent->dataSeq == (UINT16)(newest + 1));
+	CHECK(sent->hasAoA && (sent->aoa == (UINT16)(oldest.dataSeq + 1)));
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
 /* A data packet of ours carries a cumulative ACK when one is pending. While a packet behind the
  * window waits for its ACK vector, that ACK would take the vector's place, and nothing would send
  * the vector until the next standalone ACK. */
@@ -2598,6 +2739,10 @@ static const TestCase cases[] = {
 	  ack_of_acks_far_past_its_own_packet_keeps_the_chunk },
 	{ "server_backs_off_once_for_many_timeouts", server_backs_off_once_for_many_timeouts },
 	{ "client_resends_at_least_every_two_seconds", client_resends_at_least_every_two_seconds },
+	{ "client_keeps_its_sequence_numbers_within_half_the_space",
+	  client_keeps_its_sequence_numbers_within_half_the_space },
+	{ "client_resends_its_oldest_datagram_first_at_the_limit",
+	  client_resends_its_oldest_datagram_first_at_the_limit },
 	{ "server_limits_buffered_chunks_until_verified",
 	  server_limits_buffered_chunks_until_verified },
 	{ "server_ends_a_silent_connection", server_ends_a_silent_connection },
