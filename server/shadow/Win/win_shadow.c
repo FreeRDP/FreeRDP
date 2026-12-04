@@ -346,13 +346,54 @@ static BOOL win_shadow_input_unicode_keyboard_event(rdpShadowSubsystem* subsyste
 	return TRUE;
 }
 
+/* Convert client framebuffer coordinates to the normalized absolute
+ * coordinates SendInput expects. Client coordinates have their origin at the
+ * bounding rectangle of the shared monitor layout; SendInput only covers a
+ * secondary monitor when MOUSEEVENTF_VIRTUALDESK is set. */
+static DWORD win_shadow_mouse_position(rdpShadowSubsystem* subsystem, UINT16 x, UINT16 y, LONG* dx,
+                                       LONG* dy)
+{
+	WINPR_ASSERT(subsystem);
+	WINPR_ASSERT(dx);
+	WINPR_ASSERT(dy);
+
+	const MONITOR_DEF* geometry = &subsystem->virtualScreen;
+	if (!subsystem->useVirtualScreen)
+	{
+		const UINT32 index =
+		    (subsystem->selectedMonitor < subsystem->numMonitors) ? subsystem->selectedMonitor : 0;
+		if (subsystem->numMonitors > 0)
+			geometry = &subsystem->monitors[index];
+	}
+
+	const INT64 desktopX = (INT64)geometry->left + x;
+	const INT64 desktopY = (INT64)geometry->top + y;
+	const INT64 virtualWidth =
+	    (INT64)subsystem->virtualScreen.right - subsystem->virtualScreen.left + 1;
+	const INT64 virtualHeight =
+	    (INT64)subsystem->virtualScreen.bottom - subsystem->virtualScreen.top + 1;
+	if ((virtualWidth < 1) || (virtualHeight < 1))
+	{
+		*dx = 0;
+		*dy = 0;
+	}
+	else
+	{
+		const INT64 relativeX = desktopX - subsystem->virtualScreen.left;
+		const INT64 relativeY = desktopY - subsystem->virtualScreen.top;
+		*dx = (LONG)((relativeX * 65535) / virtualWidth);
+		*dy = (LONG)((relativeY * 65535) / virtualHeight);
+	}
+
+	return MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+}
+
 static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
                                          UINT16 flags, UINT16 x, UINT16 y)
 {
 	(void)win_shadow_follow_input_desktop();
 	INPUT event = WINPR_C_ARRAY_INIT;
-	float width;
-	float height;
+	DWORD positionFlags = 0;
 	MOUSEINPUT* mi =
 #if defined(NONAMELESSUNION)
 	    &event.u.mi;
@@ -377,16 +418,8 @@ static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 	}
 	else
 	{
-		/* Normalize against the captured framebuffer, not GetSystemMetrics:
-		 * this process is not marked DPI aware, so the metrics are
-		 * virtualized (scaled down) on a desktop with display scaling while
-		 * the client coordinates are physical pixels of the primary screen
-		 * the subsystem geometry describes. */
-		width = (float)((winShadowSubsystem*)subsystem)->width;
-		height = (float)((winShadowSubsystem*)subsystem)->height;
-		mi->dx = (LONG)((float)x * (65535.0f / width));
-		mi->dy = (LONG)((float)y * (65535.0f / height));
-		mi->dwFlags = MOUSEEVENTF_ABSOLUTE;
+		positionFlags = win_shadow_mouse_position(subsystem, x, y, &mi->dx, &mi->dy);
+		mi->dwFlags = positionFlags;
 
 		if (flags & PTR_FLAGS_MOVE)
 		{
@@ -394,7 +427,7 @@ static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 			win_shadow_send_input("mouse", &event);
 		}
 
-		mi->dwFlags = MOUSEEVENTF_ABSOLUTE;
+		mi->dwFlags = positionFlags;
 
 		if (flags & PTR_FLAGS_BUTTON1)
 		{
@@ -434,8 +467,7 @@ static BOOL win_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 {
 	(void)win_shadow_follow_input_desktop();
 	INPUT event = WINPR_C_ARRAY_INIT;
-	float width;
-	float height;
+	DWORD positionFlags = 0;
 	MOUSEINPUT* mi =
 #if defined(NONAMELESSUNION)
 	    &event.u.mi;
@@ -449,13 +481,8 @@ static BOOL win_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 
 		if (flags & PTR_FLAGS_MOVE)
 		{
-			/* same as above: the physical framebuffer, not virtualized
-			 * GetSystemMetrics values, is the coordinate domain */
-			width = (float)((winShadowSubsystem*)subsystem)->width;
-			height = (float)((winShadowSubsystem*)subsystem)->height;
-			mi->dx = (LONG)((float)x * (65535.0f / width));
-			mi->dy = (LONG)((float)y * (65535.0f / height));
-			mi->dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE;
+			positionFlags = win_shadow_mouse_position(subsystem, x, y, &mi->dx, &mi->dy);
+			mi->dwFlags = positionFlags | MOUSEEVENTF_MOVE;
 			win_shadow_send_input("extended mouse", &event);
 		}
 
