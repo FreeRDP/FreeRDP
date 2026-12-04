@@ -142,7 +142,7 @@ extern "C"
 	{
 		rdpContext context;
 
-		HANDLE thread;
+		HANDLE thread; /* unused since 3.34.2 */
 		BOOL activated;
 		BOOL first_frame;
 		BOOL inLobby;
