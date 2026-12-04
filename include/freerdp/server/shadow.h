@@ -209,6 +209,8 @@ extern "C"
 		BOOL mayInteract;
 		BOOL shareSubRect;
 		BOOL authentication;
+		/** the explicitly selected monitor, or UINT32_MAX to let a capable
+		 *  subsystem share its virtual screen */
 		UINT32 selectedMonitor;
 		RECTANGLE_16 subRect;
 
@@ -294,6 +296,9 @@ extern "C"
 		UINT32 selectedMonitor;
 		MONITOR_DEF monitors[16];
 		MONITOR_DEF virtualScreen;
+		/** the surface spans virtualScreen, not only selectedMonitor
+		 *  @since version 3.35.0 */
+		BOOL useVirtualScreen;
 
 		/* This event indicates that we have graphic change */
 		/* such as screen update and resize. It should not be */
