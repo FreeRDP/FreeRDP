@@ -17,7 +17,7 @@
 
 define_channel_client("video")
 
-set(${MODULE_PREFIX}_SRCS video_main.c video_main.h)
+set(${MODULE_PREFIX}_SRCS video_main.c video_main.h video_reassembly.c video_reassembly.h)
 
 set(${MODULE_PREFIX}_LIBS winpr)
 include_directories(..)
