@@ -856,78 +856,98 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 
 #endif
 
+typedef struct
+{
+	MONITOR_DEF* monitors;
+	UINT32 maxMonitors;
+	UINT32 count;
+} WIN_SHADOW_MONITOR_ENUM;
+
+static BOOL CALLBACK win_shadow_monitor_enum_proc(HMONITOR hmon, HDC hdc, LPRECT rect, LPARAM param)
+{
+	WINPR_UNUSED(hdc);
+	WINPR_UNUSED(rect);
+
+	WIN_SHADOW_MONITOR_ENUM* context = (WIN_SHADOW_MONITOR_ENUM*)param;
+	if (!context || (context->count >= context->maxMonitors))
+		return TRUE;
+
+	MONITORINFO mi = WINPR_C_ARRAY_INIT;
+	mi.cbSize = sizeof(mi);
+	if (!GetMonitorInfo(hmon, &mi))
+		return TRUE;
+
+	MONITOR_DEF* monitor = &context->monitors[context->count++];
+	monitor->left = mi.rcMonitor.left;
+	monitor->top = mi.rcMonitor.top;
+	/* MONITOR_DEF uses inclusive edges, RECT exclusive ones */
+	monitor->right = mi.rcMonitor.right - 1;
+	monitor->bottom = mi.rcMonitor.bottom - 1;
+	monitor->flags = (mi.dwFlags & MONITORINFOF_PRIMARY) ? MONITOR_PRIMARY : 0;
+	return TRUE;
+}
+
 static UINT32 win_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors)
 {
-	HDC hdc;
-	int index;
-	int desktopWidth;
-	int desktopHeight;
-	DWORD iDevNum = 0;
-	int numMonitors = 0;
-	MONITOR_DEF* monitor;
-	DISPLAY_DEVICE displayDevice = WINPR_C_ARRAY_INIT;
+	if (!monitors || (maxMonitors == 0))
+		return 0;
 
-	displayDevice.cb = sizeof(DISPLAY_DEVICE);
+	WIN_SHADOW_MONITOR_ENUM context = { .monitors = monitors,
+		                                .maxMonitors = MIN(maxMonitors, 16),
+		                                .count = 0 };
 
-	/* Skip adapters which are not attached to the desktop: on machines with
-	 * a BMC/management GPU (e.g. ASPEED) listed as device 0 while the real GPU
-	 * is attached later in the list, CreateDC for the unattached device fails
-	 * and the monitor rectangle stays zeroed, which results in a 1x1 surface. */
+	/* EnumDisplayMonitors enumerates the outputs actually attached to the
+	 * desktop, regardless of which display adapter owns them. Unlike the
+	 * former EnumDisplayDevices/CreateDC probe this sees every output and
+	 * preserves the signed virtual-screen coordinates of monitors left of
+	 * or above the primary. */
+	if (!EnumDisplayMonitors(nullptr, nullptr, win_shadow_monitor_enum_proc, (LPARAM)&context))
+		context.count = 0;
+
+	UINT32 primary = UINT32_MAX;
+	for (UINT32 index = 0; index < context.count; index++)
 	{
-		DWORD devNum = 0;
-		BOOL attached = FALSE;
-		DISPLAY_DEVICE probe = WINPR_C_ARRAY_INIT;
-		probe.cb = sizeof(DISPLAY_DEVICE);
-		while (EnumDisplayDevices(nullptr, devNum, &probe, 0))
+		if (monitors[index].flags & MONITOR_PRIMARY)
 		{
-			if (probe.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
-			{
-				attached = TRUE;
-				break;
-			}
-			devNum++;
-			probe.cb = sizeof(DISPLAY_DEVICE);
-		}
-		if (attached && (devNum != 0))
-		{
-			displayDevice.cb = sizeof(DISPLAY_DEVICE);
-			if (EnumDisplayDevices(nullptr, devNum, &displayDevice, 0))
-				iDevNum = devNum;
+			primary = index;
+			break;
 		}
 	}
 
-	if (EnumDisplayDevices(nullptr, iDevNum, &displayDevice, 0))
+	/* The rest of the shadow server expects the primary at index 0. */
+	if ((primary != UINT32_MAX) && (primary != 0))
 	{
-		hdc = CreateDC(displayDevice.DeviceName, nullptr, nullptr, nullptr);
-		desktopWidth = GetDeviceCaps(hdc, HORZRES);
-		desktopHeight = GetDeviceCaps(hdc, VERTRES);
-		index = 0;
-		numMonitors = 1;
-		monitor = &monitors[index];
-		monitor->left = 0;
-		monitor->top = 0;
-		/* right and bottom are inclusive, as the shadow server reads them */
-		monitor->right = desktopWidth - 1;
-		monitor->bottom = desktopHeight - 1;
-		monitor->flags = 1;
-		DeleteDC(hdc);
+		const MONITOR_DEF first = monitors[0];
+		monitors[0] = monitors[primary];
+		monitors[primary] = first;
+	}
+	else if ((primary == UINT32_MAX) && (context.count > 0))
+	{
+		monitors[0].flags = MONITOR_PRIMARY;
 	}
 
-	/* Fallback to the primary screen metrics if enumeration did not
-	 * yield a usable rectangle, otherwise shadow_screen_new computes a
-	 * 1x1 surface and clients are resized to 1x1. */
-	if ((numMonitors == 0) || (monitors[0].right <= 0) || (monitors[0].bottom <= 0))
+	/* Fallback to the primary screen metrics if enumeration did not yield a
+	 * usable rectangle, otherwise shadow_screen_new computes a 1x1 surface
+	 * and clients are resized to 1x1. */
+	BOOL usable = FALSE;
+	if (context.count > 0)
 	{
-		monitor = &monitors[0];
+		const MONITOR_DEF* monitor = &monitors[0];
+		usable = (monitor->right >= monitor->left) && (monitor->bottom >= monitor->top);
+	}
+
+	if (!usable)
+	{
+		MONITOR_DEF* monitor = &monitors[0];
 		monitor->left = 0;
 		monitor->top = 0;
 		monitor->right = GetSystemMetrics(SM_CXSCREEN) - 1;
 		monitor->bottom = GetSystemMetrics(SM_CYSCREEN) - 1;
-		monitor->flags = 1;
-		numMonitors = 1;
+		monitor->flags = MONITOR_PRIMARY;
+		context.count = 1;
 	}
 
-	return numMonitors;
+	return context.count;
 }
 
 /* Win counterpart of x11_shadow_check_resize: track desktop display mode
