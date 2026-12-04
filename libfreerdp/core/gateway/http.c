@@ -1141,6 +1141,7 @@ int http_chuncked_read(BIO* bio, rdpContext* context, BYTE* pBuffer, size_t size
 			break;
 			default:
 				/* invalid state / ChunkStateEnd */
+				BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 				return -1;
 		}
 	}
