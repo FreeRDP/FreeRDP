@@ -23,6 +23,7 @@ if(BUILD_TESTING_INTERNAL)
     TestTransportWriteFail.c
     TestInputWriteFail.c
     TestLogonInfo.c
+    TestRdgUnicode.c
     TestRemoteSettings.c
     TestRemoteShadow.c
   )

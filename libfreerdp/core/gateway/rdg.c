@@ -305,11 +305,13 @@ static const char* capabilities_enum_to_string(UINT32 capabilities)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL rdg_read_http_unicode_string(wLog* log, wStream* s, const WCHAR** string,
-                                         UINT16* lengthInBytes)
+BOOL rdg_read_http_unicode_string(wLog* log, wStream* s, WCHAR** string, UINT16* lengthInBytes)
 {
 	UINT16 strLenBytes = 0;
 	size_t rem = Stream_GetRemainingLength(s);
+
+	if (string)
+		*string = nullptr;
 
 	/* Read length of the string */
 	if (!Stream_CheckAndLogRequiredLengthWLog(log, s, 4))
@@ -320,11 +322,27 @@ static BOOL rdg_read_http_unicode_string(wLog* log, wStream* s, const WCHAR** st
 	}
 	Stream_Read_UINT16(s, strLenBytes);
 
-	/* Remember position of our string */
-	const WCHAR* str = Stream_ConstPointer(s);
+	if ((strLenBytes % sizeof(WCHAR)) != 0)
+	{
+		WLog_Print(log, WLOG_ERROR, "Invalid unicode string byte length %" PRIu16, strLenBytes);
+		return FALSE;
+	}
 
-	/* seek past the string - if this fails something is wrong */
-	if (!Stream_SafeSeek(s, strLenBytes))
+	const size_t wcharCount = strLenBytes / sizeof(WCHAR);
+	WCHAR* str = nullptr;
+	if (string)
+	{
+		str = (WCHAR*)calloc(wcharCount + 1, sizeof(WCHAR));
+		if (!str)
+			return FALSE;
+
+		if (!Stream_Read_UTF16_String(s, str, wcharCount))
+		{
+			free(str);
+			return FALSE;
+		}
+	}
+	else if (!Stream_SafeSeek(s, strLenBytes))
 	{
 		WLog_Print(log, WLOG_ERROR,
 		           "Could not read stream data, only have %" PRIuz " bytes, expected %" PRIu16,
@@ -941,7 +959,7 @@ static BOOL rdg_process_tunnel_response_optional(rdpRdg* rdg, wStream* s, UINT16
 
 	if (fieldsPresent & HTTP_TUNNEL_RESPONSE_FIELD_CONSENT_MSG)
 	{
-		const WCHAR* msg = nullptr;
+		WCHAR* msg = nullptr;
 		UINT16 msgLenBytes = 0;
 		rdpContext* context = rdg->context;
 
@@ -955,8 +973,11 @@ static BOOL rdg_process_tunnel_response_optional(rdpRdg* rdg, wStream* s, UINT16
 			return FALSE;
 		}
 
-		return IFCALLRESULT(TRUE, context->instance->PresentGatewayMessage, context->instance,
-		                    GATEWAY_MESSAGE_CONSENT, TRUE, TRUE, msgLenBytes, msg);
+		const BOOL rc =
+		    IFCALLRESULT(TRUE, context->instance->PresentGatewayMessage, context->instance,
+		                 GATEWAY_MESSAGE_CONSENT, TRUE, TRUE, msgLenBytes, msg);
+		free(msg);
+		return rc;
 	}
 
 	return TRUE;
@@ -1937,7 +1958,7 @@ static BOOL rdg_process_keep_alive_packet(rdpRdg* rdg)
 WINPR_ATTR_NODISCARD
 static BOOL rdg_process_service_message(rdpRdg* rdg, wStream* s)
 {
-	const WCHAR* msg = nullptr;
+	WCHAR* msg = nullptr;
 	UINT16 msgLenBytes = 0;
 	rdpContext* context = rdg->context;
 	WINPR_ASSERT(context);
@@ -1950,8 +1971,10 @@ static BOOL rdg_process_service_message(rdpRdg* rdg, wStream* s)
 		return FALSE;
 	}
 
-	return IFCALLRESULT(TRUE, context->instance->PresentGatewayMessage, context->instance,
-	                    GATEWAY_MESSAGE_SERVICE, TRUE, FALSE, msgLenBytes, msg);
+	const BOOL rc = IFCALLRESULT(TRUE, context->instance->PresentGatewayMessage, context->instance,
+	                             GATEWAY_MESSAGE_SERVICE, TRUE, FALSE, msgLenBytes, msg);
+	free(msg);
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD

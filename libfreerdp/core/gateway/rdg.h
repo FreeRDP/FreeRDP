@@ -23,6 +23,7 @@
 #include <winpr/wtypes.h>
 #include <winpr/stream.h>
 #include <winpr/winpr.h>
+#include <winpr/wlog.h>
 
 #include <freerdp/api.h>
 #include <freerdp/types.h>
@@ -33,6 +34,12 @@
 typedef struct rdp_rdg rdpRdg;
 
 FREERDP_LOCAL void rdg_free(rdpRdg* rdg);
+
+/* Reads an HTTP_UNICODE_STRING. If string is not nullptr it receives a newly
+ * allocated, aligned copy that the caller must free. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdg_read_http_unicode_string(wLog* log, wStream* s, WCHAR** string,
+                                                UINT16* lengthInBytes);
 
 WINPR_ATTR_MALLOC(rdg_free, 1)
 WINPR_ATTR_NODISCARD
