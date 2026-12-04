@@ -35,6 +35,22 @@ WINPR_ATTR_MALLOC(conctrl_free, 1)
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL rdpConctrl* conctrl_new(rdpRdp* rdp);
 
+/* Forgets the per-connection state (channel, candidates), e.g. for a redirection. Keeps the
+ * ICE servers. */
+FREERDP_LOCAL void conctrl_reset(rdpConctrl* conctrl);
+
+/* The gateway's iceServersConfig JSON (TURN servers and credentials), from the ARM reply. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL conctrl_set_ice_servers(rdpConctrl* conctrl, const char* iceServers);
+
+/* Sends our ICE candidates (PDU 0x15). */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL conctrl_send_candidates(rdpConctrl* conctrl, const BYTE* json, size_t length);
+
+/* Sends the Initiate Multitransport Response (PDU 0x18). */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL conctrl_send_mt_response(rdpConctrl* conctrl, UINT32 requestId, HRESULT hr);
+
 /* TRUE if the "conctrl" channel is part of the connection (loaded with /vc:conctrl). */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_wanted(const rdpConctrl* conctrl);

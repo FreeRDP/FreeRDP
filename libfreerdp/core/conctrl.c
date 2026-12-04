@@ -29,7 +29,10 @@
  * (channels/conctrl, loaded with /vc:conctrl) only puts the channel into the connection.
  * PDU layout: see channels/conctrl/client/conctrl_main.c.
  *
- * ICE is not implemented yet: the request is logged and declined, the connection stays on TCP.
+ * The request (0x17) goes to multitransport_client_request_ice() with the host's candidates
+ * (0x15, which comes first) and the gateway's TURN servers (iceServersConfig, from arm.c). The
+ * tunnel thread runs ICE (ice.c), our candidates go back as 0x15, and the response as 0x18 once
+ * the tunnel is up or has failed.
  */
 
 #include <freerdp/config.h>
@@ -45,6 +48,7 @@
 #include "mcs.h"
 #include "channels.h"
 #include "connection.h"
+#include "multitransport.h"
 #include "conctrl.h"
 
 #define TAG FREERDP_TAG("core.conctrl")
@@ -75,7 +79,21 @@ struct rdp_conctrl
 	UINT32 heartbeats;
 	wStream* data_in;
 	size_t totalLength;
+
+	char* iceServers; /* the gateway's iceServersConfig JSON, holds TURN credentials */
+	char* remote;     /* the host's last candidate JSON */
+	size_t remoteLength;
 };
+
+static void conctrl_free_secret(char** str, size_t length)
+{
+	if (*str)
+	{
+		memset(*str, 0, length);
+		free(*str);
+		*str = nullptr;
+	}
+}
 
 rdpConctrl* conctrl_new(rdpRdp* rdp)
 {
@@ -86,12 +104,39 @@ rdpConctrl* conctrl_new(rdpRdp* rdp)
 	return conctrl;
 }
 
-void conctrl_free(rdpConctrl* conctrl)
+void conctrl_reset(rdpConctrl* conctrl)
 {
 	if (!conctrl)
 		return;
 	Stream_Free(conctrl->data_in, TRUE);
+	conctrl->data_in = nullptr;
+	conctrl->totalLength = 0;
+	conctrl->channelId = 0;
+	conctrl->started = FALSE;
+	conctrl->heartbeats = 0;
+	conctrl_free_secret(&conctrl->remote, conctrl->remoteLength);
+	conctrl->remoteLength = 0;
+}
+
+void conctrl_free(rdpConctrl* conctrl)
+{
+	if (!conctrl)
+		return;
+	conctrl_reset(conctrl);
+	if (conctrl->iceServers)
+		conctrl_free_secret(&conctrl->iceServers, strlen(conctrl->iceServers));
 	free(conctrl);
+}
+
+BOOL conctrl_set_ice_servers(rdpConctrl* conctrl, const char* iceServers)
+{
+	WINPR_ASSERT(conctrl);
+	if (conctrl->iceServers)
+		conctrl_free_secret(&conctrl->iceServers, strlen(conctrl->iceServers));
+	if (!iceServers)
+		return TRUE;
+	conctrl->iceServers = _strdup(iceServers);
+	return conctrl->iceServers != nullptr;
 }
 
 WINPR_ATTR_NODISCARD
@@ -229,7 +274,7 @@ static void conctrl_log_candidates(const char* json, size_t length)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL conctrl_recv_candidates(wStream* s)
+static BOOL conctrl_recv_candidates(rdpConctrl* conctrl, wStream* s)
 {
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 8))
 		return FALSE;
@@ -241,7 +286,14 @@ static BOOL conctrl_recv_candidates(wStream* s)
 	WLog_INFO(TAG, "ICE candidates PDU: version %" PRIu16 ", %" PRIu16 " bytes of JSON", version,
 	          length);
 	conctrl_log_candidates(Stream_ConstPointer(s), length);
-	Stream_Seek(s, length);
+
+	conctrl_free_secret(&conctrl->remote, conctrl->remoteLength);
+	conctrl->remoteLength = 0;
+	conctrl->remote = calloc(length + 1ull, 1);
+	if (!conctrl->remote)
+		return FALSE;
+	Stream_Read(s, conctrl->remote, length);
+	conctrl->remoteLength = length;
 	return TRUE;
 }
 
@@ -253,20 +305,49 @@ static BOOL conctrl_recv_mt_request(rdpConctrl* conctrl, wStream* s)
 	const UINT32 requestId = Stream_Get_UINT32(s);
 	const UINT16 protocol = Stream_Get_UINT16(s);
 	const UINT16 reserved = Stream_Get_UINT16(s);
+	const BYTE* cookie = Stream_ConstPointer(s);
 	Stream_Seek(s, CONCTRL_COOKIE_LENGTH);
 
-	WLog_INFO(TAG,
-	          "multitransport request %" PRIu32 " on conctrl: protocol 0x%04" PRIx16
-	          ", reserved %" PRIu16 "; declining, ICE is not implemented",
-	          requestId, protocol, reserved);
+	WLog_DBG(TAG, "multitransport request %" PRIu32 ", reserved %" PRIu16, requestId, reserved);
+	const state_run_t rc = multitransport_client_request_ice(
+	    conctrl->rdp->multitransport, requestId, protocol, cookie, conctrl->remote,
+	    conctrl->remoteLength, conctrl->iceServers);
+	return !state_run_failed(rc);
+}
+
+BOOL conctrl_send_mt_response(rdpConctrl* conctrl, UINT32 requestId, HRESULT hr)
+{
+	WINPR_ASSERT(conctrl);
+	WLog_INFO(TAG, "multitransport response %" PRIu32 ": 0x%08" PRIx32, requestId, (UINT32)hr);
 
 	BYTE pdu[12] = WINPR_C_ARRAY_INIT;
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* r = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
 	Stream_Write_UINT32(r, CONCTRL_PDU_MT_RESPONSE);
 	Stream_Write_UINT32(r, requestId);
-	Stream_Write_INT32(r, E_ABORT);
+	Stream_Write_INT32(r, hr);
 	return conctrl_send(conctrl, pdu, sizeof(pdu));
+}
+
+BOOL conctrl_send_candidates(rdpConctrl* conctrl, const BYTE* json, size_t length)
+{
+	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(json);
+	if (length > UINT16_MAX)
+		return FALSE;
+
+	wStream* s = Stream_New(nullptr, 12 + length);
+	if (!s)
+		return FALSE;
+	Stream_Write_UINT32(s, CONCTRL_PDU_ICE_CANDIDATES);
+	Stream_Write_UINT32(s, 0); /* reserved */
+	Stream_Write_UINT16(s, 1); /* version */
+	Stream_Write_UINT16(s, (UINT16)length);
+	Stream_Write(s, json, length);
+	const BOOL rc = conctrl_send(conctrl, Stream_Buffer(s), Stream_GetPosition(s));
+	memset(Stream_Buffer(s), 0, Stream_Capacity(s));
+	Stream_Free(s, TRUE);
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD
@@ -289,7 +370,7 @@ static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 				WLog_INFO(TAG, "heartbeat %" PRIu32, conctrl->heartbeats);
 			return TRUE;
 		case CONCTRL_PDU_ICE_CANDIDATES:
-			return conctrl_recv_candidates(s);
+			return conctrl_recv_candidates(conctrl, s);
 		case CONCTRL_PDU_MT_REQUEST:
 			return conctrl_recv_mt_request(conctrl, s);
 		default:

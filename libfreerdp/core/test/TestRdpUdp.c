@@ -2717,7 +2717,89 @@ typedef struct
 	BOOL (*fn)(void);
 } TestCase;
 
+/* Datagrams one end sent, for the other end to take. */
+typedef struct
+{
+	BYTE data[32][1500];
+	size_t length[32];
+	size_t count;
+} Datagrams;
+
+static BOOL datagrams_send(void* custom, const BYTE* data, size_t length)
+{
+	Datagrams* q = custom;
+	if ((q->count < ARRAYSIZE(q->data)) && (length <= sizeof(q->data[0])))
+	{
+		memcpy(q->data[q->count], data, length);
+		q->length[q->count++] = length;
+	}
+	return TRUE; /* a full queue loses the datagram */
+}
+
+static BOOL datagrams_deliver(Datagrams* q, rdpUdp* udp)
+{
+	for (size_t i = 0; i < q->count; i++)
+	{
+		if (!rdpudp_receive(udp, q->data[i], q->length[i]))
+			return FALSE;
+	}
+	q->count = 0;
+	return TRUE;
+}
+
+/* A client without a socket, as on a path ICE found: it sends through a callback and takes the
+ * SYN+ACK and everything after through rdpudp_receive(). */
+static BOOL external_client_connects(void)
+{
+	BOOL rc = FALSE;
+	static Datagrams toServer;
+	static Datagrams toClient;
+	ServerSent sent = WINPR_C_ARRAY_INIT;
+	ServerSent got = WINPR_C_ARRAY_INIT;
+	BYTE cookieHash[32] = WINPR_C_ARRAY_INIT;
+	memset(cookieHash, 0x5a, sizeof(cookieHash));
+	toServer.count = 0;
+	toClient.count = 0;
+
+	rdpUdp* client = rdpudp_new(WLog_Get(TAG), cookieHash, server_on_receive, &got);
+	rdpUdp* server = rdpudp_new(WLog_Get(TAG), nullptr, server_on_receive, &sent);
+	CHECK(client && server);
+	CHECK(rdpudp_get_socket(client) == INVALID_SOCKET);
+
+	/* the client takes nothing before it has sent its SYN */
+	BYTE junk[4] = WINPR_C_ARRAY_INIT;
+	CHECK(!rdpudp_receive(client, junk, sizeof(junk)));
+
+	CHECK(rdpudp_connect_external(client, datagrams_send, &toServer));
+	CHECK(rdpudp_get_state(client) == RDPUDP_STATE_SYN_SENT);
+	CHECK(toServer.count == 1);
+	CHECK(rdpudp_accept(server, datagrams_send, &toClient, toServer.data[0], toServer.length[0]));
+	toServer.count = 0;
+
+	CHECK(datagrams_deliver(&toClient, client));
+	CHECK(rdpudp_get_state(client) == RDPUDP_STATE_ESTABLISHED);
+	CHECK(rdpudp_get_version(client) == RDPUDP_PROTOCOL_VERSION_3);
+
+	CHECK(rdpudp_send(client, (const BYTE*)"c", 1));
+	CHECK(rdpudp_send(server, (const BYTE*)"s", 1));
+	for (size_t x = 0; (x < 200) && ((sent.delivered < 1) || (got.delivered < 1)); x++)
+	{
+		CHECK(rdpudp_check(client));
+		CHECK(datagrams_deliver(&toServer, server));
+		CHECK(rdpudp_check(server));
+		CHECK(datagrams_deliver(&toClient, client));
+		Sleep(1);
+	}
+	CHECK((sent.delivered == 1) && (got.delivered == 1));
+	rc = TRUE;
+fail:
+	rdpudp_free(client);
+	rdpudp_free(server);
+	return rc;
+}
+
 static const TestCase cases[] = {
+	{ "external_client_connects", external_client_connects },
 	{ "syn_offers_version_3_with_the_cookie_hash", syn_offers_version_3_with_the_cookie_hash },
 	{ "syn_offers_version_2_without_a_cookie_hash", syn_offers_version_2_without_a_cookie_hash },
 	{ "dummy_packets_are_acknowledged_but_not_delivered",

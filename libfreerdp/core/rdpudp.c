@@ -3191,6 +3191,22 @@ BOOL rdpudp_connect(rdpUdp* udp, const struct sockaddr* addr, size_t addrlen)
 	return send_syn(udp);
 }
 
+BOOL rdpudp_connect_external(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom)
+{
+	WINPR_ASSERT(udp);
+	WINPR_ASSERT(send);
+
+	if (udp->state != RDPUDP_STATE_CLOSED)
+		return FALSE;
+
+	udp->ownsSocket = FALSE;
+	udp->sendFn = send;
+	udp->sendCustom = sendCustom;
+	udp->state = RDPUDP_STATE_SYN_SENT;
+	udp->lastReceived = now_ms(udp);
+	return send_syn(udp);
+}
+
 /* [MS-RDPEUDP] 3.1.5.1.3: The SYN+ACK is a SYN that acknowledges the client's
  * snInitialSequenceNumber and carries the negotiated MTU and version. Like the
  * SYN, it is zero-padded to the MTU, but contains no cookieHash. */
@@ -3353,7 +3369,9 @@ BOOL rdpudp_receive(rdpUdp* udp, BYTE* data, size_t length)
 	WINPR_ASSERT(udp);
 	WINPR_ASSERT(data); /* process_datagram requires a buffer even for empty datagrams */
 
-	if (udp->state != RDPUDP_STATE_ESTABLISHED)
+	/* a client without a socket also takes the SYN+ACK this way */
+	if ((udp->state != RDPUDP_STATE_ESTABLISHED) &&
+	    (udp->server || (udp->state != RDPUDP_STATE_SYN_SENT)))
 		return FALSE;
 	if (!process_datagram(udp, data, length))
 	{

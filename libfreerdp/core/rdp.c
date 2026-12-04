@@ -2788,6 +2788,7 @@ BOOL rdp_reset(rdpRdp* rdp)
 
 	bulk_reset(rdp->bulk);
 	multitransport_reset(rdp->multitransport);
+	conctrl_reset(rdp->conctrl);
 	Queue_Clear(rdp->deferred);
 
 	rdp_reset_free(rdp);

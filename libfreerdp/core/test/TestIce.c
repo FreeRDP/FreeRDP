@@ -1,0 +1,623 @@
+/* ICE agent and TURN client against a fake Azure Virtual Desktop host and a fake TURN server, on
+ * the loopback interface. The test plays the controlling host: it checks, nominates and sends
+ * data, and answers the agent's TURN requests the way the gateway's relays do (300, 401, then
+ * success). */
+
+#include <stdio.h>
+#include <string.h>
+
+#include <winpr/crt.h>
+#include <winpr/json.h>
+#include <winpr/ssl.h>
+#include <winpr/stream.h>
+#include <winpr/synch.h>
+#include <winpr/sysinfo.h>
+#include <winpr/winsock.h>
+
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+#include "../stun.h"
+#include "../ice.h"
+
+#define HOST_UFRAG "HostUfrag123"
+#define HOST_PASSWORD "hostPasswordhostPasswordhostPasswordhostPas="
+#define TURN_USER "turnuser"
+#define TURN_PASSWORD "turnpassword"
+#define TURN_REALM "rtcmedia"
+#define TURN_NONCE "0123456789abcdef"
+
+#define FAIL(...)                                             \
+	do                                                        \
+	{                                                         \
+		(void)fprintf(stderr, "%s:%d: ", __func__, __LINE__); \
+		(void)fprintf(stderr, __VA_ARGS__);                   \
+		(void)fprintf(stderr, "\n");                          \
+		goto fail;                                            \
+	} while (0)
+
+typedef struct
+{
+	BYTE data[2048];
+	size_t length;
+	UINT32 count;
+} Delivered;
+
+static BOOL deliver(void* custom, BYTE* data, size_t length)
+{
+	Delivered* d = custom;
+	if (length > sizeof(d->data))
+		return FALSE;
+	memcpy(d->data, data, length);
+	d->length = length;
+	d->count++;
+	return TRUE;
+}
+
+static SOCKET open_socket(struct sockaddr_in* addr)
+{
+	SOCKET s = _socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s == INVALID_SOCKET)
+		return s;
+	memset(addr, 0, sizeof(*addr));
+	addr->sin_family = AF_INET;
+	addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int length = (int)sizeof(*addr);
+	u_long nonBlocking = 1;
+	if ((_bind(s, (const struct sockaddr*)addr, (int)sizeof(*addr)) != 0) ||
+	    (_getsockname(s, (struct sockaddr*)addr, &length) != 0) ||
+	    (_ioctlsocket(s, FIONBIO, &nonBlocking) != 0))
+	{
+		closesocket(s);
+		return INVALID_SOCKET;
+	}
+	return s;
+}
+
+static BOOL same_addr(const struct sockaddr_in* a, const struct sockaddr_in* b)
+{
+	return (a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr);
+}
+
+/* Runs the agent until sock gets a datagram, or 2 s pass. */
+static size_t pump(rdpIce* ice, Delivered* d, SOCKET sock, BYTE* buffer, size_t size,
+                   struct sockaddr_in* from)
+{
+	const UINT64 end = GetTickCount64() + 2000;
+	while (GetTickCount64() < end)
+	{
+		if (!ice_check(ice, deliver, d))
+			return 0;
+		int fromLength = (int)sizeof(*from);
+		const int rc =
+		    _recvfrom(sock, (char*)buffer, (int)size, 0, (struct sockaddr*)from, &fromLength);
+		if (rc > 0)
+			return (size_t)rc;
+		Sleep(2);
+	}
+	return 0;
+}
+
+/* Runs the agent until sock gets a STUN message of type (or, for type 0, ChannelData). Other
+ * datagrams, e.g. retransmitted checks, are skipped. */
+static size_t expect(rdpIce* ice, Delivered* d, SOCKET sock, UINT16 type, BYTE* buffer, size_t size,
+                     struct sockaddr_in* from, rdpStunMessage* msg)
+{
+	for (size_t i = 0; i < 64; i++)
+	{
+		const size_t length = pump(ice, d, sock, buffer, size, from);
+		if (length == 0)
+			return 0;
+		if (type == 0)
+		{
+			if ((buffer[0] & 0xC0) == 0x40)
+				return length;
+			continue;
+		}
+		if (stun_parse(msg, buffer, length) && (msg->type == type))
+			return length;
+	}
+	return 0;
+}
+
+static void send_to(SOCKET sock, const struct sockaddr_in* to, const BYTE* data, size_t length)
+{
+	(void)_sendto(sock, (const char*)data, (int)length, 0, (const struct sockaddr*)to,
+	              (int)sizeof(*to));
+}
+
+/* The host's check: USERNAME "agent:host", keyed with the agent's password. */
+static size_t host_check(rdpIce* ice, BYTE* buffer, size_t size, BYTE tid[STUN_TID_LENGTH],
+                         BOOL nominate, BOOL wrongKey)
+{
+	wStream sbuffer = { 0 };
+	wStream* s = Stream_StaticInit(&sbuffer, buffer, size);
+	char username[64] = { 0 };
+	(void)_snprintf(username, sizeof(username), "%s:%s", ice_get_local_ufrag(ice), HOST_UFRAG);
+	const char* key = wrongKey ? "wrong" : ice_get_local_password(ice);
+	if (!stun_new_tid(tid) || !stun_write_header(s, STUN_BINDING_REQUEST, tid) ||
+	    !stun_write_attr(s, STUN_ATTR_USERNAME, username, strlen(username)) ||
+	    !stun_write_attr_u32(s, STUN_ATTR_PRIORITY, 0x6EFFFEFF) ||
+	    !stun_write_attr_u64(s, STUN_ATTR_ICE_CONTROLLING, 42))
+		return 0;
+	if (nominate && !stun_write_attr(s, STUN_ATTR_USE_CANDIDATE, nullptr, 0))
+		return 0;
+	if (!stun_write_integrity(s, (const BYTE*)key, strlen(key)) || !stun_write_fingerprint(s))
+		return 0;
+	return Stream_GetPosition(s);
+}
+
+/* The answer to one of the agent's checks, keyed with the host's password. */
+static size_t host_answer(const rdpStunMessage* check, const struct sockaddr_in* mapped,
+                          BYTE* buffer, size_t size)
+{
+	wStream sbuffer = { 0 };
+	wStream* s = Stream_StaticInit(&sbuffer, buffer, size);
+	if (!stun_write_header(s, STUN_BINDING_SUCCESS, check->tid) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_MAPPED_ADDRESS, (const struct sockaddr*)mapped) ||
+	    !stun_write_integrity(s, (const BYTE*)HOST_PASSWORD, strlen(HOST_PASSWORD)) ||
+	    !stun_write_fingerprint(s))
+		return 0;
+	return Stream_GetPosition(s);
+}
+
+static BOOL check_is_ours(const rdpIce* ice, const rdpStunMessage* msg)
+{
+	char expected[64] = { 0 };
+	(void)_snprintf(expected, sizeof(expected), "%s:%s", HOST_UFRAG, ice_get_local_ufrag(ice));
+	UINT16 length = 0;
+	const BYTE* username = stun_find_attr(msg, STUN_ATTR_USERNAME, &length);
+	return username && (length == strlen(expected)) && (memcmp(username, expected, length) == 0) &&
+	       stun_find_attr(msg, STUN_ATTR_ICE_CONTROLLED, &length) &&
+	       stun_check_integrity(msg, (const BYTE*)HOST_PASSWORD, strlen(HOST_PASSWORD)) &&
+	       stun_check_fingerprint(msg);
+}
+
+static char* remote_description(const struct sockaddr_in* host)
+{
+	char* json = nullptr;
+	size_t length = 0;
+	(void)winpr_asprintf(
+	    &json, &length,
+	    "{\"PacingMs\":\"10\",\"Full\":\"1\",\"Version\":\"1\",\"Candidates\":{\"count\":\"2\","
+	    "\"0\":{\"transportAddress\":\"[fe80::1]:5000\",\"ipv6\":\"1\",\"type\":\"0\","
+	    "\"priority\":\"2130705919\",\"transport\":\"udp\"},"
+	    "\"1\":{\"transportAddress\":\"127.0.0.1:%u\",\"baseAddress\":\"127.0.0.1:%u\","
+	    "\"ipv6\":\"0\",\"type\":\"0\",\"priority\":\"2130706175\",\"transport\":\"udp\"}},"
+	    "\"Username\":\"" HOST_UFRAG "\",\"Password\":\"" HOST_PASSWORD "\","
+	    "\"StunTimeoutMs\":\"100\",\"StunRetryCount\":\"3\"}",
+	    ntohs(host->sin_port), ntohs(host->sin_port));
+	return json;
+}
+
+/* Our description: the right credentials, and count candidates of which the first is type 0. */
+static BOOL check_description(const rdpIce* ice, const char* json, size_t length, UINT32 count,
+                              const char* relayed)
+{
+	WINPR_JSON* root = WINPR_JSON_ParseWithLength(json, length);
+	BOOL rc = FALSE;
+	if (!root)
+		FAIL("our description does not parse: %s", json);
+
+	WINPR_JSON* item = WINPR_JSON_GetObjectItemCaseSensitive(root, "Username");
+	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), ice_get_local_ufrag(ice)) != 0))
+		FAIL("Username");
+	item = WINPR_JSON_GetObjectItemCaseSensitive(root, "Password");
+	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), ice_get_local_password(ice)) != 0) ||
+	    (strlen(ice_get_local_password(ice)) != 44))
+		FAIL("Password");
+
+	WINPR_JSON* candidates = WINPR_JSON_GetObjectItemCaseSensitive(root, "Candidates");
+	item = WINPR_JSON_GetObjectItemCaseSensitive(candidates, "count");
+	char countstr[16] = { 0 };
+	(void)_snprintf(countstr, sizeof(countstr), "%" PRIu32, count);
+	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), countstr) != 0))
+		FAIL("count %s, expected %s", item ? WINPR_JSON_GetStringValue(item) : "-", countstr);
+
+	WINPR_JSON* host = WINPR_JSON_GetObjectItemCaseSensitive(candidates, "0");
+	item = WINPR_JSON_GetObjectItemCaseSensitive(host, "type");
+	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), "0") != 0))
+		FAIL("first candidate is not a host candidate");
+	item = WINPR_JSON_GetObjectItemCaseSensitive(host, "priority");
+	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), "2130706175") != 0))
+		FAIL("host priority");
+
+	if (relayed)
+	{
+		WINPR_JSON* relay = WINPR_JSON_GetObjectItemCaseSensitive(candidates, "1");
+		item = WINPR_JSON_GetObjectItemCaseSensitive(relay, "type");
+		if (!item || (strcmp(WINPR_JSON_GetStringValue(item), "3") != 0))
+			FAIL("second candidate is not relayed");
+		item = WINPR_JSON_GetObjectItemCaseSensitive(relay, "transportAddress");
+		if (!item || (strcmp(WINPR_JSON_GetStringValue(item), relayed) != 0))
+			FAIL("relayed address %s", item ? WINPR_JSON_GetStringValue(item) : "-");
+		item = WINPR_JSON_GetObjectItemCaseSensitive(relay, "priority");
+		if (!item || (strcmp(WINPR_JSON_GetStringValue(item), "16776959") != 0))
+			FAIL("relay priority");
+		WINPR_JSON* srflx = WINPR_JSON_GetObjectItemCaseSensitive(candidates, "2");
+		item = WINPR_JSON_GetObjectItemCaseSensitive(srflx, "type");
+		if (!item || (strcmp(WINPR_JSON_GetStringValue(item), "1") != 0))
+			FAIL("third candidate is not server-reflexive");
+	}
+	rc = TRUE;
+fail:
+	WINPR_JSON_Delete(root);
+	return rc;
+}
+
+static const char* wait_description(rdpIce* ice, Delivered* d, size_t* length)
+{
+	const UINT64 end = GetTickCount64() + 2000;
+	while (GetTickCount64() < end)
+	{
+		if (!ice_check(ice, deliver, d))
+			return nullptr;
+		const char* description = ice_get_local_description(ice, length);
+		if (description)
+			return description;
+		Sleep(2);
+	}
+	return nullptr;
+}
+
+/* Host and agent on one network: checks both ways, nomination, data both ways. */
+static BOOL test_direct(void)
+{
+	BOOL rc = FALSE;
+	rdpIce* ice = nullptr;
+	char* remote = nullptr;
+	Delivered d = { 0 };
+	BYTE buffer[2048] = { 0 };
+	struct sockaddr_in hostAddr = { 0 };
+	struct sockaddr_in strangerAddr = { 0 };
+	struct sockaddr_in from = { 0 };
+	rdpStunMessage msg = { 0 };
+	SOCKET host = open_socket(&hostAddr);
+	SOCKET stranger = open_socket(&strangerAddr);
+	if ((host == INVALID_SOCKET) || (stranger == INVALID_SOCKET))
+		FAIL("sockets");
+
+	remote = remote_description(&hostAddr);
+	ice = ice_new(WLog_Get("test.ice"), nullptr, remote, strlen(remote));
+	if (!ice || !ice_start(ice))
+		FAIL("ice_new/ice_start");
+
+	size_t length = 0;
+	const char* description = wait_description(ice, &d, &length);
+	if (!description || !check_description(ice, description, length, 1, nullptr))
+		FAIL("description");
+
+	/* the agent checks the host's IPv4 candidate */
+	length = expect(ice, &d, host, STUN_BINDING_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length || !check_is_ours(ice, &msg))
+		FAIL("no valid check from the agent");
+	const struct sockaddr_in agentAddr = from;
+	length = host_answer(&msg, &agentAddr, buffer, sizeof(buffer));
+	send_to(host, &agentAddr, buffer, length);
+
+	/* a check with the wrong key gets no answer */
+	BYTE tid[STUN_TID_LENGTH] = { 0 };
+	length = host_check(ice, buffer, sizeof(buffer), tid, TRUE, TRUE);
+	send_to(host, &agentAddr, buffer, length);
+	for (size_t i = 0; i < 20; i++)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if (ice_is_nominated(ice))
+		FAIL("nominated by a check with the wrong key");
+
+	/* the host nominates */
+	length = host_check(ice, buffer, sizeof(buffer), tid, TRUE, FALSE);
+	send_to(host, &agentAddr, buffer, length);
+	for (size_t i = 0; i < 64; i++)
+	{
+		length = expect(ice, &d, host, STUN_BINDING_SUCCESS, buffer, sizeof(buffer), &from, &msg);
+		if (!length || (memcmp(msg.tid, tid, sizeof(tid)) == 0))
+			break;
+	}
+	if (!length)
+		FAIL("no answer to the host's check");
+	const char* password = ice_get_local_password(ice);
+	struct sockaddr_storage mapped = { 0 };
+	size_t mappedLength = 0;
+	if (!stun_check_integrity(&msg, (const BYTE*)password, strlen(password)) ||
+	    !stun_check_fingerprint(&msg) ||
+	    !stun_get_address(&msg, STUN_ATTR_XOR_MAPPED_ADDRESS, &mapped, &mappedLength) ||
+	    !same_addr((const struct sockaddr_in*)&mapped, &hostAddr))
+		FAIL("bad answer to the host's check");
+	if (!ice_is_nominated(ice))
+		FAIL("not nominated");
+
+	/* data both ways on the pair; not from anyone else */
+	if (!ice_send(ice, (const BYTE*)"to host", 7))
+		FAIL("ice_send");
+	BOOL got = FALSE;
+	for (size_t i = 0; (i < 64) && !got; i++)
+	{
+		length = pump(ice, &d, host, buffer, sizeof(buffer), &from);
+		if (!length)
+			break;
+		got = (length == 7) && (memcmp(buffer, "to host", 7) == 0);
+	}
+	if (!got)
+		FAIL("data did not reach the host");
+	send_to(stranger, &agentAddr, (const BYTE*)"stranger", 8);
+	send_to(host, &agentAddr, (const BYTE*)"from host", 9);
+	for (size_t i = 0; (i < 200) && (d.count == 0); i++)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if ((d.count != 1) || (d.length != 9) || (memcmp(d.data, "from host", 9) != 0))
+		FAIL("delivered %" PRIu32 " datagrams", d.count);
+
+	rc = TRUE;
+fail:
+	ice_free(ice);
+	free(remote);
+	if (host != INVALID_SOCKET)
+		closesocket(host);
+	if (stranger != INVALID_SOCKET)
+		closesocket(stranger);
+	return rc;
+}
+
+static BOOL write_plain_address(wStream* s, UINT16 type, const struct sockaddr_in* addr)
+{
+	BYTE value[8] = { 0, 1 };
+	memcpy(&value[2], &addr->sin_port, 2);
+	memcpy(&value[4], &addr->sin_addr, 4);
+	return stun_write_attr(s, type, value, sizeof(value));
+}
+
+/* The way the gateway's relays answer: 300 from the anycast address, 401, then success. */
+static BOOL test_turn(void)
+{
+	BOOL rc = FALSE;
+	rdpIce* ice = nullptr;
+	char* remote = nullptr;
+	char* servers = nullptr;
+	Delivered d = { 0 };
+	BYTE buffer[2048] = { 0 };
+	BYTE reply[2048] = { 0 };
+	BYTE key[TURN_LONG_TERM_KEY_LENGTH] = { 0 };
+	struct sockaddr_in hostAddr = { 0 };
+	struct sockaddr_in anycastAddr = { 0 };
+	struct sockaddr_in relayAddr = { 0 };
+	struct sockaddr_in from = { 0 };
+	rdpStunMessage msg = { 0 };
+	wStream sbuffer = { 0 };
+	wStream* s = nullptr;
+	size_t length = 0;
+	SOCKET host = open_socket(&hostAddr);
+	SOCKET anycast = open_socket(&anycastAddr);
+	SOCKET relay = open_socket(&relayAddr);
+	if ((host == INVALID_SOCKET) || (anycast == INVALID_SOCKET) || (relay == INVALID_SOCKET))
+		FAIL("sockets");
+	if (!stun_long_term_key(TURN_USER, TURN_REALM, TURN_PASSWORD, key))
+		FAIL("key");
+
+	remote = remote_description(&hostAddr);
+	size_t serversLength = 0;
+	(void)winpr_asprintf(&servers, &serversLength,
+	                     "{\"stunServers\":[],\"turnServers\":[{\"url\":{\"secure\":false,"
+	                     "\"host\":\"127.0.0.1\",\"port\":%u,\"transport\":null},"
+	                     "\"username\":\"" TURN_USER "\",\"password\":\"" TURN_PASSWORD "\","
+	                     "\"realm\":\"" TURN_REALM "\",\"expiresOn\":\"2026-12-05T00:00:00Z\"}]}",
+	                     ntohs(anycastAddr.sin_port));
+	ice = ice_new(WLog_Get("test.ice"), servers, remote, strlen(remote));
+	if (!ice || !ice_start(ice))
+		FAIL("ice_new/ice_start");
+
+	/* anycast: 300 Try Alternate */
+	length = expect(ice, &d, anycast, TURN_ALLOCATE_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length || stun_find_attr(&msg, STUN_ATTR_USERNAME, &(UINT16){ 0 }))
+		FAIL("no first Allocate");
+	const struct sockaddr_in agentAddr = from;
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	BYTE code300[4] = { 0, 0, 3, 0 };
+	if (!stun_write_header(s, TURN_ALLOCATE_ERROR, msg.tid) ||
+	    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code300, sizeof(code300)) ||
+	    !write_plain_address(s, STUN_ATTR_ALTERNATE_SERVER, &relayAddr) || !stun_write_end(s))
+		FAIL("300");
+	send_to(anycast, &agentAddr, reply, Stream_GetPosition(s));
+
+	/* relay: 401 with realm and nonce */
+	length = expect(ice, &d, relay, TURN_ALLOCATE_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length || stun_find_attr(&msg, STUN_ATTR_USERNAME, &(UINT16){ 0 }))
+		FAIL("no Allocate at the alternate server");
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	BYTE code401[4] = { 0, 0, 4, 1 };
+	if (!stun_write_header(s, TURN_ALLOCATE_ERROR, msg.tid) ||
+	    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code401, sizeof(code401)) ||
+	    !stun_write_attr(s, STUN_ATTR_REALM, TURN_REALM, strlen(TURN_REALM)) ||
+	    !stun_write_attr(s, STUN_ATTR_NONCE, TURN_NONCE, strlen(TURN_NONCE)) || !stun_write_end(s))
+		FAIL("401");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+
+	/* the authenticated Allocate */
+	length = expect(ice, &d, relay, TURN_ALLOCATE_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	UINT16 userLength = 0;
+	const BYTE* user = stun_find_attr(&msg, STUN_ATTR_USERNAME, &userLength);
+	if (!length || !user || (userLength != strlen(TURN_USER)) ||
+	    !stun_check_integrity(&msg, key, sizeof(key)) || !stun_check_fingerprint(&msg))
+		FAIL("no authenticated Allocate");
+	struct sockaddr_in relayed = relayAddr;
+	relayed.sin_port = htons(40000);
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_ALLOCATE_SUCCESS, msg.tid) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_RELAYED_ADDRESS, (struct sockaddr*)&relayed) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_MAPPED_ADDRESS, (struct sockaddr*)&agentAddr) ||
+	    !stun_write_attr_u32(s, STUN_ATTR_LIFETIME, 120) ||
+	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+		FAIL("Allocate success");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+
+	const char* description = wait_description(ice, &d, &length);
+	if (!description || !check_description(ice, description, length, 3, "127.0.0.1:40000"))
+		FAIL("description");
+
+	/* a permission for the host's candidate */
+	length =
+	    expect(ice, &d, relay, TURN_CREATE_PERMISSION_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	struct sockaddr_storage peer = { 0 };
+	size_t peerLength = 0;
+	if (!length || !stun_check_integrity(&msg, key, sizeof(key)) ||
+	    !stun_get_address(&msg, STUN_ATTR_XOR_PEER_ADDRESS, &peer, &peerLength) ||
+	    !same_addr((const struct sockaddr_in*)&peer, &hostAddr))
+		FAIL("no CreatePermission for the host");
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_CREATE_PERMISSION_SUCCESS, msg.tid) ||
+	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+		FAIL("permission success");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+
+	/* then the agent's check through the relay, in a Send indication */
+	length = expect(ice, &d, relay, TURN_SEND_INDICATION, buffer, sizeof(buffer), &from, &msg);
+	UINT16 innerLength = 0;
+	const BYTE* inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
+	rdpStunMessage check = { 0 };
+	if (!length || !inner || !stun_parse(&check, inner, innerLength) || !check_is_ours(ice, &check))
+		FAIL("no check through the relay");
+
+	/* the host's check comes in from a new port of its address, as from a symmetric NAT */
+	struct sockaddr_in hostNat = hostAddr;
+	hostNat.sin_port = htons(55555);
+	BYTE checkBuffer[512] = { 0 };
+	BYTE tid[STUN_TID_LENGTH] = { 0 };
+	const size_t checkLength = host_check(ice, checkBuffer, sizeof(checkBuffer), tid, TRUE, FALSE);
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	BYTE dataTid[STUN_TID_LENGTH] = { 0 };
+	if (!checkLength || !stun_new_tid(dataTid) ||
+	    !stun_write_header(s, TURN_DATA_INDICATION, dataTid) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_PEER_ADDRESS, (struct sockaddr*)&hostNat) ||
+	    !stun_write_attr(s, STUN_ATTR_DATA, checkBuffer, checkLength) || !stun_write_end(s))
+		FAIL("Data indication");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+
+	/* answered through the relay, to the address it came from */
+	BOOL answered = FALSE;
+	for (size_t i = 0; (i < 32) && !answered; i++)
+	{
+		length = expect(ice, &d, relay, TURN_SEND_INDICATION, buffer, sizeof(buffer), &from, &msg);
+		if (!length)
+			break;
+		inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
+		answered = inner && stun_parse(&check, inner, innerLength) &&
+		           (check.type == STUN_BINDING_SUCCESS) &&
+		           (memcmp(check.tid, tid, sizeof(tid)) == 0) &&
+		           stun_get_address(&msg, STUN_ATTR_XOR_PEER_ADDRESS, &peer, &peerLength) &&
+		           same_addr((const struct sockaddr_in*)&peer, &hostNat);
+	}
+	if (!answered || !ice_is_nominated(ice))
+		FAIL("the relayed check was not answered or did not nominate");
+
+	/* the nominated pair gets a channel */
+	length = expect(ice, &d, relay, TURN_CHANNEL_BIND_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	UINT32 channel = 0;
+	if (!length || !stun_check_integrity(&msg, key, sizeof(key)) ||
+	    !stun_get_attr_u32(&msg, STUN_ATTR_CHANNEL_NUMBER, &channel) ||
+	    ((channel >> 16) != TURN_CHANNEL_MIN) ||
+	    !stun_get_address(&msg, STUN_ATTR_XOR_PEER_ADDRESS, &peer, &peerLength) ||
+	    !same_addr((const struct sockaddr_in*)&peer, &hostNat))
+		FAIL("no ChannelBind for the nominated pair");
+	BYTE bindTid[STUN_TID_LENGTH] = { 0 };
+	memcpy(bindTid, msg.tid, sizeof(bindTid));
+
+	/* until it is bound, data goes in Send indications */
+	if (!ice_send(ice, (const BYTE*)"early", 5))
+		FAIL("ice_send");
+	length = expect(ice, &d, relay, TURN_SEND_INDICATION, buffer, sizeof(buffer), &from, &msg);
+	inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
+	if (!length || !inner || (innerLength != 5) || (memcmp(inner, "early", 5) != 0))
+		FAIL("data before the channel");
+
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_CHANNEL_BIND_SUCCESS, bindTid) ||
+	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+		FAIL("bind success");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+
+	/* now ChannelData both ways */
+	for (size_t i = 0; i < 20; i++)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if (!ice_send(ice, (const BYTE*)"payload", 7))
+		FAIL("ice_send");
+	length = expect(ice, &d, relay, 0, buffer, sizeof(buffer), &from, &msg);
+	if ((length != 4 + 8) || (buffer[0] != 0x40) || (buffer[1] != 0x00) || (buffer[3] != 7) ||
+	    (memcmp(&buffer[4], "payload", 7) != 0))
+		FAIL("no ChannelData");
+
+	const BYTE channelData[] = { 0x40, 0x00, 0x00, 0x09, 'f', 'r', 'o', 'm',
+		                         ' ',  'h',  'o',  's',  't', 0,   0,   0 };
+	send_to(relay, &agentAddr, channelData, sizeof(channelData));
+	for (size_t i = 0; (i < 200) && (d.count == 0); i++)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if ((d.count != 1) || (d.length != 9) || (memcmp(d.data, "from host", 9) != 0))
+		FAIL("ChannelData not delivered");
+
+	/* freeing the agent frees the allocation */
+	ice_free(ice);
+	ice = nullptr;
+	int fromLength = (int)sizeof(from);
+	BOOL freed = FALSE;
+	for (size_t i = 0; (i < 64) && !freed; i++)
+	{
+		const int n = _recvfrom(relay, (char*)buffer, (int)sizeof(buffer), 0,
+		                        (struct sockaddr*)&from, &fromLength);
+		if (n <= 0)
+			break;
+		UINT32 lifetime = 1;
+		freed = stun_parse(&msg, buffer, (size_t)n) && (msg.type == TURN_REFRESH_REQUEST) &&
+		        stun_get_attr_u32(&msg, STUN_ATTR_LIFETIME, &lifetime) && (lifetime == 0);
+	}
+	if (!freed)
+		FAIL("no Refresh with LIFETIME 0");
+
+	rc = TRUE;
+fail:
+	ice_free(ice);
+	free(remote);
+	free(servers);
+	if (host != INVALID_SOCKET)
+		closesocket(host);
+	if (anycast != INVALID_SOCKET)
+		closesocket(anycast);
+	if (relay != INVALID_SOCKET)
+		closesocket(relay);
+	return rc;
+}
+
+int TestIce(int argc, char* argv[])
+{
+	WINPR_UNUSED(argc);
+	WINPR_UNUSED(argv);
+
+	if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
+		return -1;
+	/* the host's candidates are JSON */
+	WINPR_JSON* probe = WINPR_JSON_Parse("{}");
+	if (!probe)
+	{
+		(void)fprintf(stderr, "built without JSON, skipped\n");
+		return 0;
+	}
+	WINPR_JSON_Delete(probe);
+	if (!test_direct())
+		return -1;
+	if (!test_turn())
+		return -1;
+	return 0;
+}

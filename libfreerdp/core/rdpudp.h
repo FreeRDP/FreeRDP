@@ -72,6 +72,12 @@ FREERDP_LOCAL rdpUdp* rdpudp_new(wLog* log, const BYTE* cookieHash, rdpUdpReceiv
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpudp_connect(rdpUdp* udp, const struct sockaddr* addr, size_t addrlen);
 
+/** Client without a socket of its own, e.g. on a path chosen by ICE: sends the SYN through
+ *  send, and takes the server's datagrams through rdpudp_receive(). rdpudp_check() still runs
+ *  the timers. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpudp_connect_external(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom);
+
 /** Server: responds to a client SYN with a SYN+ACK. Only version 3 is accepted; the
  *  caller must have already verified the SYN's cookieHash. Server connections are
  *  socketless: they use the send callback and receive datagrams via rdpudp_receive().
@@ -80,7 +86,8 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpudp_accept(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom, const BYTE* syn,
                                  size_t length);
 
-/** Server: processes a client datagram. Operates in-place (modifies data); timers
+/** Processes a datagram of the peer (server, or client from rdpudp_connect_external()).
+ *  Operates in-place (modifies data); timers
  *  are handled by rdpudp_check().
  *  @return FALSE if the connection failed */
 WINPR_ATTR_NODISCARD

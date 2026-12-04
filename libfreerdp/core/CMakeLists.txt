@@ -185,6 +185,8 @@ if(WITH_RDPEUDP)
     udplistener.h
     stun.c
     stun.h
+    ice.c
+    ice.h
   )
   if(WITH_RDPEUDP_SERVER)
     list(
