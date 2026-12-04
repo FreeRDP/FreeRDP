@@ -2041,6 +2041,22 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 	WINPR_ASSERT(rdp);
 	WINPR_ASSERT(s);
 
+	/* "conctrl" PDUs come in any state once the caps are sent, see conctrl.c */
+	{
+		UINT16 peekId = 0;
+		if (conctrl_peek_channel_id(s, &peekId) && conctrl_handles_channel(rdp->conctrl, peekId))
+		{
+			UINT16 length = 0;
+			UINT16 channelId = 0;
+			if (!rdp_read_header(rdp, s, &length, &channelId))
+				return STATE_RUN_FAILED;
+			rdp->inPackets++;
+			if (!conctrl_recv(rdp->conctrl, s, length))
+				return STATE_RUN_FAILED;
+			return STATE_RUN_SUCCESS;
+		}
+	}
+
 	switch (rdp_get_state(rdp))
 	{
 		case CONNECTION_STATE_NEGO:
@@ -2690,6 +2706,11 @@ rdpRdp* rdp_new(rdpContext* context)
 	if (!rdp->multitransport)
 		goto fail;
 
+	rdp->conctrl = conctrl_new(rdp);
+
+	if (!rdp->conctrl)
+		goto fail;
+
 	rdp->deferred = Queue_New(TRUE, -1, -1);
 	if (!rdp->deferred)
 		goto fail;
@@ -2821,6 +2842,7 @@ void rdp_free(rdpRdp* rdp)
 		heartbeat_free(rdp->heartbeat);
 		multitransport_free(rdp->multitransport);
 		Queue_Free(rdp->deferred);
+		conctrl_free(rdp->conctrl);
 		freerdp_bulk_free(rdp->bulk);
 		free(rdp->io);
 		PubSub_Free(rdp->pubSub);

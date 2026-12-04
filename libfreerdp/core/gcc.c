@@ -116,6 +116,7 @@ static BOOL gcc_read_server_message_channel_data(wStream* s, rdpMcs* mcs);
 static BOOL gcc_write_server_message_channel_data(wStream* s, const rdpMcs* mcs);
 static BOOL gcc_read_client_multitransport_channel_data(wStream* s, rdpMcs* mcs);
 static BOOL gcc_write_client_multitransport_channel_data(wStream* s, const rdpMcs* mcs);
+static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs);
 static BOOL gcc_read_server_multitransport_channel_data(wStream* s, rdpMcs* mcs);
 static BOOL gcc_write_server_multitransport_channel_data(wStream* s, const rdpMcs* mcs);
 
@@ -729,7 +730,8 @@ BOOL gcc_write_client_data_blocks(wStream* s, const rdpMcs* mcs)
 		}
 
 		if (!gcc_write_client_message_channel_data(s, mcs) ||
-		    !gcc_write_client_multitransport_channel_data(s, mcs))
+		    !gcc_write_client_multitransport_channel_data(s, mcs) ||
+		    !gcc_write_client_conctrl_data(s, mcs))
 			return FALSE;
 	}
 	else
@@ -2478,6 +2480,32 @@ BOOL gcc_read_client_multitransport_channel_data(wStream* s, rdpMcs* mcs)
  *
  * @return \b TRUE for success, \b FALSE otherwise
  */
+
+/*
+ * Azure Virtual Desktop: Microsoft's clients send the block type MS-RDPBCGR lists as CS_UNUSED1
+ * (0xC00C) with a 32-bit value of 1 when they offer the "conctrl" static channel. With it the
+ * host sends the Initiate Multitransport Request, with ICE candidates, on "conctrl" instead of
+ * the message channel. Written only when "conctrl" is in the channel list (/vc:conctrl).
+ */
+static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs)
+{
+	WINPR_ASSERT(s);
+	WINPR_ASSERT(mcs);
+
+	BOOL found = FALSE;
+	for (UINT32 i = 0; i < mcs->channelCount; i++)
+	{
+		if (strncmp(mcs->channels[i].Name, "conctrl", sizeof(mcs->channels[i].Name)) == 0)
+			found = TRUE;
+	}
+	if (!found)
+		return TRUE;
+
+	if (!gcc_write_user_data_header(s, CS_UNUSED1, 8))
+		return FALSE;
+	Stream_Write_UINT32(s, 1);
+	return TRUE;
+}
 
 BOOL gcc_write_client_multitransport_channel_data(wStream* s, const rdpMcs* mcs)
 {

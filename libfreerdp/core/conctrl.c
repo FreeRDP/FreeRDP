@@ -1,0 +1,351 @@
+/**
+ * FreeRDP: A Remote Desktop Protocol Implementation
+ * Connection Control ("conctrl") channel during the connection sequence
+ *
+ * Copyright 2026 FreeRDP contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Azure Virtual Desktop and Windows 365: when the client's GCC data carries block 0xC00C with
+ * value 1 (written by gcc.c when "conctrl" is in the channel list), the host sends the
+ * Initiate Multitransport Request with its ICE candidates on the "conctrl" static channel
+ * instead of the message channel. Microsoft's clients do this.
+ *
+ * Static channel add-ins are only connected after the connection sequence, which is too late,
+ * so the core handles the channel: it sends the caps right after the Client Info PDU and from
+ * then on reads every "conctrl" PDU itself, in every connection state. The conctrl add-in
+ * (channels/conctrl, loaded with /vc:conctrl) only puts the channel into the connection.
+ * PDU layout: see channels/conctrl/client/conctrl_main.c.
+ *
+ * ICE is not implemented yet: the request is logged and declined, the connection stays on TCP.
+ */
+
+#include <freerdp/config.h>
+
+#include <winpr/assert.h>
+#include <winpr/json.h>
+#include <winpr/print.h>
+
+#include <freerdp/log.h>
+#include <freerdp/svc.h>
+
+#include "rdp.h"
+#include "mcs.h"
+#include "channels.h"
+#include "connection.h"
+#include "conctrl.h"
+
+#define TAG FREERDP_TAG("core.conctrl")
+
+#define CONCTRL_CHANNEL_NAME "conctrl"
+#define CONCTRL_COOKIE_LENGTH 16
+#define CONCTRL_MAX_PDU (64 * 1024)
+
+enum
+{
+	CONCTRL_PDU_CAPS_RESPONSE = 0x02,
+	CONCTRL_PDU_HEARTBEAT = 0x06,
+	CONCTRL_PDU_ICE_CANDIDATES = 0x15,
+	CONCTRL_PDU_MT_REQUEST = 0x17,
+	CONCTRL_PDU_MT_RESPONSE = 0x18
+};
+
+/* What the Android client sends, byte for byte. */
+static const BYTE conctrl_caps_request[] = { 0x01, 0x00, 0x00, 0x00, 'C',  'A',  'P',
+	                                         'S',  0x01, 0x00, 0x00, 0x00, 0x10, 0x00,
+	                                         0x00, 0x00, 0x18, 0x00, 0x01, 0x00 };
+
+struct rdp_conctrl
+{
+	rdpRdp* rdp;
+	UINT16 channelId;
+	BOOL started;
+	UINT32 heartbeats;
+	wStream* data_in;
+	size_t totalLength;
+};
+
+rdpConctrl* conctrl_new(rdpRdp* rdp)
+{
+	rdpConctrl* conctrl = calloc(1, sizeof(rdpConctrl));
+	if (!conctrl)
+		return nullptr;
+	conctrl->rdp = rdp;
+	return conctrl;
+}
+
+void conctrl_free(rdpConctrl* conctrl)
+{
+	if (!conctrl)
+		return;
+	Stream_Free(conctrl->data_in, TRUE);
+	free(conctrl);
+}
+
+WINPR_ATTR_NODISCARD
+static UINT16 conctrl_find_channel(const rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	const rdpMcs* mcs = rdp->mcs;
+	if (!mcs)
+		return 0;
+	for (UINT32 i = 0; i < mcs->channelCount; i++)
+	{
+		const rdpMcsChannel* cur = &mcs->channels[i];
+		if (cur->joined && (strncmp(cur->Name, CONCTRL_CHANNEL_NAME, sizeof(cur->Name)) == 0))
+			return cur->ChannelId;
+	}
+	return 0;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_send(rdpConctrl* conctrl, const BYTE* data, size_t length)
+{
+	WINPR_ASSERT(conctrl);
+	return freerdp_channel_send(conctrl->rdp, conctrl->channelId, data, length);
+}
+
+BOOL conctrl_wanted(const rdpConctrl* conctrl)
+{
+	return conctrl && (conctrl_find_channel(conctrl->rdp) != 0);
+}
+
+BOOL conctrl_peek_channel_id(wStream* s, UINT16* channelId)
+{
+	WINPR_ASSERT(s);
+	WINPR_ASSERT(channelId);
+
+	/* TPKT (4), X.224 Data TPDU (3), MCS choice (1), initiator (2), channelId (2) */
+	if (Stream_GetRemainingLength(s) < 12)
+		return FALSE;
+	const BYTE* p = Stream_ConstPointer(s);
+	if ((p[0] != 0x03) || (p[5] != 0xF0))
+		return FALSE;
+	if ((p[7] >> 2) != DomainMCSPDU_SendDataIndication)
+		return FALSE;
+	*channelId = (UINT16)((p[10] << 8) | p[11]);
+	return TRUE;
+}
+
+BOOL conctrl_start(rdpConctrl* conctrl)
+{
+	if (!conctrl)
+		return FALSE;
+	if (conctrl->started)
+		return TRUE;
+
+	conctrl->channelId = conctrl_find_channel(conctrl->rdp);
+	if (conctrl->channelId == 0)
+		return FALSE;
+
+	WLog_INFO(TAG, "sending caps on channel %" PRIu16, conctrl->channelId);
+	if (!conctrl_send(conctrl, conctrl_caps_request, sizeof(conctrl_caps_request)))
+		return FALSE;
+	conctrl->started = TRUE;
+	return TRUE;
+}
+
+BOOL conctrl_handles_channel(const rdpConctrl* conctrl, UINT16 channelId)
+{
+	return conctrl && conctrl->started && (channelId != 0) && (channelId == conctrl->channelId);
+}
+
+static const char* conctrl_json_string(WINPR_JSON* object, const char* key)
+{
+	WINPR_JSON* item = WINPR_JSON_GetObjectItemCaseSensitive(object, key);
+	if (!item)
+		return "-";
+	if (!WINPR_JSON_IsString(item))
+		return "?";
+	const char* value = WINPR_JSON_GetStringValue(item);
+	return value ? value : "?";
+}
+
+static size_t conctrl_json_length(WINPR_JSON* object, const char* key)
+{
+	WINPR_JSON* item = WINPR_JSON_GetObjectItemCaseSensitive(object, key);
+	if (!item || !WINPR_JSON_IsString(item))
+		return 0;
+	const char* value = WINPR_JSON_GetStringValue(item);
+	return value ? strlen(value) : 0;
+}
+
+/* Logs the candidates. The ICE username and password are only logged as lengths. */
+static void conctrl_log_candidates(const char* json, size_t length)
+{
+	WINPR_JSON* root = WINPR_JSON_ParseWithLength(json, length);
+	if (!root)
+	{
+		WLog_WARN(TAG, "ICE candidates: the JSON does not parse");
+		return;
+	}
+
+	WINPR_JSON* candidates = WINPR_JSON_GetObjectItemCaseSensitive(root, "Candidates");
+	const char* countstr = candidates ? conctrl_json_string(candidates, "count") : "-";
+	WLog_INFO(TAG,
+	          "ICE candidates: count %s, Version %s, Full %s, PacingMs %s, StunTimeoutMs %s, "
+	          "StunRetryCount %s, Username %" PRIuz " chars, Password %" PRIuz " chars",
+	          countstr, conctrl_json_string(root, "Version"), conctrl_json_string(root, "Full"),
+	          conctrl_json_string(root, "PacingMs"), conctrl_json_string(root, "StunTimeoutMs"),
+	          conctrl_json_string(root, "StunRetryCount"), conctrl_json_length(root, "Username"),
+	          conctrl_json_length(root, "Password"));
+
+	const unsigned long count = strtoul(countstr, nullptr, 10);
+	for (unsigned long i = 0; candidates && (i < count) && (i < 64); i++)
+	{
+		char key[16] = WINPR_C_ARRAY_INIT;
+		(void)_snprintf(key, sizeof(key), "%lu", i);
+		WINPR_JSON* c = WINPR_JSON_GetObjectItemCaseSensitive(candidates, key);
+		if (!c)
+			continue;
+		WLog_INFO(TAG,
+		          "ICE candidate %lu: type %s, %s %s, base %s, nat %s, server %s, addressType %s, "
+		          "priority %s, foundation %s",
+		          i, conctrl_json_string(c, "type"), conctrl_json_string(c, "transport"),
+		          conctrl_json_string(c, "transportAddress"), conctrl_json_string(c, "baseAddress"),
+		          conctrl_json_string(c, "natAddress"), conctrl_json_string(c, "serverAddress"),
+		          conctrl_json_string(c, "addressType"), conctrl_json_string(c, "priority"),
+		          conctrl_json_string(c, "foundation"));
+	}
+
+	WINPR_JSON* smiles = WINPR_JSON_GetObjectItemCaseSensitive(root, "Smiles");
+	if (smiles)
+		WLog_INFO(TAG, "ICE candidates: Smiles.useSmiles %s",
+		          conctrl_json_string(smiles, "useSmiles"));
+
+	WINPR_JSON_Delete(root);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_recv_candidates(wStream* s)
+{
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 8))
+		return FALSE;
+	Stream_Seek(s, 4); /* reserved, 0 */
+	const UINT16 version = Stream_Get_UINT16(s);
+	const UINT16 length = Stream_Get_UINT16(s);
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, length))
+		return FALSE;
+	WLog_INFO(TAG, "ICE candidates PDU: version %" PRIu16 ", %" PRIu16 " bytes of JSON", version,
+	          length);
+	conctrl_log_candidates(Stream_ConstPointer(s), length);
+	Stream_Seek(s, length);
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_recv_mt_request(rdpConctrl* conctrl, wStream* s)
+{
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 8 + CONCTRL_COOKIE_LENGTH))
+		return FALSE;
+	const UINT32 requestId = Stream_Get_UINT32(s);
+	const UINT16 protocol = Stream_Get_UINT16(s);
+	const UINT16 reserved = Stream_Get_UINT16(s);
+	Stream_Seek(s, CONCTRL_COOKIE_LENGTH);
+
+	WLog_INFO(TAG,
+	          "multitransport request %" PRIu32 " on conctrl: protocol 0x%04" PRIx16
+	          ", reserved %" PRIu16 "; declining, ICE is not implemented",
+	          requestId, protocol, reserved);
+
+	BYTE pdu[12] = WINPR_C_ARRAY_INIT;
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* r = Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
+	Stream_Write_UINT32(r, CONCTRL_PDU_MT_RESPONSE);
+	Stream_Write_UINT32(r, requestId);
+	Stream_Write_INT32(r, E_ABORT);
+	return conctrl_send(conctrl, pdu, sizeof(pdu));
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
+{
+	const size_t length = Stream_GetRemainingLength(s);
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 4))
+		return FALSE;
+	const UINT32 rawType = Stream_Get_UINT32(s);
+	/* the host sometimes leaves the upper half of the type uninitialized */
+	const UINT16 type = (UINT16)(rawType & 0xFFFF);
+
+	switch (type)
+	{
+		case CONCTRL_PDU_CAPS_RESPONSE:
+			WLog_INFO(TAG, "caps response, %" PRIuz " bytes", length);
+			return TRUE;
+		case CONCTRL_PDU_HEARTBEAT:
+			if ((conctrl->heartbeats++ % 60) == 0)
+				WLog_INFO(TAG, "heartbeat %" PRIu32, conctrl->heartbeats);
+			return TRUE;
+		case CONCTRL_PDU_ICE_CANDIDATES:
+			return conctrl_recv_candidates(s);
+		case CONCTRL_PDU_MT_REQUEST:
+			return conctrl_recv_mt_request(conctrl, s);
+		default:
+			WLog_INFO(TAG, "PDU type 0x%04" PRIx16 ", %" PRIuz " bytes", type, length);
+			winpr_HexLogDump(WLog_Get(TAG), WLOG_DEBUG, Stream_Buffer(s), length);
+			return TRUE;
+	}
+}
+
+BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length)
+{
+	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(s);
+
+	if (!rdp_handle_optional_rdp_decryption(conctrl->rdp, s, &length, nullptr))
+		return FALSE;
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 8))
+		return FALSE;
+
+	const UINT32 totalLength = Stream_Get_UINT32(s);
+	const UINT32 flags = Stream_Get_UINT32(s);
+	const size_t chunkLength = Stream_GetRemainingLength(s);
+
+	if (flags & CHANNEL_FLAG_FIRST)
+	{
+		Stream_Free(conctrl->data_in, TRUE);
+		conctrl->data_in = nullptr;
+		if (totalLength > CONCTRL_MAX_PDU)
+		{
+			WLog_WARN(TAG, "skipping a %" PRIu32 " byte PDU", totalLength);
+			return Stream_SafeSeek(s, chunkLength);
+		}
+		conctrl->data_in = Stream_New(nullptr, totalLength);
+		if (!conctrl->data_in)
+			return FALSE;
+		conctrl->totalLength = totalLength;
+	}
+
+	wStream* in = conctrl->data_in;
+	if (!in || (Stream_GetPosition(in) + chunkLength > conctrl->totalLength))
+	{
+		WLog_WARN(TAG, "dropping an unexpected %" PRIuz " byte chunk", chunkLength);
+		Stream_Free(conctrl->data_in, TRUE);
+		conctrl->data_in = nullptr;
+		return Stream_SafeSeek(s, chunkLength);
+	}
+	Stream_Write(in, Stream_ConstPointer(s), chunkLength);
+	Stream_Seek(s, chunkLength);
+
+	if (!(flags & CHANNEL_FLAG_LAST))
+		return TRUE;
+
+	conctrl->data_in = nullptr;
+	Stream_SealLength(in);
+	Stream_ResetPosition(in);
+	const BOOL rc = conctrl_process(conctrl, in);
+	Stream_Free(in, TRUE);
+	return rc;
+}

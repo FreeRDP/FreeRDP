@@ -48,6 +48,7 @@
 #include "autodetect.h"
 #include "heartbeat.h"
 #include "multitransport.h"
+#include "conctrl.h"
 #include "security.h"
 #include "transport.h"
 #include "connection.h"
@@ -167,6 +168,7 @@ struct rdp_rdp
 	rdpAutoDetect* autodetect;
 	rdpHeartbeat* heartbeat;
 	rdpMultitransport* multitransport;
+	rdpConctrl* conctrl;
 	/* a dynamic channel ([MS-RDPEMSC]) carries the pointer, see freerdp_pointer_set_channel */
 	volatile LONG pointerChannel;
 	/* work that channel threads hand to the connection's thread, see rdp_defer */

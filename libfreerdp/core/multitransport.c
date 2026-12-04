@@ -384,6 +384,8 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 	const TRANSPORT_LAYER layer = transport_get_layer(rdp->transport);
 	if ((layer == TRANSPORT_LAYER_TSG) || (layer == TRANSPORT_LAYER_TSG_TLS))
 	{
+		/* With "conctrl" (see conctrl.c) Azure Virtual Desktop sends the request on that
+		 * channel. Leaving this one unanswered stalls the session, so it is declined. */
 		WLog_INFO(TAG, "declining UDP, the main connection goes through a gateway");
 		return multitransport_decline(multi, reqId);
 	}
