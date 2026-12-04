@@ -363,20 +363,20 @@ BOOL credssp_auth_setup_client(rdpCredsspAuth* auth, const char* target_service,
 	if (!credssp_auth_set_spn(auth, target_service, target_hostname))
 		return FALSE;
 
-	if (identity)
+	/* The auth data does not only carry the identity but also the package list and the NTLM and
+	 * Kerberos settings (credential cache, ...). Without an identity pass the empty one of auth,
+	 * so the default credentials are used but the configured restrictions still apply. */
+	if (!credssp_auth_setup_auth_data(auth, identity ? identity : &auth->identity, &winprAuthData))
+		return FALSE;
+	pAuthData = (void*)&winprAuthData;
+
+	if (identity && pkinit)
 	{
-		credssp_auth_setup_auth_data(auth, identity, &winprAuthData);
-
-		if (pkinit)
+		if (!sspi_CloneSecSettingsString(&auth->kerberosSettingsV2->pkinitX509Identity, pkinit))
 		{
-			if (!sspi_CloneSecSettingsString(&auth->kerberosSettingsV2->pkinitX509Identity, pkinit))
-			{
-				WLog_ERR(TAG, "unable to copy pkinitArgs");
-				return FALSE;
-			}
+			WLog_ERR(TAG, "unable to copy pkinitArgs");
+			return FALSE;
 		}
-
-		pAuthData = (void*)&winprAuthData;
 	}
 
 	WINPR_ASSERT(auth->table->AcquireCredentialsHandle);
