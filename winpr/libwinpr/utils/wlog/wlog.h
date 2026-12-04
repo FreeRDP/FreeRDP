@@ -63,6 +63,7 @@ struct s_wLog
 	LPSTR Name;
 	LONG FilterLevel;
 	DWORD Level;
+	LONG Generation; /**< g_LevelGeneration when FilterLevel and an inherited Level were read */
 
 	BOOL IsRoot;
 	BOOL inherit;
