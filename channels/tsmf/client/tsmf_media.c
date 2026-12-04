@@ -834,7 +834,7 @@ static DWORD WINAPI tsmf_stream_playback_func(LPVOID arg)
 		{
 			if (stream->decoder->GetDecodedData)
 			{
-				stream->audio = tsmf_load_audio_device(
+				ITSMFAudioDevice* audio = tsmf_load_audio_device(
 				    presentation->audio_name && presentation->audio_name[0]
 				        ? presentation->audio_name
 				        : nullptr,
@@ -842,11 +842,15 @@ static DWORD WINAPI tsmf_stream_playback_func(LPVOID arg)
 				        ? presentation->audio_device
 				        : nullptr);
 
-				if (stream->audio)
+				if (audio && !audio->SetFormat(audio, stream->sample_rate, stream->channels,
+				                               stream->bits_per_sample))
 				{
-					stream->audio->SetFormat(stream->audio, stream->sample_rate, stream->channels,
-					                         stream->bits_per_sample);
+					WLog_ERR(TAG, "failed to set audio format, disabling audio output");
+					audio->Free(audio);
+					audio = nullptr;
 				}
+
+				stream->audio = audio;
 			}
 		}
 	}
