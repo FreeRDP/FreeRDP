@@ -209,6 +209,8 @@ extern "C"
 		BOOL mayInteract;
 		BOOL shareSubRect;
 		BOOL authentication;
+		/** the explicitly selected monitor, or UINT32_MAX to let a capable
+		 *  subsystem share its virtual screen */
 		UINT32 selectedMonitor;
 		RECTANGLE_16 subRect;
 
