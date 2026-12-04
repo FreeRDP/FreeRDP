@@ -287,6 +287,17 @@ static BOOL wts_read_drdynvc_data_first(rdpPeerChannel* channel, wStream* s, int
 		return FALSE;
 
 	Stream_Write(channel->receiveData, Stream_ConstPointer(s), length);
+
+	/* [MS-RDPEDYC] 3.1.5.2: the sequence of DYNVC_DATA PDUs following a DYNVC_DATA_FIRST
+	 * is optional, the first fragment may already complete the message. */
+	if (Stream_GetPosition(channel->receiveData) >= channel->dvc_total_length)
+	{
+		const BOOL ret = wts_queue_receive_data(channel, Stream_Buffer(channel->receiveData),
+		                                        channel->dvc_total_length, nullptr, 0);
+		channel->dvc_total_length = 0;
+		return ret;
+	}
+
 	return TRUE;
 }
 
