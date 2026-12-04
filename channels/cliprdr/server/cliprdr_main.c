@@ -286,6 +286,13 @@ static UINT cliprdr_server_lock_clipboard_data(CliprdrServerContext* context,
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           lockClipboardData->common.msgType);
 
+	if (!cliprdr->capabilitiesComplete || !context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard lock sent, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	wStream* s = cliprdr_packet_lock_clipdata_new(lockClipboardData);
 	if (!s)
 	{
@@ -314,6 +321,13 @@ cliprdr_server_unlock_clipboard_data(CliprdrServerContext* context,
 	if (unlockClipboardData->common.msgType != CB_UNLOCK_CLIPDATA)
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           unlockClipboardData->common.msgType);
+
+	if (!cliprdr->capabilitiesComplete || !context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard unlock sent, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	wStream* s = cliprdr_packet_unlock_clipdata_new(unlockClipboardData);
 
@@ -412,6 +426,13 @@ cliprdr_server_file_contents_request(CliprdrServerContext* context,
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           fileContentsRequest->common.msgType);
 
+	if (!cliprdr->capabilitiesComplete || !context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents request sent, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	wStream* s = cliprdr_packet_file_contents_request_new(fileContentsRequest);
 	if (!s)
 	{
@@ -442,6 +463,13 @@ cliprdr_server_file_contents_response(CliprdrServerContext* context,
 	if (fileContentsResponse->common.msgType != CB_FILECONTENTS_RESPONSE)
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           fileContentsResponse->common.msgType);
+
+	if (!cliprdr->capabilitiesComplete || !context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents response sent, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	wStream* s = cliprdr_packet_file_contents_response_new(fileContentsResponse);
 	if (!s)
