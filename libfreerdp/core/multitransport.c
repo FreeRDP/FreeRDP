@@ -390,6 +390,14 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 	 * connection can go to the server directly while FreeRDP_GatewayEnabled stays set. */
 	const TRANSPORT_LAYER layer = transport_get_layer(rdp->transport);
 	const BOOL viaGateway = (layer == TRANSPORT_LAYER_TSG) || (layer == TRANSPORT_LAYER_TSG_TLS);
+	if (viaGateway && conctrl_wanted(rdp->conctrl))
+	{
+		/* With "conctrl" (see conctrl.c) Azure Virtual Desktop sends its request on that channel
+		 * and does UDP through TURN, not through the gateway. Leaving this one unanswered stalls
+		 * the session, so it is declined. */
+		WLog_INFO(TAG, "declining UDP on the main channel, conctrl carries the request");
+		return multitransport_decline(multi, reqId);
+	}
 	rdpGatewayUdpInfo gatewayUdp = WINPR_C_ARRAY_INIT;
 	struct sockaddr_storage address = WINPR_C_ARRAY_INIT;
 	size_t addressLength = 0;
