@@ -100,11 +100,16 @@ encomsp_change_participant_control_level(EncomspServerContext* context,
 		}
 	}
 
-	/* Interaction can be revoked while the client still holds keys down. Their key-up
+	/* Interaction can be revoked while the client still holds keys or buttons down. Their up
 	 * events are discarded from then on, so put the shared desktop back the same way
 	 * as when the client synchronizes or leaves. */
-	if (wasInteractive && !client->mayInteract && !shadow_input_release_keys(client))
-		WLog_WARN(TAG, "not every key the client held could be released");
+	if (wasInteractive && !client->mayInteract)
+	{
+		if (!shadow_input_release_keys(client))
+			WLog_WARN(TAG, "not every key the client held could be released");
+		if (!shadow_input_release_buttons(client))
+			WLog_WARN(TAG, "not every mouse button the client held could be released");
+	}
 
 	inLobby = !(client->mayView);
 
