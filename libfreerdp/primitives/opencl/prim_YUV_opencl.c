@@ -198,6 +198,9 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 	WINPR_ASSERT(ctx);
 	WINPR_ASSERT(pDst);
 
+	if (ctx->roi.width > UINT32_MAX / 4u)
+		return FALSE;
+
 	size_t indexes[2] = WINPR_C_ARRAY_INIT;
 	indexes[0] = ctx->roi.width;
 	indexes[1] = ctx->roi.height;
@@ -211,7 +214,7 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 	}
 
 	/* Transfer result to host */
-	const size_t size = cl_plane_size(ctx->dstStep, 4ull * ctx->roi.width, ctx->roi.height);
+	const size_t size = cl_plane_size(ctx->dstStep, 4u * ctx->roi.width, ctx->roi.height);
 	ret = clEnqueueReadBuffer(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, 0, size, pDst, 0,
 	                          nullptr, nullptr);
 	if (ret != CL_SUCCESS)
