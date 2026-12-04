@@ -51,6 +51,8 @@ struct win_shadow_subsystem
 	/* the sound capture (win_audio.c) */
 	HANDLE audioThread;
 	HANDLE audioStopEvent;
+	HANDLE captureThread;
+	HANDLE captureStopEvent;
 
 #ifdef WITH_WDS_API
 	HWND hWnd;

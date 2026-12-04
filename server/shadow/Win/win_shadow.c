@@ -569,13 +569,15 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 	StopEvent = subsystem->base.server->StopEvent;
 	nCount = 0;
 	events[nCount++] = StopEvent;
+	events[nCount++] = subsystem->captureStopEvent;
 	events[nCount++] = subsystem->RdpUpdateEnterEvent;
 
 	while (1)
 	{
 		status = WaitForMultipleObjects(nCount, events, FALSE, INFINITE);
 
-		if (WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0)
+		if ((WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0) ||
+		    (WaitForSingleObject(subsystem->captureStopEvent, 0) == WAIT_OBJECT_0))
 		{
 			break;
 		}
@@ -613,6 +615,7 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 	WINPR_ASSERT(MsgPipe);
 	nCount = 0;
 	events[nCount++] = StopEvent;
+	events[nCount++] = subsystem->captureStopEvent;
 	events[nCount++] = MessageQueue_Event(MsgPipe->In);
 	subsystem->base.captureFrameRate = 120;
 	dwInterval = 1000 / subsystem->base.captureFrameRate;
@@ -626,7 +629,8 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 		dwTimeout = (DWORD)((cTime > frameTime) ? 0 : frameTime - cTime);
 		status = WaitForMultipleObjects(nCount, events, FALSE, dwTimeout);
 
-		if (WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0)
+		if ((WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0) ||
+		    (WaitForSingleObject(subsystem->captureStopEvent, 0) == WAIT_OBJECT_0))
 		{
 			break;
 		}
@@ -968,6 +972,25 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 	return 1;
 }
 
+static void win_shadow_capture_thread_stop(winShadowSubsystem* subsystem)
+{
+	if (subsystem->captureStopEvent)
+		(void)SetEvent(subsystem->captureStopEvent);
+
+	if (subsystem->captureThread)
+	{
+		(void)WaitForSingleObject(subsystem->captureThread, INFINITE);
+		(void)CloseHandle(subsystem->captureThread);
+		subsystem->captureThread = nullptr;
+	}
+
+	if (subsystem->captureStopEvent)
+	{
+		(void)CloseHandle(subsystem->captureStopEvent);
+		subsystem->captureStopEvent = nullptr;
+	}
+}
+
 static int win_shadow_subsystem_uninit(rdpShadowSubsystem* arg)
 {
 	winShadowSubsystem* subsystem = (winShadowSubsystem*)arg;
@@ -976,6 +999,10 @@ static int win_shadow_subsystem_uninit(rdpShadowSubsystem* arg)
 		return -1;
 
 	win_shadow_audio_uninit(subsystem);
+	/* Normally the capture thread is joined in Stop, before the server core
+	 * releases screen and capture state. Keep this idempotent fallback for
+	 * partial init/error lifetimes that never reached Stop. */
+	win_shadow_capture_thread_stop(subsystem);
 #if defined(WITH_WDS_API)
 	win_shadow_wds_uninit(subsystem);
 #elif defined(WITH_DXGI_1_2)
@@ -992,12 +1019,19 @@ static int win_shadow_subsystem_start(rdpShadowSubsystem* arg)
 	if (!subsystem)
 		return -1;
 
-	if (!(thread =
-	          CreateThread(nullptr, 0, win_shadow_subsystem_thread, (void*)subsystem, 0, nullptr)))
+	subsystem->captureStopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	if (!subsystem->captureStopEvent)
+		return -1;
+
+	thread = CreateThread(nullptr, 0, win_shadow_subsystem_thread, (void*)subsystem, 0, nullptr);
+	if (!thread)
 	{
 		WLog_ERR(TAG, "Failed to create thread");
+		(void)CloseHandle(subsystem->captureStopEvent);
+		subsystem->captureStopEvent = nullptr;
 		return -1;
 	}
+	subsystem->captureThread = thread;
 
 	/* the picture works without the sound */
 	if (!win_shadow_audio_start(subsystem))
@@ -1013,6 +1047,7 @@ static int win_shadow_subsystem_stop(rdpShadowSubsystem* arg)
 		return -1;
 
 	win_shadow_audio_stop(subsystem);
+	win_shadow_capture_thread_stop(subsystem);
 	return 1;
 }
 
