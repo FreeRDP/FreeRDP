@@ -265,7 +265,11 @@ int shadow_subsystem_init(rdpShadowSubsystem* subsystem, rdpShadowServer* server
 		return -1;
 
 	subsystem->server = server;
-	subsystem->selectedMonitor = server->selectedMonitor;
+	/* UINT32_MAX is the "no explicit selection" sentinel. Keep a valid
+	 * single-monitor index in the subsystem; server->selectedMonitor remains
+	 * authoritative for the virtual-screen/single-monitor choice. */
+	subsystem->selectedMonitor =
+	    (server->selectedMonitor == UINT32_MAX) ? 0 : server->selectedMonitor;
 
 	if (!(subsystem->MsgPipe = MessagePipe_New()))
 		goto fail;

@@ -1581,6 +1581,7 @@ rdpShadowServer* shadow_server_new(void)
 
 	server->SupportMultiRectBitmapUpdates = TRUE;
 	server->port = 3389;
+	server->selectedMonitor = UINT32_MAX;
 	server->mayView = TRUE;
 	server->mayInteract = TRUE;
 	server->h264RateControlMode = H264_RATECONTROL_VBR;
