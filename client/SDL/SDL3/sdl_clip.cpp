@@ -737,10 +737,7 @@ UINT sdlClip::ReceiveServerFormatList(CliprdrClientContext* context,
 				html = TRUE;
 			}
 			else if (strcmp(format->formatName, s_type_FileGroupDescriptorW) == 0)
-			{
 				file = TRUE;
-				text = TRUE;
-			}
 			else if (mime_is_image(format->formatName) || mime_is_bmp(format->formatName))
 			{
 				/* e.g. GNOME Remote Desktop offers image/png alone for PNG-only sources */
