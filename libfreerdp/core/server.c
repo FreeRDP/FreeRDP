@@ -116,9 +116,10 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1,
 
 	/* Checked before the message is added: a single message of any size is taken as long as
 	 * the channel is below its limit. */
-	if (InterlockedCompareExchange(&channel->queuedBytes, 0, 0) >= WTS_CHANNEL_RECEIVE_QUEUE_LIMIT)
+	const LONG val = InterlockedCompareExchange(&channel->queuedBytes, 0, 0);
+	if ((val >= 0) && ((size_t)val >= WTS_CHANNEL_RECEIVE_QUEUE_LIMIT))
 	{
-		WLog_ERR(TAG, "channel %s [%" PRIu32 "]: too much unread data queued (limit %d bytes)",
+		WLog_ERR(TAG, "channel %s [%" PRIu32 "]: too much unread data queued (limit %llu bytes)",
 		         channel->channelName, channel->channelId, WTS_CHANNEL_RECEIVE_QUEUE_LIMIT);
 		return FALSE;
 	}
