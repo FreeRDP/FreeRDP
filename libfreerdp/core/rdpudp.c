@@ -106,6 +106,16 @@ typedef enum WINPR_C23_ENUM_TYPE(uint8_t)
  * can exceed MTU by 28 bytes. */
 #define RDPUDP_MAX_CHUNK 2048
 
+/* Total bytes chunks buffered behind a gap may occupy in the receive slots. Received
+ * datagrams are not bounded by the MTU - Windows servers send chunks larger than the
+ * negotiated MTU during the TLS handshake, and the spec gives no real upper bound - so
+ * a per-chunk limit cannot be derived from it. Bounding the total instead caps receive
+ * buffering at window × MTU (~38 MiB) no matter the datagram sizes, while chunks of any
+ * size are still delivered as long as little is buffered. Chunks that would exceed the
+ * budget are dropped as if lost: they are not acknowledged, so the peer sends them again,
+ * by which time the gap that caused the buffering may have closed. */
+#define RDPUDP_RECEIVE_BUDGET ((size_t)RDPUDP_RECEIVE_REACH * RDPUDP_MTU)
+
 /* Server: number of chunks buffered past a gap until rdpudp_set_peer_verified(). This
  * bounds the number of chunks a sender who knows the cookie hash but is not yet
  * proven can make the server buffer. Since the client only sends the TLS handshake
@@ -410,6 +420,7 @@ struct rdp_udp
 	BOOL receivedData;
 	rdpudp_slot slots[RDPUDP_RECEIVE_SLOTS];
 	size_t buffered;
+	size_t bufferedBytes; /* total bytes held in the slots, bounded by RDPUDP_RECEIVE_BUDGET */
 	UINT64 lastDelivery;
 	UINT64 bufferingSince;
 
@@ -1902,6 +1913,7 @@ static BOOL store_slot(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t length)
 	{
 		if (slot->seq == seq)
 			return TRUE; /* duplicate */
+		udp->bufferedBytes -= slot->length;
 		slot_clear(slot);
 		udp->buffered--;
 	}
@@ -1915,6 +1927,7 @@ static BOOL store_slot(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t length)
 		memcpy(slot->data, data, length);
 	}
 	slot->length = length;
+	udp->bufferedBytes += length;
 	slot->seq = seq;
 	slot->present = TRUE;
 	if (udp->buffered++ == 0)
@@ -1952,6 +1965,14 @@ static BOOL v1_receive_source(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t 
 	if (seq32_after(seq, udp->recvHighest))
 		udp->recvHighest = seq;
 
+	/* Chunks behind a gap are bounded by the receive budget in total bytes, as the MTU
+	 * does not bound the size of received datagrams. Beyond the budget a chunk is dropped
+	 * as if lost: the ACK vector is built from the slots, so it is reported missing and
+	 * sent again. The chunk next in line is exempt - it is handed up in the same pass,
+	 * and delivering it is what drains the slots again. */
+	if ((seq != udp->recvNext) && (udp->bufferedBytes + length > RDPUDP_RECEIVE_BUDGET))
+		return TRUE;
+
 	if (!store_slot(udp, seq, data, length))
 		return FALSE;
 
@@ -1965,6 +1986,7 @@ static BOOL v1_receive_source(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t 
 		slot->data = nullptr;
 		slot->present = FALSE;
 		udp->buffered--;
+		udp->bufferedBytes -= chunkLength;
 		udp->recvNext++;
 		const BOOL rc = deliver(udp, chunk, chunkLength);
 		free(chunk);
@@ -2362,6 +2384,7 @@ static BOOL v3_deliver_ready(rdpUdp* udp)
 		slot->data = nullptr;
 		slot->present = FALSE;
 		udp->buffered--;
+		udp->bufferedBytes -= chunkLength;
 		udp->v3NextChannel = channel_seq_next(udp->v3NextChannel);
 		const BOOL rc = deliver(udp, chunk, chunkLength);
 		free(chunk);
@@ -2634,6 +2657,23 @@ static BOOL v3_process_datagram(rdpUdp* udp, BYTE* data, size_t length)
 		const UINT16 chunkAhead = seq16_diff(channelSeq, udp->v3NextChannel);
 		if ((chunkAhead >= udp->chunkReach) && (chunkAhead < 0x8000))
 			return TRUE;
+
+		/* Chunks buffered behind a gap are bounded by the receive budget in total bytes, as
+		 * the MTU does not bound the size of received datagrams: Windows servers send chunks
+		 * larger than the negotiated MTU during the TLS handshake. A chunk beyond the budget
+		 * is dropped as if lost - it is not marked received, so the peer sends it again, and
+		 * the gap that caused the buffering may have closed by then. The chunk next in line
+		 * is exempt: it is handed up in the same pass, and delivering it is what drains the
+		 * slots again. Without the bound, datagrams of up to 64 KiB buffered across the whole
+		 * window would amount to ~2 GiB per connection. */
+		if ((chunkAhead != 0) && (chunkAhead < udp->chunkReach) &&
+		    (udp->bufferedBytes + Stream_GetRemainingLength(s) > RDPUDP_RECEIVE_BUDGET))
+		{
+			WLog_Print(udp->log, WLOG_DEBUG,
+			           "dropping a chunk of %" PRIuz " bytes beyond the receive budget",
+			           Stream_GetRemainingLength(s));
+			return TRUE;
+		}
 	}
 
 	if (!behind)
