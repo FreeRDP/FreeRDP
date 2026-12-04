@@ -19,6 +19,8 @@
 #ifndef FREERDP_CHANNEL_RDPEWA_CLIENT_CBOR_H
 #define FREERDP_CHANNEL_RDPEWA_CLIENT_CBOR_H
 
+#include <cbor.h>
+
 #include <winpr/stream.h>
 #include <winpr/wtypes.h>
 
@@ -52,6 +54,20 @@ typedef struct
 	BYTE uvRetries;
 	UINT32 transports;
 } RDPEWA_DEVICE_INFO;
+
+/** @brief Bounded replacement for cbor_load for data received from the server.
+ *
+ *  cbor_load allocates for the element counts announced by array and map headers. This
+ *  function fails if the counts announced in @p data exceed what @p length bytes can hold
+ *  and otherwise calls cbor_load.
+ *
+ *  @param data     raw CBOR bytes
+ *  @param length   size of @p data
+ *  @param result   filled like cbor_load does
+ *  @return the decoded item (caller frees with cbor_decref), nullptr on failure
+ */
+WINPR_ATTR_NODISCARD
+cbor_item_t* rdpewa_cbor_load(const BYTE* data, size_t length, struct cbor_load_result* result);
 
 /** @brief Parse a CBOR-encoded MS-RDPEWA request message.
  *
