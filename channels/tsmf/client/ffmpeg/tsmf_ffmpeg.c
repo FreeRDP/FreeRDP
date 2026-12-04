@@ -225,7 +225,8 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 			if ((mdecoder->codec_context->extradata_size < 0) ||
 			    ((size_t)mdecoder->codec_context->extradata_size < required))
 				return FALSE;
-			if (media_type->ExtraDataSize < 21)
+			/* MPEG2VIDEOINFO fields up to dwSequenceHeader (20 bytes) + SPS length (2 bytes) */
+			if (media_type->ExtraDataSize < 22)
 				return FALSE;
 
 			*p++ = 1;                         /* Reserved? */
@@ -241,7 +242,7 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 			    ((size_t)mdecoder->codec_context->extradata_size < required))
 				return FALSE;
 
-			size_t offset = 12ull + size + 2ull;
+			size_t offset = 20ull + size + 2ull;
 			if (media_type->ExtraDataSize < offset)
 				return FALSE;
 
@@ -254,7 +255,7 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 				return FALSE;
 			*p++ = 1; /* #pps */
 
-			offset += 5;
+			offset += 2; /* PPS length */
 			if (media_type->ExtraDataSize < offset)
 				return FALSE;
 			size = ((UINT32)(*s)) * 256 + ((UINT32)(*(s + 1)));
@@ -263,7 +264,7 @@ static BOOL tsmf_ffmpeg_init_stream(ITSMFDecoder* decoder, const TS_AM_MEDIA_TYP
 			    ((size_t)mdecoder->codec_context->extradata_size < required))
 				return FALSE;
 
-			offset += size + 2ull;
+			offset += size;
 			if (media_type->ExtraDataSize < offset)
 				return FALSE;
 			memcpy(p, s, size + 2);
