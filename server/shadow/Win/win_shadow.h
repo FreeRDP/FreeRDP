@@ -62,6 +62,10 @@ struct win_shadow_subsystem
 	HANDLE RdpUpdateCancelEvent;
 	rdpAssistanceFile* pAssistanceFile;
 	_IRDPSessionEvents* pSessionEvents;
+	IConnectionPoint* pConnectionPoint;
+	DWORD sessionEventCookie;
+	BOOL wdsOleInitialized;
+	BOOL wdsComInitialized;
 	IRDPSRAPISharingSession* pSharingSession;
 	IRDPSRAPIInvitation* pInvitation;
 	IRDPSRAPIInvitationManager* pInvitationMgr;
