@@ -57,6 +57,7 @@ struct win_shadow_subsystem
 	shwContext* shw;
 	HANDLE RdpUpdateEnterEvent;
 	HANDLE RdpUpdateLeaveEvent;
+	HANDLE RdpUpdateCancelEvent;
 	rdpAssistanceFile* pAssistanceFile;
 	_IRDPSessionEvents* pSessionEvents;
 	IRDPSRAPISharingSession* pSharingSession;
