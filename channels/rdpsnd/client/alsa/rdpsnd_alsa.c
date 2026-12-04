@@ -482,12 +482,20 @@ static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_
 	}
 
 	{
-		snd_pcm_sframes_t available = 0;
 		snd_pcm_sframes_t delay = 0;
-		int rc = snd_pcm_avail_delay(alsa->pcm_handle, &available, &delay);
+		const int rc = snd_pcm_delay(alsa->pcm_handle, &delay);
 
-		if ((rc == 0) && (available == 0)) /* Get [ms] from number of samples */
-			latency = (UINT32)MIN(UINT32_MAX, delay * 1000 / alsa->actual_rate);
+		/* The delay is the number of frames already queued for playback. It is
+		 * independent of the space still available for writing: samples do not
+		 * become instantaneous just because the ring buffer is not full. Report
+		 * it whenever there is queued audio, so the server does not underestimate
+		 * the render latency and pace the following samples too late. */
+		if ((rc == 0) && (delay > 0))
+		{
+			const UINT64 latency_ms = delay * 1000ull / alsa->actual_rate;
+			latency =
+			    (latency_ms > UINT32_MAX) ? UINT32_MAX : WINPR_ASSERTING_INT_CAST(UINT, latency_ms);
+		}
 	}
 
 	return latency + alsa->latency;
