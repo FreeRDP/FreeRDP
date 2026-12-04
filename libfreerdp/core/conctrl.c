@@ -61,6 +61,7 @@ enum
 {
 	CONCTRL_PDU_CAPS_RESPONSE = 0x02,
 	CONCTRL_PDU_HEARTBEAT = 0x06,
+	CONCTRL_PDU_SET_ERROR_INFO = 0x0b,
 	CONCTRL_PDU_ICE_CANDIDATES = 0x15,
 	CONCTRL_PDU_MT_REQUEST = 0x17,
 	CONCTRL_PDU_MT_RESPONSE = 0x18
@@ -350,6 +351,21 @@ BOOL conctrl_send_candidates(rdpConctrl* conctrl, const BYTE* json, size_t lengt
 	return rc;
 }
 
+/* The host's copy of the main channel's Set Error Info PDU: once the UDP transport is up it comes
+ * here, with the reason for a disconnect (an idle timeout, for one) that follows. Without it the
+ * TCP close looks like a network failure and the client tries to reconnect. */
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_recv_error_info(rdpConctrl* conctrl, wStream* s)
+{
+	WINPR_ASSERT(conctrl);
+
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 4))
+		return FALSE;
+	const UINT32 errorInfo = Stream_Get_UINT32(s);
+	WLog_INFO(TAG, "error info 0x%08" PRIx32, errorInfo);
+	return rdp_set_error_info(conctrl->rdp, errorInfo);
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 {
@@ -369,6 +385,8 @@ static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 			if ((conctrl->heartbeats++ % 60) == 0)
 				WLog_INFO(TAG, "heartbeat %" PRIu32, conctrl->heartbeats);
 			return TRUE;
+		case CONCTRL_PDU_SET_ERROR_INFO:
+			return conctrl_recv_error_info(conctrl, s);
 		case CONCTRL_PDU_ICE_CANDIDATES:
 			return conctrl_recv_candidates(conctrl, s);
 		case CONCTRL_PDU_MT_REQUEST:
