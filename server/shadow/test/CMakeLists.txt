@@ -11,6 +11,7 @@ set(${MODULE_PREFIX}_TESTS
     TestShadowCodecOptions.c
     TestShadowInputSync.c
     TestShadowInputKeys.c
+    TestShadowMonitorLayout.c
     TestShadowServerOptions.c
     TestShadowWdsPort.c
 )
