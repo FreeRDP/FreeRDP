@@ -22,6 +22,7 @@ if(BUILD_TESTING_INTERNAL)
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
     TestInputWriteFail.c
+    TestTsgSohr.c
     TestRemoteSettings.c
     TestRemoteShadow.c
   )
