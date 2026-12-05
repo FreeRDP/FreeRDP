@@ -9,16 +9,19 @@ set(${MODULE_PREFIX}_TESTS
     TestSynchInit.c
     TestSynchEvent.c
     TestSynchMutex.c
-    TestSynchBarrier.c
     TestSynchCritical.c
     TestSynchSemaphore.c
     TestSynchThread.c
-    #	TestSynchMultipleThreads.c
+    # TestSynchMultipleThreads.c
     TestSynchTimerQueue.c
     TestSynchWaitableTimer.c
     TestSynchWaitableTimerAPC.c
     TestSynchAPC.c
 )
+
+if(NOT WITHOUT_WINPR_3x_DEPRECATED)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestSynchBarrier.c)
+endif()
 
 create_test_sourcelist(${MODULE_PREFIX}_SRCS ${${MODULE_PREFIX}_DRIVER} ${${MODULE_PREFIX}_TESTS})
 

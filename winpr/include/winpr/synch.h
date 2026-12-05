@@ -425,6 +425,7 @@ extern "C"
 #define InitOnceInitialize winpr_InitOnceInitialize
 #endif
 
+#if !defined(WITHOUT_WINPR_3x_DEPRECATED)
 	/* Synchronization Barrier */
 
 #if (!defined(_WIN32)) || (defined(_WIN32) && (_WIN32_WINNT < 0x0602) && !defined(_SYNCHAPI_H_))
@@ -450,21 +451,25 @@ extern "C"
 #define SYNCHRONIZATION_BARRIER_FLAGS_BLOCK_ONLY 0x02
 #define SYNCHRONIZATION_BARRIER_FLAGS_NO_DELETE 0x04
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL WINAPI winpr_InitializeSynchronizationBarrier(
-	    LPSYNCHRONIZATION_BARRIER lpBarrier, LONG lTotalThreads, LONG lSpinCount);
+	WINPR_DEPRECATED_VAR(
+	    "[since 3.35.0]",
+	    WINPR_ATTR_NODISCARD WINPR_API BOOL WINAPI winpr_InitializeSynchronizationBarrier(
+	        LPSYNCHRONIZATION_BARRIER lpBarrier, LONG lTotalThreads, LONG lSpinCount));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL WINAPI winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier,
-	                                                        DWORD dwFlags);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL WINAPI
+	                         winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier,
+	                                                           DWORD dwFlags));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL WINAPI winpr_DeleteSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]", WINPR_ATTR_NODISCARD WINPR_API BOOL WINAPI
+	                                           winpr_DeleteSynchronizationBarrier(
+	                                               LPSYNCHRONIZATION_BARRIER lpBarrier));
 
 #define InitializeSynchronizationBarrier winpr_InitializeSynchronizationBarrier
 #define EnterSynchronizationBarrier winpr_EnterSynchronizationBarrier
 #define DeleteSynchronizationBarrier winpr_DeleteSynchronizationBarrier
 
+#endif
 #endif
 
 	/* Extended API */
