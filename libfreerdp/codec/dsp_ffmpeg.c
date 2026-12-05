@@ -102,7 +102,7 @@ static enum AVCodecID ffmpeg_get_avcodec(const AUDIO_FORMAT* WINPR_RESTRICT form
 			switch (format->wBitsPerSample)
 			{
 				case 16:
-					return AV_CODEC_ID_PCM_U16LE;
+					return AV_CODEC_ID_PCM_S16LE;
 
 				case 8:
 					return AV_CODEC_ID_PCM_U8;
