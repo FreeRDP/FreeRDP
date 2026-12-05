@@ -19,6 +19,7 @@ if(BUILD_TESTING_INTERNAL)
     TestDisconnect.c
     TestMcs.c
     TestUpdateBitmap.c
+    TestGlyphFragments.c
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
     TestInputWriteFail.c
