@@ -976,7 +976,7 @@ static BOOL rdg_process_tunnel_response_optional(rdpRdg* rdg, wStream* s, UINT16
 		const BOOL rc =
 		    IFCALLRESULT(TRUE, context->instance->PresentGatewayMessage, context->instance,
 		                 GATEWAY_MESSAGE_CONSENT, TRUE, TRUE, msgLenBytes, msg);
-		free(msg);
+		winpr_znfree(msg, msgLenBytes);
 		return rc;
 	}
 
