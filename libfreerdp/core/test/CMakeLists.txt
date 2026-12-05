@@ -18,6 +18,7 @@ if(BUILD_TESTING_INTERNAL)
     TestServerChannels.c
     TestDisconnect.c
     TestMcs.c
+    TestLicenseServer.c
     TestUpdateBitmap.c
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
