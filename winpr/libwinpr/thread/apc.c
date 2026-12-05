@@ -72,15 +72,14 @@ void apc_register(WINPR_THREAD* thread, WINPR_APC_ITEM* addItem)
 	WINPR_ASSERT(apc);
 
 	pthread_mutex_lock(&apc->mutex);
+	/* the item may have been linked before (a re-armed waitable timer), drop stale links */
+	addItem->next = nullptr;
+	addItem->last = apc->tail;
+
 	if (apc->tail)
-	{
 		nextp = &apc->tail->next;
-		addItem->last = apc->tail;
-	}
 	else
-	{
 		nextp = &apc->head;
-	}
 
 	*nextp = addItem;
 	apc->tail = addItem;
@@ -107,6 +106,8 @@ static inline void apc_item_remove(APC_QUEUE* apc, WINPR_APC_ITEM* item)
 	else
 		item->next->last = item->last;
 
+	item->next = nullptr;
+	item->last = nullptr;
 	apc->length--;
 }
 
