@@ -333,6 +333,9 @@ static void license_free_product_info(LICENSE_PRODUCT_INFO* productInfo);
 WINPR_ATTR_MALLOC(license_free_product_info, 1)
 static LICENSE_PRODUCT_INFO* license_new_product_info(void);
 
+WINPR_ATTR_NODISCARD
+static BOOL license_read_product_info(wLog* log, wStream* s, LICENSE_PRODUCT_INFO* productInfo);
+
 static void license_free_binary_blob(LICENSE_BLOB* blob);
 
 WINPR_ATTR_MALLOC(license_free_binary_blob, 1)
@@ -364,6 +367,9 @@ static BOOL license_write_scope_list(wLog* log, wStream* s, const SCOPE_LIST* sc
 
 WINPR_ATTR_NODISCARD
 static BOOL license_read_license_request_packet(rdpLicense* license, wStream* s);
+
+WINPR_ATTR_NODISCARD
+static BOOL license_write_license_request_packet(const rdpLicense* license, wStream* s);
 
 WINPR_ATTR_NODISCARD
 static BOOL license_read_platform_challenge_packet(rdpLicense* license, wStream* s);
