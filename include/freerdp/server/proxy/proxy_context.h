@@ -104,6 +104,10 @@ extern "C"
 		/* used to external modules to store per-session info */
 		wHashTable* modules_info;
 		psPeerReceiveChannelData server_receive_channel_data_original;
+
+		/* Ownership of the client context. Unlike pc this is not cleared when the client
+		 * disconnects, so proxy_data_free can still release it after the client thread exits. */
+		rdpContext* pc_owner;
 	};
 
 	WINPR_ATTR_NODISCARD

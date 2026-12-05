@@ -379,7 +379,10 @@ void proxy_data_set_client_context(proxyData* pdata, pClientContext* context)
 	WINPR_ASSERT(pdata);
 	pdata->pc = (rdpContext*)context;
 	if (context)
+	{
+		pdata->pc_owner = (rdpContext*)context;
 		context->pdata = pdata;
+	}
 }
 
 pClientContext* proxy_data_get_client_context(proxyData* pdata)
@@ -420,8 +423,8 @@ void proxy_data_free(proxyData* pdata)
 	if (pdata->modules_info)
 		HashTable_Free(pdata->modules_info);
 
-	if (pdata->pc)
-		freerdp_client_context_free(pdata->pc);
+	if (pdata->pc_owner)
+		freerdp_client_context_free(pdata->pc_owner);
 
 	free(pdata);
 }
