@@ -84,6 +84,8 @@ class SdlRail
 
 	/* Input routing (main thread): true if the SDL window id is one of our RAIL windows. */
 	[[nodiscard]] bool ownsWindow(SDL_WindowID id);
+	/* Pointer position to send while the server drags this window; false otherwise. */
+	[[nodiscard]] bool dragPointer(SDL_WindowID id, SDL_FPoint& pos);
 	/* Mark a RAIL window fully dirty and request a repaint (e.g. on expose). */
 	void invalidateWindow(SDL_WindowID id);
 	/* Local maximize/minimize/restore state handlers. */
@@ -111,6 +113,7 @@ class SdlRail
 	{
 		_lastPressServer = { static_cast<int>(x), static_cast<int>(y) };
 		_lastPointerServer = _lastPressServer;
+		_lastPressTicks = SDL_GetTicks();
 	}
 	/* Record pointer position on server. */
 	void noteServerPointer(float x, float y)
@@ -135,6 +138,8 @@ class SdlRail
 	void syncGeometry(SDL_WindowID id);
 	/* Finalize pending local move/resize. */
 	void completeLocalMoveIfPending();
+	void queuePostMove();
+	void resolvePostMove();
 
 	/* Finalize Wayland resize. */
 	void completeWaylandResize(bool definitive = false);
@@ -183,6 +188,7 @@ class SdlRail
 	void applyZOrder();
 	/* Session-wide resize margins (guarded by _windowsLock). */
 	SDL_Rect _sessionMargins = { 0, 0, 0, 0 };
+	Uint64 _lastPressTicks = 0;              /* time of that press; main thread */
 	SDL_Point _lastPressServer = { 0, 0 };   /* last forwarded left press; main thread */
 	SDL_Point _lastPointerServer = { 0, 0 }; /* last forwarded pointer position; main thread */
 	/* Server window coordinates are relative to the primary monitor, input coordinates to the
@@ -276,7 +282,6 @@ class SdlRail
 	{
 		uint32_t id = 0;      /* windowId of the active move, 0 = none (RAIL ids are non-zero) */
 		uint16_t type = 0;    /* RAIL_WMSZ_* of the active local move */
-		SDL_Point anchor = { 0, 0 };  /* modal-loop anchor (forwarded press) of this drag */
 		SDL_Point pointer = { 0, 0 }; /* server's frozen cursor (last forward) of this drag */
 		/* Wayland: a WINDOW_RESIZED arrived since the grab started, so the op really resized
 		 * (guards against a bare pointer re-enter finalizing a no-op click). Main thread. */
@@ -288,8 +293,28 @@ class SdlRail
 		/* Last WM-imposed size while plain X11 move was active (self-echoes filtered out). */
 		bool wmSized = false;
 		SDL_Point wmSize = { 0, 0 };
+		/* Taken over from the server after it restored the maximized window. */
+		bool resumed = false;
 	};
 	LocalMove _localMove;
+	/* A finished move whose geometry report waits for the server's result; _windowsLock. */
+	struct PostMove
+	{
+		uint32_t id = 0;
+		SDL_Point size{};         /* server size at the release */
+		bool wmSized = false;     /* the WM tiled the window */
+		bool serverSized = false; /* the server snapped the window itself */
+		bool serverMaximized = false;
+		bool sized = false;   /* a resize: the local size is the result */
+		SDL_Rect rect{};      /* where the server has the window now */
+		bool haveVis = false; /* vis: visible offset that belongs to rect */
+		SDL_Point vis{};
+	} _postMove;
+	[[nodiscard]] bool postMovePending(uint32_t id) const;
+	uint32_t _deferredMove = 0;
+	bool _deferredReady = false;
+	/* Pointer in server coordinates, independent of any window position. */
+	[[nodiscard]] SDL_Point globalPointerServer() const;
 	/* Server move/size loop in progress (_windowsLock). */
 	struct
 	{
