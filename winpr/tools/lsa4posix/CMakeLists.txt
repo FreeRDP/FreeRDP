@@ -16,8 +16,16 @@
 set(MODULE_NAME "lsa4posix")
 
 # lsa_proto.* is the private wire codec, shared with libwinpr; compile it into the daemon.
-set(${MODULE_NAME}_SRCS main.c server.c ap_tsssp.c ap_tsssp.h lsa4posix.h
-                        ${CMAKE_CURRENT_SOURCE_DIR}/../../libwinpr/sspicli/lsa_proto.c
+set(${MODULE_NAME}_SRCS
+    main.c
+    server.c
+    ap_tsssp.c
+    ap_tsssp.h
+    ap_logon.c
+    ap_logon.h
+    logon_msg.h
+    lsa4posix.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../libwinpr/sspicli/lsa_proto.c
 )
 
 add_executable(${MODULE_NAME} ${${MODULE_NAME}_SRCS})
@@ -35,3 +43,9 @@ target_link_libraries(${MODULE_NAME} PRIVATE winpr rdpear-common ${CMAKE_THREAD_
 installwithrpath(TARGETS ${MODULE_NAME} DESTINATION ${CMAKE_INSTALL_LIBEXECDIR} COMPONENT tools)
 
 set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "WinPR/Tools")
+
+# lsa4posix-cli logs on to the daemon through the WinPR LSA client API.
+add_executable(lsa4posix-cli cli.c logon_msg.h)
+target_link_libraries(lsa4posix-cli PRIVATE winpr)
+installwithrpath(TARGETS lsa4posix-cli DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT tools)
+set_property(TARGET lsa4posix-cli PROPERTY FOLDER "WinPR/Tools")

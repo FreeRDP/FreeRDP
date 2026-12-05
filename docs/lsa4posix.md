@@ -34,6 +34,8 @@ Manually, for a first look:
 Options:
 
 - `--socket PATH` — listen on `PATH` instead of the default location.
+- `--ccache NAME` — use the Kerberos credential cache `NAME` (any krb5 cache
+  name) as the daemon's own cache, see [Credentials](#credentials).
 - `--debug` — raise every WinPR logger to `TRACE`.
 - `--help` — print the options.
 
@@ -95,6 +97,38 @@ TGT is forwardable follows `krb5.conf`, as with `kinit`, so set
 ```
 
 or the logon is refused the same way.
+
+### The daemon's own credential cache
+
+The daemon also has a credential cache of its own, separate from the user's
+default cache: by default the file `krb5cc` in the private directory of the
+socket (`FILE:$XDG_RUNTIME_DIR/lsa4posix-<uid>/krb5cc`), or the cache given with
+`--ccache`. `lsa4posix-cli` fills it:
+
+```
+lsa4posix-cli logon user@REALM
+xfreerdp /v:<host> /remoteGuard /u:user /d:domain
+```
+
+`lsa4posix-cli logon` asks for the password (or reads one line from stdin with
+`--password-stdin`), gets a forwardable TGT into the daemon's cache and keeps the
+NT hash of the password in the daemon's memory. The NT hash is never written to
+disk; it is forgotten on `lsa4posix-cli logoff` and when the daemon exits, so
+after a restart of the daemon only Kerberos is forwarded until the next logon.
+`lsa4posix-cli status` shows the principal, the TGT's end time and whether the
+daemon holds the NT hash; `lsa4posix-cli logoff` destroys the cache.
+
+A connection without a password uses the daemon's cache when it holds a valid
+TGT for the connecting user, and the user's default cache otherwise, so
+`kinit -f` keeps working. The daemon never writes to the user's default cache.
+
+### NTLM
+
+Besides the Kerberos TGT, Remote Credential Guard can forward an NTLM
+supplemental credential so the target can also authenticate the user with
+NTLM. The daemon forwards it when it has the user's NT hash: with an explicit
+password, or after `lsa4posix-cli logon` when the connection uses the daemon's
+cache. A TGT from `kinit` alone forwards Kerberos only.
 
 ## Logging
 
