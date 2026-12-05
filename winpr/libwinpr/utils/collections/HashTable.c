@@ -533,11 +533,13 @@ void HashTable_Clear(wHashTable* table)
 			else
 			{
 				disposePair(table, pair);
-				pair = nextPair;
 			}
+			pair = nextPair;
 		}
 
-		table->bucketArray[index] = nullptr;
+		/* Keep marked entries reachable for the deferred cleanup in HashTable_Foreach. */
+		if (!table->foreachRecursionLevel)
+			table->bucketArray[index] = nullptr;
 	}
 
 	table->numOfElements = 0;
