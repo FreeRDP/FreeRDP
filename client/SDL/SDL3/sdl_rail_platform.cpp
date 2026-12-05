@@ -252,6 +252,22 @@ void railPlatformRunModalDrag(SDL_Window* window, uint16_t moveType)
 		sdl_win32_run_move_size(window, moveType == RAIL_WMSZ_MOVE, moveType);
 }
 
+void railPlatformCancelDrag(SDL_Window* window)
+{
+	constexpr int netMoveResizeCancel = 11;
+	if (railPlatformCaps().kind == RailPlatformKind::X11)
+		std::ignore = sdl_x11_begin_move_size(window, netMoveResizeCancel);
+}
+
+bool railPlatformIsMaximized(SDL_Window* window)
+{
+	/* A tiling compositor marks its tiles maximized. */
+	if (railPlatformCaps().supportsMaximizedState &&
+	    ((SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0))
+		return true;
+	return (railPlatformCaps().kind == RailPlatformKind::X11) && sdl_x11_is_maximized(window);
+}
+
 bool railPlatformReleaseButton(SDL_Window* window)
 {
 	switch (railPlatformCaps().kind)
