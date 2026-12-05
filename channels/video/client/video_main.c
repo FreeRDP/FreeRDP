@@ -48,6 +48,7 @@
 #define TAG CHANNELS_TAG("video.client")
 
 #include "video_main.h"
+#include "video_reassembly.h"
 
 /* Maximum number of frames in the queue. If the queue grows too large late frames are discarded. */
 #define QUEUE_SIZE_LIMIT 64u
@@ -89,6 +90,7 @@ typedef struct
 	wStream* currentSample;
 	UINT64 lastPublishTime;
 	UINT64 nextPublishTime;
+	VIDEO_REASSEMBLY_STATE reassembly;
 	volatile LONG refCounter;
 	H264_CONTEXT* h264;
 	VideoSurface* surface;
@@ -269,6 +271,8 @@ static PresentationContext* PresentationContext_new(VideoClientContext* video, B
 		WLog_ERR(TAG, "unable to create current packet stream");
 		goto fail;
 	}
+
+	video_reassembly_state_init(&ret->reassembly);
 
 	ret->surface = video->createSurface(video, x, y, width, height);
 	if (!ret->surface)
@@ -922,6 +926,34 @@ static UINT video_VideoData(VideoClientContext* context, const TSMM_VIDEO_DATA* 
 		goto out;
 	}
 
+	BOOL startNewSample = FALSE;
+	BOOL networkError = FALSE;
+	const VIDEO_REASSEMBLY_ACTION action = video_reassembly_feed(
+	    &presentation->reassembly, data->CurrentPacketIndex, data->PacketsInSample,
+	    data->SampleNumber, &startNewSample, &networkError);
+
+	if (networkError)
+	{
+		/* MS-RDPEVOR 2.2.1.4: NETWORK_ERROR SHOULD be sent whenever the client detects
+		 * missing or out-of-order packets, the server answers with a keyframe */
+		TSMM_CLIENT_NOTIFICATION notif = WINPR_C_ARRAY_INIT;
+		notif.PresentationId = presentation->PresentationId;
+		notif.NotificationType = TSMM_CLIENT_NOTIFICATION_TYPE_NETWORK_ERROR;
+
+		if (video_control_send_client_notification(context, &notif) != CHANNEL_RC_OK)
+			WLog_ERR(TAG, "unable to send network error notification");
+	}
+
+	if (action == VIDEO_REASSEMBLY_DROP)
+	{
+		WLog_DBG(TAG, "dropping out-of-sequence packet %" PRIu16 "/%" PRIu16 " of sample %" PRIu32,
+		         data->CurrentPacketIndex, data->PacketsInSample, data->SampleNumber);
+		goto out;
+	}
+
+	if (startNewSample)
+		Stream_ResetPosition(presentation->currentSample);
+
 	const size_t collected = Stream_GetPosition(presentation->currentSample);
 	if ((collected > VIDEO_MAX_SAMPLE_SIZE) || (data->cbSample > VIDEO_MAX_SAMPLE_SIZE - collected))
 	{
@@ -941,7 +973,7 @@ static UINT video_VideoData(VideoClientContext* context, const TSMM_VIDEO_DATA* 
 
 	Stream_Write(presentation->currentSample, data->pSample, data->cbSample);
 
-	if (data->CurrentPacketIndex == data->PacketsInSample)
+	if (action == VIDEO_REASSEMBLY_COMPLETE)
 	{
 		VideoSurface* surface = presentation->surface;
 		H264_CONTEXT* h264 = presentation->h264;
