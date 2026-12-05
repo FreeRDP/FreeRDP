@@ -766,6 +766,8 @@ WINPR_ATTR_NODISCARD
 static BOOL license_read_preamble(wLog* log, wStream* s, BYTE* bMsgType, BYTE* flags,
                                   UINT16* wMsgSize)
 {
+	const size_t packetLength = Stream_GetRemainingLength(s);
+
 	WINPR_ASSERT(bMsgType);
 	WINPR_ASSERT(flags);
 	WINPR_ASSERT(wMsgSize);
@@ -784,7 +786,17 @@ static BOOL license_read_preamble(wLog* log, wStream* s, BYTE* bMsgType, BYTE* f
 		           *wMsgSize);
 		return FALSE;
 	}
-	return license_check_stream_length(log, s, *wMsgSize - 4ull, "license preamble::wMsgSize", 0);
+
+	/* [MS-RDPBCGR] 2.2.1.12.1.1: wMsgSize is the size of the complete
+	 * licensing packet, including this preamble. */
+	if (*wMsgSize != packetLength)
+	{
+		WLog_Print(log, WLOG_WARN,
+		           "invalid license preamble::wMsgSize, expected %" PRIuz ", got %" PRIu16,
+		           packetLength, *wMsgSize);
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /**
