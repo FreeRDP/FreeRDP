@@ -1249,6 +1249,8 @@ static BOOL testEscape(void)
 		{ "՞", 2, "\\u055e", 6 },
 		{ "⟷", 3, "\\u27f7", 6 },
 		{ "𒀀", 4, "\\ud808\\udc00", 12 },
+		{ "\xef\xa0\x80", 3, "\\uf800", 6 },
+		{ "\xef\xbf\xbf", 3, "\\uffff", 6 },
 		{ "՞a⟷b𒀀c", 12, "\\u055ea\\u27f7b\\ud808\\udc00c", 27 },
 		{ "՞⟷𒀀𒀀⟷⟷՞՞", 23, "\\u055e\\u27f7\\ud808\\udc00\\ud808\\udc00\\u27f7\\u27f7\\u055e\\u055e",
 		  60 }
@@ -1292,6 +1294,37 @@ static BOOL testUnescapeLiteral(void)
 		if (!ok)
 			(void)fprintf(stderr, "unescape '%s': got '%s', expected '%s'\n", tests[x].in, str,
 			              tests[x].out);
+		free(str);
+		if (!ok)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL testUnescapeInvalidSurrogates(void)
+{
+	const char* tests[] = {
+		"\\ud800",        /* isolated high surrogate */
+		"\\udc00",        /* isolated low surrogate */
+		"\\ud800\\u0041", /* high surrogate followed by BMP input */
+		"\\ud800\\ud800", /* two high surrogates */
+		"\\ud800\\ue000", /* high surrogate followed by a non-surrogate */
+		"\\ud800\\ufc00", /* U+FC00 is not a low surrogate */
+		"\\uf800\\udc00"  /* U+F800 is not a high surrogate */
+	};
+
+	for (size_t x = 0; x < ARRAYSIZE(tests); x++)
+	{
+		char* str = _strdup(tests[x]);
+		if (!str)
+			return FALSE;
+
+		const SSIZE_T res = winpr_utfEscapedStringToUtf8(str, strlen(str));
+		const BOOL ok = (res < 0);
+		if (!ok)
+			(void)fprintf(stderr, "invalid unescape '%s': got '%s', expected failure\n", tests[x],
+			              str);
 		free(str);
 		if (!ok)
 			return FALSE;
@@ -1448,6 +1481,8 @@ int TestUnicodeConversion(int argc, char* argv[])
 	if (!testEscape())
 		return -1;
 	if (!testUnescapeLiteral())
+		return -1;
+	if (!testUnescapeInvalidSurrogates())
 		return -1;
 #endif
 
