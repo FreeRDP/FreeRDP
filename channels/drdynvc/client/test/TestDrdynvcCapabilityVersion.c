@@ -79,7 +79,10 @@ static UINT VCAPITYPE test_write_ex(WINPR_ATTR_UNUSED LPVOID pInitHandle, DWORD 
 	const BYTE* data = pData;
 	if (data && (dataLength == 4) && ((data[0] >> 4) == CAPABILITY_REQUEST_PDU))
 	{
-		g_vc.capsVersion = (UINT16)(data[2] | ((UINT16)data[3] << 8));
+		wStream sbuffer = WINPR_C_ARRAY_INIT;
+		Stream_StaticConstInit(&sbuffer, data, dataLength);
+		Stream_Seek(&sbuffer, 2); /* cmd and pad */
+		g_vc.capsVersion = Stream_Get_UINT16(&sbuffer);
 		g_vc.haveCapsResponse = TRUE;
 	}
 
@@ -135,9 +138,11 @@ static UINT16 capability_response_for(UINT16 serverVersion)
 	g_vc.initEvent(g_vc.userParam, &g_initHandle, CHANNEL_EVENT_CONNECTED, nullptr, 0);
 
 	BYTE pdu[12] = WINPR_C_ARRAY_INIT;
-	pdu[0] = CAPABILITY_REQUEST_PDU << 4;
-	pdu[2] = (BYTE)(serverVersion & 0xff);
-	pdu[3] = (BYTE)(serverVersion >> 8);
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	Stream_StaticInit(&sbuffer, pdu, sizeof(pdu));
+	Stream_Write_UINT8(&sbuffer, (BYTE)(CAPABILITY_REQUEST_PDU << 4));
+	Stream_Write_UINT8(&sbuffer, 0); /* pad */
+	Stream_Write_UINT16(&sbuffer, serverVersion);
 	const UINT32 length = (serverVersion >= 2) ? (UINT32)sizeof(pdu) : 4;
 	g_vc.openEvent(g_vc.userParam, TEST_OPEN_HANDLE, CHANNEL_EVENT_DATA_RECEIVED, pdu, length,
 	               length, CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST);

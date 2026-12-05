@@ -1714,8 +1714,7 @@ static UINT drdynvc_process_capability_request(drdynvcPlugin* drdynvc, int Sp, i
 
 	WLog_Print(drdynvc->log, WLOG_TRACE, "capability_request Sp=%d cbChId=%d", Sp, cbChId);
 	Stream_Seek(s, 1); /* pad */
-	UINT16 version = 0;
-	Stream_Read_UINT16(s, version);
+	const UINT16 version = Stream_Get_UINT16(s);
 	if (version == 0)
 	{
 		WLog_Print(drdynvc->log, WLOG_ERROR, "capability request with version 0");
