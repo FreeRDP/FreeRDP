@@ -1588,7 +1588,12 @@ static UINT rail_server_read_pdu_header(wStream* s, UINT16* pOrderType, UINT16* 
 }
 
 WINPR_ATTR_NODISCARD
-static UINT rail_server_check_feature_gate(RailServerContext* context, UINT16 orderType)
+#if !defined(BUILD_TESTING_INTERNAL)
+static
+#else
+FREERDP_LOCAL
+#endif
+    UINT rail_server_check_feature_gate(RailServerContext* context, UINT16 orderType)
 {
 	DWORD requiredFlag = 0;
 
