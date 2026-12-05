@@ -27,6 +27,12 @@
         app:fragment="com.freerdp.freerdpcore.presentation.ApplicationSettingsActivity$SecurityFragment" />
 
     <Preference
+        android:icon="@drawable/ic_backup"
+        android:key="settings.backup"
+        android:title="@string/settings_header_backup"
+        app:fragment="com.freerdp.freerdpcore.presentation.ApplicationSettingsActivity$BackupFragment" />
+
+    <Preference
         android:icon="@drawable/ic_experiment"
         android:key="settings.experimental"
         android:title="@string/settings_cat_experimental"
