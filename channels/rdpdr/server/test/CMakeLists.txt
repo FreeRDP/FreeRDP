@@ -4,7 +4,7 @@ set(MODULE_PREFIX "TEST_RDPDR_SERVER")
 disable_warnings_for_directory(${CMAKE_CURRENT_BINARY_DIR})
 
 set(DRIVER ${MODULE_NAME}.c)
-set(TESTS TestRdpdrServerCompletion.c)
+set(TESTS TestRdpdrServerMalformed.c TestRdpdrServerCompletion.c)
 
 create_test_sourcelist(SRCS ${DRIVER} ${TESTS})
 add_executable(${MODULE_NAME} ${SRCS})

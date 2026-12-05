@@ -299,6 +299,13 @@ static void rdpdr_server_irp_free(RDPDR_IRP* irp)
 	free(irp);
 }
 
+WINPR_ATTR_NODISCARD
+static UINT rdpdr_server_irp_free_with_error(RDPDR_IRP* irp, UINT error)
+{
+	rdpdr_server_irp_free(irp);
+	return error;
+}
+
 WINPR_ATTR_MALLOC(rdpdr_server_irp_free, 1)
 static RDPDR_IRP* rdpdr_server_irp_new(void)
 {
@@ -3181,7 +3188,7 @@ static UINT rdpdr_server_drive_create_directory_callback1(RdpdrServerContext* co
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 5))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const uint32_t fileId = Stream_Get_UINT32(s);    /* FileId (4 bytes) */
 	const uint8_t information = Stream_Get_UINT8(s); /* Information (1 byte) */
@@ -3285,7 +3292,7 @@ static UINT rdpdr_server_drive_delete_directory_callback1(RdpdrServerContext* co
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 5))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const uint32_t fileId = Stream_Get_UINT32(s);    /* FileId (4 bytes) */
 	const uint8_t information = Stream_Get_UINT8(s); /* Information (1 byte) */
@@ -3367,7 +3374,7 @@ static UINT rdpdr_server_drive_query_directory_callback2(RdpdrServerContext* con
 	           deviceId, completionId, ioStatus);
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
 
@@ -3381,13 +3388,13 @@ static UINT rdpdr_server_drive_query_directory_callback2(RdpdrServerContext* con
 			           "rdpdr_server_read_file_directory_information failed with error %" PRIu32
 			           "!",
 			           error);
-			return error;
+			return rdpdr_server_irp_free_with_error(irp, error);
 		}
 	}
 	else
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 1))
-			return ERROR_INVALID_DATA;
+			return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 		Stream_Seek(s, 1); /* Padding (1 byte) */
 	}
@@ -3447,7 +3454,7 @@ static UINT rdpdr_server_drive_query_directory_callback1(RdpdrServerContext* con
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const uint32_t fileId = Stream_Get_UINT32(s);
 	/* Setup the IRP. */
@@ -3520,7 +3527,7 @@ static UINT rdpdr_server_drive_open_file_callback(RdpdrServerContext* context, w
 	           deviceId, completionId, ioStatus);
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 5))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const uint32_t fileId = Stream_Get_UINT32(s);    /* FileId (4 bytes) */
 	const uint8_t information = Stream_Get_UINT8(s); /* Information (1 byte) */
@@ -3583,11 +3590,11 @@ static UINT rdpdr_server_drive_read_file_callback(RdpdrServerContext* context, w
 	           deviceId, completionId, ioStatus);
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, length))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	char* buffer = nullptr;
 	if (length > 0)
@@ -3654,7 +3661,7 @@ static UINT rdpdr_server_drive_write_file_callback(RdpdrServerContext* context, 
 	           deviceId, completionId, ioStatus);
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	/* [MS-RDPEFS] 2.2.1.5.4 DR_WRITE_RSP: the number of bytes written, no data */
 	const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
@@ -3723,7 +3730,7 @@ static UINT rdpdr_server_drive_close_file_callback(RdpdrServerContext* context, 
 	/* [MS-RDPEFS] 2.2.1.5.2 DR_CLOSE_RSP: Padding (4 bytes) that MUST be ignored.
 	 * FreeRDP clients send 5 bytes, the extra byte is ignored as well. */
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	Stream_Seek(s, 4); /* Padding (4 bytes) */
 
@@ -3821,7 +3828,7 @@ static UINT rdpdr_server_drive_delete_file_callback1(RdpdrServerContext* context
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 5))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const uint32_t fileId = Stream_Get_UINT32(s);    /* FileId (4 bytes) */
 	const uint8_t information = Stream_Get_UINT8(s); /* Information (1 byte) */
@@ -3913,7 +3920,7 @@ static UINT rdpdr_server_drive_rename_file_callback2(RdpdrServerContext* context
 	           deviceId, completionId, ioStatus);
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	WINPR_ATTR_UNUSED const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
 	/* [MS-RDPEFS] 2.2.3.4.9 DR_DRIVE_SET_INFORMATION_RSP: the padding is optional */
@@ -3961,7 +3968,7 @@ static UINT rdpdr_server_drive_rename_file_callback1(RdpdrServerContext* context
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 5))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const uint32_t fileId = Stream_Get_UINT32(s);    /* FileId (4 bytes) */
 	const uint8_t information = Stream_Get_UINT8(s); /* Information (1 byte) */
@@ -4066,7 +4073,7 @@ static UINT rdpdr_server_drive_set_information_callback2(RdpdrServerContext* con
 
 	/* [MS-RDPEFS] 2.2.3.4.9 DR_DRIVE_SET_INFORMATION_RSP: Length, optional padding */
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 	Stream_Seek(s, 4); /* Length (4 bytes) */
 
 	IFCALL(context->OnDriveSetFileInformationComplete, context, irp->CallbackData, ioStatus);
@@ -4099,7 +4106,7 @@ static UINT rdpdr_server_drive_set_information_callback1(RdpdrServerContext* con
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	irp->FileId = Stream_Get_UINT32(s); /* FileId (4 bytes) */
 	irp->CompletionId = rdpdr_server_next_completion_id(priv);
@@ -4211,13 +4218,13 @@ static UINT rdpdr_server_drive_query_volume_information_callback2(RdpdrServerCon
 	UINT64 availableBytes = 0;
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
 	if ((ioStatus == STATUS_SUCCESS) && (length >= 32))
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 32))
-			return ERROR_INVALID_DATA;
+			return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 		/* [MS-FSCC] 2.5.4 FileFsFullSizeInformation */
 		const UINT64 totalUnits = Stream_Get_UINT64(s);     /* TotalAllocationUnits */
@@ -4267,7 +4274,7 @@ static UINT rdpdr_server_drive_query_volume_information_callback1(RdpdrServerCon
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
-		return ERROR_INVALID_DATA;
+		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
 	irp->FileId = Stream_Get_UINT32(s); /* FileId (4 bytes) */
 	irp->CompletionId = rdpdr_server_next_completion_id(priv);
