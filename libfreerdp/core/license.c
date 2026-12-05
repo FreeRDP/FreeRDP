@@ -3067,13 +3067,19 @@ static BOOL license_set_string(wLog* log, const char* what, const char* value, B
 
 	size_t len = 0;
 	*cnv.w = ConvertUtf8ToWCharAlloc(value, &len);
-	if (!*cnv.w || (len > UINT32_MAX / sizeof(WCHAR)))
+	if (!*cnv.w || (len >= UINT32_MAX / sizeof(WCHAR)))
 	{
-		WLog_Print(log, WLOG_ERROR, "license->ProductInfo: %s == %p || %" PRIuz " > UINT32_MAX",
+		WLog_Print(log, WLOG_ERROR,
+		           "license->ProductInfo: %s == %p || (%" PRIuz
+		           " + 1) * sizeof(WCHAR) > UINT32_MAX",
 		           what, (void*)(*cnv.w), len);
 		return FALSE;
 	}
-	*dstLen = (UINT32)(len * sizeof(WCHAR));
+
+	/* [MS-RDPELE] 2.2.2.1.1: cbCompanyName and cbProductId are byte counts
+	 * including the terminating NUL. ConvertUtf8ToWCharAlloc() returns the
+	 * character count without the terminator. */
+	*dstLen = (UINT32)((len + 1) * sizeof(WCHAR));
 	return TRUE;
 }
 
