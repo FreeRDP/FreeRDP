@@ -45,6 +45,7 @@ public class BackupViewModel extends AndroidViewModel
 
 	/** Payload field holding the array of bookmark objects inside the decrypted JSON. */
 	private static final String PAYLOAD_FIELD_BOOKMARKS = "bookmarks";
+	private static final String PAYLOAD_FIELD_DB_VERSION = "databaseVersion";
 
 	// Fields of a single bookmark object inside the payload JSON.
 	private static final String FIELD_LABEL = "label";
@@ -296,7 +297,7 @@ public class BackupViewModel extends AndroidViewModel
 	}
 
 	/**
-	 * Serializes bookmarks into the plaintext payload JSON: {@code {"bookmarks":[...]}}. Every
+	 * Serializes bookmarks into the plaintext payload JSON: {@code {"databaseVersion":...,"bookmarks":[...]}}. Every
 	 * persisted column is written so an export is a complete backup of the manual bookmarks.
 	 */
 	private static String serializeBookmarks(java.util.List<BookmarkBase> bookmarks)
@@ -358,6 +359,7 @@ public class BackupViewModel extends AndroidViewModel
 		}
 
 		JSONObject payload = new JSONObject();
+		payload.put(PAYLOAD_FIELD_DB_VERSION, AppDatabase.DB_VERSION);
 		payload.put(PAYLOAD_FIELD_BOOKMARKS, array);
 		return payload.toString();
 	}
@@ -369,6 +371,20 @@ public class BackupViewModel extends AndroidViewModel
 	private static ArrayList<BookmarkEntity> parseBookmarks(String json) throws JSONException
 	{
 		JSONObject payload = new JSONObject(json);
+		if (!payload.has(PAYLOAD_FIELD_DB_VERSION))
+			throw new JSONException("Missing database version in backup payload");
+
+		Object version = payload.get(PAYLOAD_FIELD_DB_VERSION);
+		if (!(version instanceof Integer) && !(version instanceof Long))
+			throw new JSONException("Invalid database version in backup payload");
+
+		long backupVersion = ((Number)version).longValue();
+		if (backupVersion <= 0 || backupVersion > Integer.MAX_VALUE)
+			throw new JSONException("Invalid database version in backup payload");
+		if (backupVersion != AppDatabase.DB_VERSION)
+			throw new JSONException("Incompatible database version: " + backupVersion +
+			                        ". Expected: " + AppDatabase.DB_VERSION);
+
 		JSONArray array = payload.optJSONArray(PAYLOAD_FIELD_BOOKMARKS);
 		if (array == null)
 			throw new JSONException("Backup payload has no bookmarks array");
@@ -391,7 +407,7 @@ public class BackupViewModel extends AndroidViewModel
 			e.resolution = o.optInt(FIELD_RESOLUTION, 2);
 			e.width = o.optInt(FIELD_WIDTH, 1280);
 			e.height = o.optInt(FIELD_HEIGHT, 720);
-			e.scaleMode = String.valueOf(o.optInt(FIELD_SCALE_MODE, 100));
+			e.scaleMode = String.valueOf(o.optString(FIELD_SCALE_MODE, 100));
 			e.scaleDesktop = (int)Math.round(o.optDouble(FIELD_SCALE_DESKTOP, 100.0));
 			e.scaleDevice = (int)Math.round(o.optDouble(FIELD_SCALE_DEVICE, 100.0));
 

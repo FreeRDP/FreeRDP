@@ -163,7 +163,7 @@ public class ApplicationSettingsActivity
 			super.onCreate(savedInstanceState);
 
 			viewModel = new ViewModelProvider(this).get(BackupViewModel.class);
-
+			
 			// LiveData observers must be registered here and not in onCreatePreferences():
 			// PreferenceFragmentCompat invokes onCreatePreferences() from within onCreate()
 			// *before* the rest of this method body runs, so 'viewModel' would still be
@@ -216,9 +216,24 @@ public class ApplicationSettingsActivity
 
 		private void onBackupStateChanged(BackupViewModel.BackupState state)
 		{
-			if (state == null || !state.busy)
+			if (state == null)
 				return;
-			Toast.makeText(requireContext(), R.string.info_backup_busy, Toast.LENGTH_SHORT).show();
+	
+			if (state.busy)
+			{
+				Toast.makeText(requireContext(),
+				R.string.info_backup_busy,
+				Toast.LENGTH_SHORT).show();
+			}
+			else if (!state.success && state.message != null)
+			{
+			new AlertDialog.Builder(requireContext())
+				.setTitle(R.string.settings_header_backup)
+				.setMessage(getString(R.string.error_backup_failed,
+							state.message))
+				.setPositiveButton(android.R.string.ok, null)
+				.show();
+			}
 		}
 
 		private void showPasswordDialog(Consumer<char[]> action)
