@@ -41,6 +41,23 @@ extern "C"
 	typedef BOOL (*psPeerContextNew)(freerdp_peer* peer, rdpContext* context);
 	typedef void (*psPeerContextFree)(freerdp_peer* peer, rdpContext* context);
 
+	/** @brief Configure a server peer context before its transport is attached.
+	 *
+	 * This callback runs after the basic context, settings and RDP objects have been created, but
+	 * before the peer transport is attached, before any blocking-mode operation is applied and
+	 * before @ref freerdp_peer::ContextNew is invoked.
+	 * Server backends can use it to replace the transport IO callbacks, for example to implement
+	 * a transport not backed by @ref freerdp_peer::sockfd.
+	 *
+	 * Returning \b FALSE aborts context creation before the transport is touched.
+	 *
+	 * @param peer the associated freerdp_peer
+	 * @param context the newly created server context
+	 * @return \b TRUE to continue context creation, \b FALSE to abort it
+	 * @since version 3.35.0
+	 */
+	typedef BOOL (*psPeerContextConfigure)(freerdp_peer* peer, rdpContext* context);
+
 	typedef BOOL (*psPeerInitialize)(freerdp_peer* peer);
 #if defined(WITH_FREERDP_DEPRECATED)
 	WINPR_DEPRECATED_VAR("Use psPeerGetEventHandle instead",
@@ -217,6 +234,15 @@ extern "C"
 		 * and supplementary creds (NTLM).
 		 */
 		WINPR_ATTR_NODISCARD ALIGN64 psPeerRemoteCredentials RemoteCredentials;
+
+		/** @brief Optional pre-attach configuration callback.
+		 *
+		 * Called by freerdp_peer_context_new() before the peer transport is attached.
+		 * See psPeerContextConfigure for the exact ordering contract.
+		 *
+		 * @since version 3.35.0
+		 */
+		WINPR_ATTR_NODISCARD ALIGN64 psPeerContextConfigure ContextConfigure;
 	};
 
 	FREERDP_API void freerdp_peer_context_free(freerdp_peer* client);
