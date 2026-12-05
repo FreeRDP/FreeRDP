@@ -121,6 +121,10 @@ class SdlRailWindow
 	/* Raw server frame margins. */
 	void setFrameMargins(const SDL_Rect& m);
 	[[nodiscard]] SDL_Rect frameMargins() const;
+	/* Frame to add around a ClientWindowMove rect. */
+	[[nodiscard]] SDL_Rect moveFrame(const SDL_Rect& sessionMargins) const;
+	void noteMoveSent(const SDL_Rect& sent, const SDL_Rect& frame, bool correction);
+	[[nodiscard]] bool learnMoveFrame(const SDL_Rect& answer, SDL_Rect& intended);
 	[[nodiscard]] bool takeUnconfirmedReport(SDL_Rect& rect);
 	void noteDisplayChange();
 	[[nodiscard]] bool takeDisplayChange(bool now);
@@ -286,6 +290,12 @@ class SdlRailWindow
 	uint64_t _ownerId = 0;
 	SDL_Rect _resizeMargins = { 0, 0, 0, 0 }; /* x=left y=top w=right h=bottom */
 	SDL_Rect _frameMargins = { 0, 0, 0, 0 };  /* raw server margins, for ClientWindowMove */
+	SDL_Rect _moveFrame = { 0, 0, 0, 0 };
+	bool _moveFrameKnown = false;
+	SDL_Rect _sentMove = { 0, 0, 0, 0 }; /* last ClientWindowMove, until answered */
+	SDL_Rect _sentFrame = { 0, 0, 0, 0 };
+	unsigned _sentAnswers = 0; /* answers still to look at */
+	bool _sentCorrection = false;
 	/* Insets applied to active SDL window; stripped to recover server coordinates. */
 	SDL_Rect _appliedInsets = { 0, 0, 0, 0 };
 	bool _wasMaximized = false; /* refresh insets on the maximize rising edge */
