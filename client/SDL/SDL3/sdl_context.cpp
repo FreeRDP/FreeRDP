@@ -1708,7 +1708,7 @@ bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint&
 		return false;
 	rpos = *mapped;
 	if (delta)
-		*delta = sdl_window_delta_to_input(windows[*source], *delta);
+		*delta = sdl_window_delta_to_input(windows.at(*source), *delta);
 	return true;
 }
 

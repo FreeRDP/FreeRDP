@@ -107,12 +107,12 @@ fail:
 	return nullptr;
 }
 
-static size_t cl_plane_size(UINT32 step, size_t width, UINT32 height)
+static size_t cl_plane_size(size_t step, size_t width, size_t height)
 {
 	if ((width == 0) || (height == 0))
 		return 0;
 
-	return 1ull * step * (height - 1) + width;
+	return 1ull * step * (height - 1ull) + width;
 }
 
 static BOOL cl_kernel_set_sources(primitives_cl_kernel* ctx, const BYTE* WINPR_RESTRICT pSrc[3],
@@ -214,7 +214,7 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 	}
 
 	/* Transfer result to host */
-	const size_t size = cl_plane_size(ctx->dstStep, 4u * ctx->roi.width, ctx->roi.height);
+	const size_t size = cl_plane_size(ctx->dstStep, 4ull * ctx->roi.width, ctx->roi.height);
 	ret = clEnqueueReadBuffer(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, 0, size, pDst, 0,
 	                          nullptr, nullptr);
 	if (ret != CL_SUCCESS)

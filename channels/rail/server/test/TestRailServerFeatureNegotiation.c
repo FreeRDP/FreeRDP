@@ -22,8 +22,11 @@
 #include <winpr/crt.h>
 #include <winpr/stream.h>
 
+// NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../../rail_common.c"
 #undef TAG
+
+// NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../rail_main.c"
 
 typedef struct
