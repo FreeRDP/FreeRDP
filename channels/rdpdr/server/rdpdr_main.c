@@ -1938,7 +1938,25 @@ static UINT rdpdr_server_receive_device_io_completion(RdpdrServerContext* contex
 	{
 		WLog_Print(priv->log, WLOG_ERROR, "IRP not found for completionId=0x%" PRIx32 "",
 		           completionId);
-		return CHANNEL_RC_OK;
+		return ERROR_INVALID_DATA;
+	}
+
+	if (!rdpdr_get_device_by_id(priv, deviceId))
+	{
+		WLog_Print(priv->log, WLOG_ERROR,
+		           "IRP completionId=0x%" PRIx32 " for unannounced deviceId=0x%" PRIx32,
+		           completionId, deviceId);
+		rdpdr_server_irp_free(irp);
+		return ERROR_INVALID_DATA;
+	}
+
+	if (deviceId != irp->DeviceId)
+	{
+		WLog_Print(priv->log, WLOG_ERROR,
+		           "IRP completionId=0x%" PRIx32 " expected deviceId=0x%" PRIx32 ", got 0x%" PRIx32,
+		           completionId, irp->DeviceId, deviceId);
+		rdpdr_server_irp_free(irp);
+		return ERROR_INVALID_DATA;
 	}
 
 	/* Invoke the callback. */
