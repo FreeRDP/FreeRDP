@@ -57,6 +57,7 @@
 #endif
 
 #include "../log.h"
+#include "ticks.h"
 #define TAG WINPR_TAG("sysinfo")
 
 #define FILETIME_TO_UNIX_OFFSET_S 11644473600UL
@@ -1007,7 +1008,7 @@ UINT64 winpr_GetTickCount64NS(void)
 	LARGE_INTEGER li = WINPR_C_ARRAY_INIT;
 	LARGE_INTEGER freq = WINPR_C_ARRAY_INIT;
 	if (QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&li))
-		ticks = li.QuadPart * 1000000000ull / freq.QuadPart;
+		ticks = winpr_ticks_to_ns((UINT64)li.QuadPart, (UINT64)freq.QuadPart);
 #else
 	struct timeval tv = WINPR_C_ARRAY_INIT;
 
