@@ -562,6 +562,55 @@ out:
 	return retCode;
 }
 
+static BOOL foreachClearAndStop(WINPR_ATTR_UNUSED const void* key, WINPR_ATTR_UNUSED void* value,
+                                void* arg)
+{
+	HashTable_Clear(arg);
+	return FALSE;
+}
+
+/** regression: HashTable_Clear called from a foreach callback must visit every bucket entry
+ *  exactly once and leave the table empty instead of looping on the first entry */
+static int test_hash_foreach_clear(void)
+{
+	int retCode = 0;
+	wHashTable* table = HashTable_New(FALSE);
+	if (!table)
+		return -1;
+
+	wObject* obj = HashTable_ValueObject(table);
+	obj->fnObjectFree = earlyExitValueFree;
+	earlyExitFreed = 0;
+
+	if (!insertEarlyExitValues(table, 3))
+	{
+		retCode = -2;
+		goto out;
+	}
+
+	if (HashTable_Foreach(table, foreachClearAndStop, table))
+	{
+		retCode = -3;
+		goto out;
+	}
+
+	if ((HashTable_Count(table) != 0) || (earlyExitFreed != 3))
+	{
+		retCode = -4;
+		goto out;
+	}
+
+	if (!insertEarlyExitValues(table, 2))
+	{
+		retCode = -5;
+		goto out;
+	}
+
+out:
+	HashTable_Free(table);
+	return retCode;
+}
+
 int TestHashTable(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -578,5 +627,8 @@ int TestHashTable(int argc, char* argv[])
 
 	if (test_hash_foreach_early_exit() < 0)
 		return 4;
+
+	if (test_hash_foreach_clear() < 0)
+		return 5;
 	return 0;
 }
