@@ -125,7 +125,8 @@ void SdlRailWindow::updateWindowRect(const SDL_Rect& rect)
 	_awaitRestoreUntil = 0; /* Server geometry received. */
 	if (_localMoveActive)
 	{
-		if (!_localMoveIsResize)
+		if (!_localMoveIsResize &&
+		    (!_onDesktop || (rect.x != _onDesktopPos.x) || (rect.y != _onDesktopPos.y)))
 			_localMoveServerPos = { rect.x, rect.y };
 		/* Adopt server size change during local move. */
 		if (!_localMoveIsResize && ((rect.w != _windowRect.w) || (rect.h != _windowRect.h)))
@@ -138,6 +139,7 @@ void SdlRailWindow::updateWindowRect(const SDL_Rect& rect)
 			/* Record server re-anchor position. */
 			_localMoveServerPos = { rect.x, rect.y };
 			_localMoveSizeChanged = true;
+			_midMoveRestore = true;
 			_painted = false;
 		}
 		return;
@@ -175,6 +177,8 @@ void SdlRailWindow::setLocalMoveActive(bool active)
 	{
 		_localMoveIsResize = false; /* default to move; setResizeAnchor marks a resize */
 		_localMoveSizeChanged = false;
+		_midMoveRestore = false;
+		_onDesktop = false;
 		_localMoveServerPos = { _windowRect.x, _windowRect.y };
 	}
 }
@@ -205,12 +209,36 @@ SDL_Point SdlRailWindow::localMoveServerPos() const
 	return _localMoveServerPos;
 }
 
+bool SdlRailWindow::takeMidMoveRestore(SDL_Rect& rect)
+{
+	std::unique_lock lock(_gfxLock);
+	if (!_midMoveRestore || !_localMoveActive)
+		return false;
+	_midMoveRestore = false;
+	rect = { _localMoveServerPos.x, _localMoveServerPos.y, _windowRect.w, _windowRect.h };
+	return true;
+}
+
+void SdlRailWindow::setMovedOnDesktop(SDL_Point pos)
+{
+	std::unique_lock lock(_gfxLock);
+	_onDesktop = true;
+	_onDesktopPos = pos;
+}
+
 bool SdlRailWindow::insetsPending(SDL_Point outer, SDL_Point size) const
 {
 	std::unique_lock lock(_gfxLock);
 	const SDL_Rect band = bandInsets();
 	return !SDL_RectsEqual(&band, &_appliedInsets) && (outer.x == size.x + band.x + band.w) &&
 	       (outer.y == size.y + band.y + band.h);
+}
+
+bool SdlRailWindow::frameMarginsSettled() const
+{
+	std::unique_lock lock(_gfxLock);
+	const SDL_Rect& m = _frameMargins;
+	return !styleResizable() || (m.x != 0) || (m.w != 0) || (m.h != 0);
 }
 
 void SdlRailWindow::adoptLocalGeometry(const SDL_Rect& rect, bool keepDirty)

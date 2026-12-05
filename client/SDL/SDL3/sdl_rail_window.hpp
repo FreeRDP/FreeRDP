@@ -78,8 +78,14 @@ class SdlRailWindow
 	[[nodiscard]] bool localMoveSizeChanged() const;
 	/* Where the server re-anchored its window mid-move (valid when localMoveSizeChanged()). */
 	[[nodiscard]] SDL_Point localMoveServerPos() const;
+	/* Drag-restore rect of the current move, once. */
+	[[nodiscard]] bool takeMidMoveRestore(SDL_Rect& rect);
+	/* The client moved the server's window there mid-move: not a move of the drag. */
+	void setMovedOnDesktop(SDL_Point pos);
 	/* The outer size is the server size plus margins that are not applied yet. */
 	[[nodiscard]] bool insetsPending(SDL_Point outer, SDL_Point size) const;
+	/* False while a resizable window has no margins yet. */
+	[[nodiscard]] bool frameMarginsSettled() const;
 	void adoptLocalGeometry(const SDL_Rect& rect, bool keepDirty = false);
 	/* No SDL calls: safe from the RDP thread. */
 	void adoptServerPosition(const SDL_Rect& rect);
@@ -384,6 +390,9 @@ class SdlRailWindow
 	bool _gfxPresented = false; /* presented own GFX content once: gate the first map on it */
 	bool _mapped = false;       /* shown at least once (one-shot show+raise) */
 	bool _localMoveActive = false; /* WM move/resize in progress: ignore server geometry + input */
+	bool _midMoveRestore = false;  /* not taken yet */
+	bool _onDesktop = false;       /* see setMovedOnDesktop */
+	SDL_Point _onDesktopPos = { 0, 0 };
 	bool _localMoveIsResize = false;          /* local move is a resize vs a move */
 	bool _localMoveSizeChanged = false;       /* server resized mid-move (drag-restore) */
 	SDL_Point _localMoveServerPos = { 0, 0 }; /* the re-anchored server origin (see above) */
