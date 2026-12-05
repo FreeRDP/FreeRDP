@@ -10,6 +10,7 @@ static char* key3 = "key3";
 static char* val1 = "val1";
 static char* val2 = "val2";
 static char* val3 = "val3";
+static char appleVal[] = "apple";
 
 static int test_hash_table_pointer(void)
 {
@@ -104,7 +105,7 @@ static int test_hash_table_pointer(void)
 		goto fail;
 	}
 
-	if (!HashTable_SetItemValue(table, key2, "apple"))
+	if (!HashTable_SetItemValue(table, key2, appleVal))
 		goto fail;
 	value = (char*)HashTable_GetItemValue(table, key2);
 
@@ -117,6 +118,18 @@ static int test_hash_table_pointer(void)
 	if (!HashTable_Contains(table, key2))
 	{
 		printf("HashTable_Contains: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (!HashTable_ContainsValue(table, appleVal))
+	{
+		printf("HashTable_ContainsValue: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (HashTable_ContainsValue(table, "not-present"))
+	{
+		printf("HashTable_ContainsValue: Expected : FALSE, Actual: TRUE\n");
 		goto fail;
 	}
 
@@ -242,7 +255,7 @@ static int test_hash_table_string(void)
 		goto fail;
 	}
 
-	if (!HashTable_SetItemValue(table, key2, "apple"))
+	if (!HashTable_SetItemValue(table, key2, appleVal))
 		goto fail;
 	value = (char*)HashTable_GetItemValue(table, key2);
 
@@ -255,6 +268,18 @@ static int test_hash_table_string(void)
 	if (!HashTable_Contains(table, key2))
 	{
 		printf("HashTable_Contains: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (!HashTable_ContainsValue(table, appleVal))
+	{
+		printf("HashTable_ContainsValue: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (HashTable_ContainsValue(table, "not-present"))
+	{
+		printf("HashTable_ContainsValue: Expected : FALSE, Actual: TRUE\n");
 		goto fail;
 	}
 
