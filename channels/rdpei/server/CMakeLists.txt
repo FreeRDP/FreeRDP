@@ -23,3 +23,7 @@ set(${MODULE_PREFIX}_SRCS rdpei_main.c rdpei_main.h ../rdpei_common.c ../rdpei_c
 set(${MODULE_PREFIX}_LIBS winpr)
 
 add_channel_server_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} FALSE "VirtualChannelEntry")
+
+if(BUILD_TESTING_INTERNAL)
+  add_subdirectory(test)
+endif()
