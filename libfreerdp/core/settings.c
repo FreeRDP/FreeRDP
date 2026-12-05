@@ -26,6 +26,7 @@
 #include <freerdp/crypto/certificate.h>
 
 #include <ctype.h>
+#include <stdint.h>
 
 #include <winpr/crt.h>
 #include <winpr/file.h>
@@ -522,12 +523,24 @@ WINPR_ATTR_MALLOC(alloc_free, 1)
 WINPR_ATTR_NODISCARD
 static UINT32** alloc_array(size_t count)
 {
-	// NOLINTNEXTLINE(clang-analyzer-unix.MallocSizeof)
-	BYTE* array = calloc(count * sizeof(uintptr_t), count * sizeof(UINT32));
+	if (count == 0)
+		return nullptr;
+	if ((count > SIZE_MAX / sizeof(UINT32*)) || (count > SIZE_MAX / count))
+		return nullptr;
+
+	const size_t rowBytes = count * sizeof(UINT32*);
+	const size_t elements = count * count;
+	if (elements > (SIZE_MAX - rowBytes) / sizeof(UINT32))
+		return nullptr;
+
+	BYTE* array = calloc(rowBytes + elements * sizeof(UINT32), 1);
+	if (!array)
+		return nullptr;
+
 	UINT32** dst = WINPR_PACKED_ALIGN_CAST(UINT32**, array);
-	UINT32* val = WINPR_PACKED_ALIGN_CAST(UINT32*, (array + count * sizeof(uintptr_t)));
+	UINT32* val = WINPR_PACKED_ALIGN_CAST(UINT32*, (array + rowBytes));
 	for (size_t x = 0; x < count; x++)
-		dst[x] = &val[x];
+		dst[x] = &val[x * count];
 
 	return dst;
 }
@@ -537,100 +550,58 @@ static UINT32** alloc_array(size_t count)
  * 1. be connected to another monitor (edges touch but don't overlap or have gaps)
  * 2. all monitors need to be connected so there are no separate groups.
  *
- * So, what we do here is we use dijkstra algorithm to find a path from any start node
- * (lazy as we are we always use the first in the array) to each other node.
+ * The adjacency matrix is unweighted, so a depth-first search from any start node
+ * (lazy as we are we always use the first in the array) is enough to check that.
  */
-static BOOL find_path_exists_with_dijkstra(UINT32** graph, size_t count, UINT32 start)
+static BOOL graph_is_connected(UINT32** graph, size_t count, size_t start)
 {
 	if (count < 1)
 		return FALSE;
 
 	WINPR_ASSERT(start < count);
 
-	UINT32** cost = alloc_array(count);
-	WINPR_ASSERT(cost);
-
-	UINT32* distance = calloc(count, sizeof(UINT32));
-	WINPR_ASSERT(distance);
-
+	size_t seen = 0;
 	UINT32* visited = calloc(count, sizeof(UINT32));
-	WINPR_ASSERT(visited);
+	size_t* stack = calloc(count, sizeof(size_t));
+	if (!visited || !stack)
+		goto fail;
 
-	UINT32* parent = calloc(count, sizeof(UINT32));
-	WINPR_ASSERT(parent);
-
-	for (size_t x = 0; x < count; x++)
-	{
-		for (size_t y = 0; y < count; y++)
-		{
-			if (graph[x][y] == 0)
-				cost[x][y] = UINT32_MAX;
-			else
-				cost[x][y] = graph[x][y];
-		}
-	}
-
-	for (UINT32 x = 0; x < count; x++)
-	{
-		distance[x] = cost[start][x];
-		parent[x] = start;
-		visited[x] = 0;
-	}
-
-	distance[start] = 0;
+	size_t top = 0;
+	stack[top++] = start;
 	visited[start] = 1;
+	seen = 1;
 
-	size_t pos = 1;
-	UINT32 nextnode = UINT32_MAX;
-	while (pos < count - 1)
+	while (top > 0)
 	{
-		UINT32 mindistance = UINT32_MAX;
-
-		for (UINT32 x = 0; x < count; x++)
+		const size_t node = stack[--top];
+		for (size_t x = 0; x < count; x++)
 		{
-			if ((distance[x] < mindistance) && !visited[x])
-			{
-				mindistance = distance[x];
-				nextnode = x;
-			}
-		}
+			if (visited[x] || (graph[node][x] == 0))
+				continue;
 
-		visited[nextnode] = 1;
-
-		for (size_t y = 0; y < count; y++)
-		{
-			if (!visited[y])
-			{
-				UINT32 dist = mindistance + cost[nextnode][y];
-				if (dist < distance[y])
-				{
-					distance[y] = dist;
-					parent[y] = nextnode;
-				}
-			}
+			visited[x] = 1;
+			seen++;
+			stack[top++] = x;
 		}
-		pos++;
 	}
 
-	BOOL rc = TRUE;
-	for (size_t x = 0; x < count; x++)
+	const BOOL rc = seen == count;
+	if (!rc)
 	{
-		if (x != start)
+		for (size_t x = 0; x < count; x++)
 		{
-			if (distance[x] == UINT32_MAX)
+			if (!visited[x])
 			{
-				WLog_ERR(TAG, "monitor %" PRIu32 " not connected with monitor %" PRIuz, start, x);
-				rc = FALSE;
+				WLog_ERR(TAG, "monitor %" PRIuz " not connected with monitor %" PRIuz, start, x);
 				break;
 			}
 		}
 	}
-	alloc_free(cost);
-	free(distance);
-	free(visited);
-	free(parent);
 
-	return rc;
+fail:
+	free(visited);
+	free(stack);
+	return seen == count;
 }
 
 static BOOL freerdp_settings_client_monitors_have_gaps(const rdpSettings* settings)
@@ -641,7 +612,8 @@ static BOOL freerdp_settings_client_monitors_have_gaps(const rdpSettings* settin
 		return FALSE;
 
 	UINT32** graph = alloc_array(count);
-	WINPR_ASSERT(graph);
+	if (!graph)
+		return TRUE;
 
 	for (UINT32 x = 0; x < count; x++)
 	{
@@ -651,7 +623,7 @@ static BOOL freerdp_settings_client_monitors_have_gaps(const rdpSettings* settin
 			goto fail;
 	}
 
-	rc = !find_path_exists_with_dijkstra(graph, count, 0);
+	rc = !graph_is_connected(graph, count, 0);
 
 fail:
 	alloc_free(graph);
