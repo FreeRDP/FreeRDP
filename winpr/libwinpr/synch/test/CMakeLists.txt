@@ -15,6 +15,7 @@ set(${MODULE_PREFIX}_TESTS
     TestSynchThread.c
     #	TestSynchMultipleThreads.c
     TestSynchTimerQueue.c
+    TestSynchTimerQueueLists.c
     TestSynchWaitableTimer.c
     TestSynchWaitableTimerAPC.c
     TestSynchAPC.c
