@@ -856,6 +856,55 @@ out:
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL TestStream_ReadUTF16Unaligned(void)
+{
+	const char text[] = "Test";
+	const size_t wcharLength = sizeof(text);
+	BOOL success = FALSE;
+	BYTE* backing = calloc(64, sizeof(BYTE));
+	if (!backing)
+		return FALSE;
+
+	BYTE* unaligned = backing + 1;
+	for (size_t x = 0; x < wcharLength; x++)
+	{
+		unaligned[x * sizeof(WCHAR)] = (BYTE)text[x];
+		unaligned[x * sizeof(WCHAR) + 1] = 0;
+	}
+
+	wStream stream = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&stream, unaligned, 62);
+	if (!s)
+		goto out;
+
+	char buffer[16] = WINPR_C_ARRAY_INIT;
+	const SSIZE_T rc =
+	    Stream_Read_UTF16_String_As_UTF8_Buffer(s, wcharLength, buffer, sizeof(buffer));
+	if ((rc != 4) || (strcmp(buffer, text) != 0) || (Stream_GetPosition(s) != 10))
+		goto out;
+
+	if (!Stream_SetPosition(s, 0))
+		goto out;
+	size_t utfLength = 0;
+	char* utf = Stream_Read_UTF16_String_As_UTF8(s, wcharLength, &utfLength);
+	if (!utf)
+		goto out;
+	if ((utfLength != 4) || (strcmp(utf, text) != 0) || (Stream_GetPosition(s) != 10))
+	{
+		free(utf);
+		goto out;
+	}
+	free(utf);
+
+	success = TRUE;
+out:
+	if (!success)
+		printf("unaligned UTF-16 stream deserialization failed\n");
+	free(backing);
+	return success;
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL TestStream_WriteUTF16(void)
 {
 	const char name[] = "UVC Camera (046d:0825)";
@@ -914,6 +963,9 @@ int TestStream(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+	if (!TestStream_ReadUTF16Unaligned())
+		return 16;
+
 	if (!TestStream_WriteUTF16())
 		return 15;
 

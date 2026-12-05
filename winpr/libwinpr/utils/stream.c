@@ -517,31 +517,56 @@ SSIZE_T Stream_Write_UTF16_String_From_UTF8(wStream* s, size_t wcharLength, cons
 	return rc;
 }
 
+static WCHAR* stream_read_utf16_copy(wStream* s, size_t wcharLength)
+{
+	WINPR_ASSERT(s);
+
+	WCHAR* copy = malloc((wcharLength ? wcharLength : 1u) * sizeof(WCHAR));
+	if (!copy)
+		return nullptr;
+
+	if (!Stream_Read_UTF16_String(s, copy, wcharLength))
+	{
+		free(copy);
+		return nullptr;
+	}
+
+	return copy;
+}
+
 char* Stream_Read_UTF16_String_As_UTF8(wStream* s, size_t wcharLength, size_t* pUtfCharLength)
 {
-	const WCHAR* str = Stream_ConstPointer(s);
 	if (wcharLength > SIZE_MAX / sizeof(WCHAR))
 		return nullptr;
 
 	if (!Stream_CheckAndLogRequiredLength(STREAM_TAG, s, wcharLength * sizeof(WCHAR)))
 		return nullptr;
 
-	Stream_Seek(s, wcharLength * sizeof(WCHAR));
-	return ConvertWCharNToUtf8Alloc(str, wcharLength, pUtfCharLength);
+	WCHAR* copy = stream_read_utf16_copy(s, wcharLength);
+	if (!copy)
+		return nullptr;
+
+	char* utf = ConvertWCharNToUtf8Alloc(copy, wcharLength, pUtfCharLength);
+	free(copy);
+	return utf;
 }
 
 SSIZE_T Stream_Read_UTF16_String_As_UTF8_Buffer(wStream* s, size_t wcharLength, char* utfBuffer,
                                                 size_t utfBufferCharLength)
 {
-	const WCHAR* ptr = Stream_ConstPointer(s);
 	if (wcharLength > SIZE_MAX / sizeof(WCHAR))
 		return -1;
 
 	if (!Stream_CheckAndLogRequiredLength(STREAM_TAG, s, wcharLength * sizeof(WCHAR)))
 		return -1;
 
-	Stream_Seek(s, wcharLength * sizeof(WCHAR));
-	return ConvertWCharNToUtf8(ptr, wcharLength, utfBuffer, utfBufferCharLength);
+	WCHAR* copy = stream_read_utf16_copy(s, wcharLength);
+	if (!copy)
+		return -1;
+
+	const SSIZE_T rc = ConvertWCharNToUtf8(copy, wcharLength, utfBuffer, utfBufferCharLength);
+	free(copy);
+	return rc;
 }
 
 BOOL Stream_SafeSeekEx(wStream* s, size_t size, const char* file, size_t line, const char* fkt)
