@@ -73,6 +73,7 @@ struct S_ZGFX_CONTEXT
 	UINT64 HistoryPosition;
 
 	UINT64* MatchTable;
+	UINT8* MatchTableCursor;
 	UINT8 LiteralTokenLength[256];
 	UINT16 LiteralTokenCode[256];
 };
@@ -746,6 +747,13 @@ static BOOL zgfx_match_table_ensure(ZGFX_CONTEXT* WINPR_RESTRICT zgfx)
 			return FALSE;
 	}
 
+	if (!zgfx->MatchTableCursor)
+	{
+		zgfx->MatchTableCursor = (UINT8*)calloc(ZGFX_MATCH_TABLE_SIZE, sizeof(UINT8));
+		if (!zgfx->MatchTableCursor)
+			return FALSE;
+	}
+
 	return TRUE;
 }
 
@@ -755,30 +763,17 @@ static void zgfx_match_insert(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, UINT64 position
 	const UINT32 hash = zgfx_hash3(key);
 	const size_t first = (size_t)hash * ZGFX_MATCH_TABLE_DEPTH;
 	const UINT64 encoded = position + 1u;
-	size_t selected = 0;
-	UINT64 oldestAge = 0;
+
+	/* Positions are inserted in monotonically increasing order. Empty lanes are
+	 * filled in order, and once all lanes are populated replacing the oldest
+	 * entry is therefore exactly a round-robin sequence. Track that sequence
+	 * instead of scanning all lanes on every inserted byte. */
+	size_t selected = zgfx->MatchTableCursor[hash];
+	zgfx->MatchTableCursor[hash] = (UINT8)((selected + 1) % ZGFX_MATCH_TABLE_DEPTH);
 
 	/* Store the absolute position plus one so that zero can denote an empty
 	 * slot. Keeping the full position avoids aliasing after long-lived sessions
 	 * have compressed more than 4 GB. */
-	for (size_t i = 0; i < ZGFX_MATCH_TABLE_DEPTH; i++)
-	{
-		const UINT64 candidate = zgfx->MatchTable[first + i];
-
-		if (candidate == 0)
-		{
-			selected = i;
-			break;
-		}
-
-		const UINT64 age = position - (candidate - 1u);
-		if ((i == 0) || (age > oldestAge))
-		{
-			oldestAge = age;
-			selected = i;
-		}
-	}
-
 	zgfx->MatchTable[first + selected] = encoded;
 }
 
@@ -793,6 +788,28 @@ static inline BYTE zgfx_compressor_byte_at(ZGFX_CONTEXT* WINPR_RESTRICT zgfx,
 	const UINT32 index =
 	    (zgfx->HistoryIndex + zgfx->HistoryBufferSize - back) % zgfx->HistoryBufferSize;
 	return zgfx->HistoryBuffer[index];
+}
+
+static inline UINT32 zgfx_common_prefix_length(const BYTE* WINPR_RESTRICT a,
+                                               const BYTE* WINPR_RESTRICT b, UINT32 maximumLength)
+{
+	size_t length = 0;
+
+	while (length + sizeof(UINT64) <= maximumLength)
+	{
+		UINT64 av = 0;
+		UINT64 bv = 0;
+		CopyMemory(&av, &a[length], sizeof(av));
+		CopyMemory(&bv, &b[length], sizeof(bv));
+		if (av != bv)
+			break;
+		length += sizeof(UINT64);
+	}
+
+	while ((length < maximumLength) && (a[length] == b[length]))
+		length++;
+
+	return WINPR_ASSERTING_INT_CAST(UINT32, length);
 }
 
 static BOOL zgfx_find_match(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, const BYTE* WINPR_RESTRICT pSrcData,
@@ -837,11 +854,19 @@ static BOOL zgfx_find_match(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, const BYTE* WINPR
 		    MIN(SrcSize - position, WINPR_ASSERTING_INT_CAST(uint32_t, ZGFX_MAX_MATCH_LENGTH));
 		UINT32 length = 0;
 
-		while ((length < maximumLength) &&
-		       (zgfx_compressor_byte_at(zgfx, pSrcData, base, candidate + length) ==
-		        pSrcData[position + length]))
+		if (candidate >= base)
 		{
-			length++;
+			length = zgfx_common_prefix_length(&pSrcData[candidate - base], &pSrcData[position],
+			                                   maximumLength);
+		}
+		else
+		{
+			while ((length < maximumLength) &&
+			       (zgfx_compressor_byte_at(zgfx, pSrcData, base, candidate + length) ==
+			        pSrcData[position + length]))
+			{
+				length++;
+			}
 		}
 
 		if ((length >= ZGFX_MIN_MATCH_LENGTH) && (length > bestLength))
@@ -1193,6 +1218,8 @@ void zgfx_context_reset(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, WINPR_ATTR_UNUSED BOO
 
 	if (zgfx->MatchTable)
 		ZeroMemory(zgfx->MatchTable, ZGFX_MATCH_TABLE_SLOTS * sizeof(UINT64));
+	if (zgfx->MatchTableCursor)
+		ZeroMemory(zgfx->MatchTableCursor, ZGFX_MATCH_TABLE_SIZE * sizeof(UINT8));
 }
 
 ZGFX_CONTEXT* zgfx_context_new(BOOL Compressor)
@@ -1233,6 +1260,9 @@ ZGFX_CONTEXT* zgfx_context_new(BOOL Compressor)
 void zgfx_context_free(ZGFX_CONTEXT* zgfx)
 {
 	if (zgfx)
+	{
 		free(zgfx->MatchTable);
+		free(zgfx->MatchTableCursor);
+	}
 	free(zgfx);
 }
