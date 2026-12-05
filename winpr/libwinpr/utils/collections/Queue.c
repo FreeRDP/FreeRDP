@@ -144,7 +144,8 @@ void Queue_Clear(wQueue* queue)
 {
 	Queue_Lock(queue);
 
-	for (size_t index = queue->head; index != queue->tail; index = (index + 1) % queue->capacity)
+	size_t index = queue->head;
+	for (size_t count = 0; count < queue->size; count++)
 	{
 		if (queue->object.fnObjectFree)
 		{
@@ -153,6 +154,7 @@ void Queue_Clear(wQueue* queue)
 		}
 
 		queue->array[index] = 0;
+		index = (index + 1) % queue->capacity;
 	}
 
 	queue->size = 0;
@@ -171,7 +173,8 @@ BOOL Queue_Contains(wQueue* queue, const void* obj)
 
 	Queue_Lock(queue);
 
-	for (size_t index = 0; index < queue->tail; index++)
+	size_t index = queue->head;
+	for (size_t count = 0; count < queue->size; count++)
 	{
 		void* ptr = uptr2void(queue->array[index]);
 		if (queue->object.fnObjectEquals(ptr, obj))
@@ -179,6 +182,7 @@ BOOL Queue_Contains(wQueue* queue, const void* obj)
 			found = TRUE;
 			break;
 		}
+		index = (index + 1) % queue->capacity;
 	}
 
 	Queue_Unlock(queue);
