@@ -383,11 +383,54 @@ fail:
 	return rc;
 }
 
+static BOOL test_certificate_data_hash(void)
+{
+	const struct
+	{
+		const char* hostname;
+		UINT16 port;
+		const char* expected;
+	} tests[] = {
+		{ "somehost", 1234, "somehost_1234.pem" },
+		{ "SomeHost", 1234, "somehost_1234.pem" },
+		{ "2001:db8::1", 3389, "2001%3adb8%3a%3a1_3389.pem" },
+		{ "a/b\\c", 3389, "a%2fb%5cc_3389.pem" },
+	};
+
+	for (size_t x = 0; x < ARRAYSIZE(tests); x++)
+	{
+		char* hash = freerdp_certificate_data_hash(tests[x].hostname, tests[x].port);
+		if (!hash || (strcmp(hash, tests[x].expected) != 0))
+		{
+			(void)fprintf(stderr, "hash for %s was %s, expected %s\n", tests[x].hostname,
+			              hash ? hash : "(null)", tests[x].expected);
+			free(hash);
+			return FALSE;
+		}
+		free(hash);
+	}
+
+	/* Percent encoding expands ':' to three characters. A name that does not
+	 * fit the fixed filename buffer must fail instead of silently truncating. */
+	char longname[101] = WINPR_C_ARRAY_INIT;
+	(void)memset(longname, ':', sizeof(longname) - 1);
+	char* hash = freerdp_certificate_data_hash(longname, 3389);
+	if (hash)
+	{
+		(void)fprintf(stderr, "overlong hostname produced truncated hash %s\n", hash);
+		free(hash);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 int TestKnownHosts(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
 
+	if (!test_certificate_data_hash())
+		return -1;
 	if (!test_certs_dir())
 		return -1;
 	return 0;

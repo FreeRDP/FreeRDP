@@ -69,8 +69,22 @@ static const char* freerdp_certificate_data_hash_(const char* hostname, UINT16 p
 		return nullptr;
 
 	ensure_lowercase(str, strlen(str));
-	(void)_snprintf(name, length, "%s_%" PRIu16 ".pem", hostname, port);
+
+	/* The percent encoding can expand the input up to three times. Never
+	 * truncate the resulting filename: two different hostnames must not share
+	 * the same known-hosts entry. UINT16_MAX needs at most 5 decimal digits,
+	 * plus '_', '.pem' and the terminating NUL. */
+	const size_t encoded_len = strlen(str);
+	if ((length < 11) || (encoded_len > length - 11))
+	{
+		winpr_zfree(str);
+		return nullptr;
+	}
+
+	const int written = _snprintf(name, length, "%s_%" PRIu16 ".pem", str, port);
 	winpr_zfree(str);
+	if ((written < 0) || ((size_t)written >= length))
+		return nullptr;
 	return name;
 }
 
@@ -290,6 +304,7 @@ const char* freerdp_certificate_data_get_hash(const rdpCertificateData* cert)
 char* freerdp_certificate_data_hash(const char* hostname, UINT16 port)
 {
 	char name[MAX_PATH + 10] = WINPR_C_ARRAY_INIT;
-	freerdp_certificate_data_hash_(hostname, port, name, sizeof(name));
+	if (!freerdp_certificate_data_hash_(hostname, port, name, sizeof(name)))
+		return nullptr;
 	return strndup(name, sizeof(name));
 }
