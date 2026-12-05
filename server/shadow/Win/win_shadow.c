@@ -559,7 +559,6 @@ static int win_shadow_surface_copy(winShadowSubsystem* subsystem)
 		WINPR_ASSERT(context);
 
 		gdi = context->gdi;
-		WINPR_ASSERT(gdi);
 
 		/* The inner framebuffer is owned by the WDS attendee client. It can be
 		 * absent before its first frame, or smaller than the surface while a
