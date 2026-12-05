@@ -40,7 +40,7 @@
  * DWORD Reserved1:          number of threads that have not yet entered the barrier
  * DWORD Reserved2:          number of threads required to enter the barrier
  * ULONG_PTR Reserved3[2];   two synchronization events (manual reset events)
- * DWORD Reserved4;          number of processors
+ * DWORD Reserved4;          number of threads currently inside EnterSynchronizationBarrier
  * DWORD Reserved5;          spincount
  */
 
@@ -89,7 +89,6 @@ static BOOL CALLBACK InitOnce_Barrier(PINIT_ONCE once, PVOID param, PVOID* conte
 BOOL WINAPI winpr_InitializeSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier,
                                                    LONG lTotalThreads, LONG lSpinCount)
 {
-	SYSTEM_INFO sysinfo;
 	HANDLE hEvent0 = nullptr;
 	HANDLE hEvent1 = nullptr;
 
@@ -121,14 +120,12 @@ BOOL WINAPI winpr_InitializeSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpB
 		return FALSE;
 	}
 
-	GetNativeSystemInfo(&sysinfo);
-
 	WINPR_ASSERT(lTotalThreads >= 0);
 	lpBarrier->Reserved1 = (DWORD)lTotalThreads;
 	lpBarrier->Reserved2 = (DWORD)lTotalThreads;
 	lpBarrier->Reserved3[0] = (ULONG_PTR)hEvent0;
 	lpBarrier->Reserved3[1] = (ULONG_PTR)hEvent1;
-	lpBarrier->Reserved4 = sysinfo.dwNumberOfProcessors;
+	lpBarrier->Reserved4 = 0;
 	WINPR_ASSERT(lSpinCount >= 0);
 	lpBarrier->Reserved5 = (DWORD)lSpinCount;
 
@@ -170,6 +167,9 @@ BOOL WINAPI winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrie
 	 * if the barrier will never be deleted.
 	 */
 
+	/* DeleteSynchronizationBarrier waits for this to drop to 0 before closing the events */
+	InterlockedIncrement((LONG*)&lpBarrier->Reserved4);
+
 	hCurrentEvent = (HANDLE)lpBarrier->Reserved3[0];
 	hDormantEvent = (HANDLE)lpBarrier->Reserved3[1];
 
@@ -179,7 +179,9 @@ BOOL WINAPI winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrie
 
 	if (remainingThreads > 0)
 	{
-		DWORD dwProcessors = lpBarrier->Reserved4;
+		SYSTEM_INFO sysinfo = WINPR_C_ARRAY_INIT;
+		GetNativeSystemInfo(&sysinfo);
+		const DWORD dwProcessors = sysinfo.dwNumberOfProcessors;
 		BOOL spinOnly = (dwFlags & SYNCHRONIZATION_BARRIER_FLAGS_SPIN_ONLY) != 0;
 		BOOL blockOnly = (dwFlags & SYNCHRONIZATION_BARRIER_FLAGS_BLOCK_ONLY) != 0;
 		BOOL block = TRUE;
@@ -211,6 +213,7 @@ BOOL WINAPI winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrie
 		if (block)
 			(void)WaitForSingleObject(hCurrentEvent, INFINITE);
 
+		InterlockedDecrement((LONG*)&lpBarrier->Reserved4);
 		return FALSE;
 	}
 
@@ -227,6 +230,7 @@ BOOL WINAPI winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrie
 	/* signal the blocked threads */
 	(void)SetEvent(hCurrentEvent);
 
+	InterlockedDecrement((LONG*)&lpBarrier->Reserved4);
 	return TRUE;
 }
 
@@ -246,7 +250,11 @@ BOOL WINAPI winpr_DeleteSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarri
 	if (!lpBarrier)
 		return TRUE;
 
-	while (lpBarrier->Reserved1 != lpBarrier->Reserved2)
+	/* The last thread resets Reserved1 before the waiting threads have returned from
+	 * WaitForSingleObject, so also wait until no thread is inside EnterSynchronizationBarrier
+	 * before closing the events. */
+	while ((lpBarrier->Reserved1 != lpBarrier->Reserved2) ||
+	       (InterlockedCompareExchange((LONG*)&lpBarrier->Reserved4, 0, 0) != 0))
 		SwitchToThread();
 
 	if (lpBarrier->Reserved3[0])
