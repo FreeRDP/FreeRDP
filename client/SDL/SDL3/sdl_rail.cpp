@@ -1394,9 +1394,10 @@ void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display)
 
 /* Send ClientWindowMove with full frame geometry including server margins (caller holds
  * _windowsLock). */
-void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect)
+void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect,
+                                   bool correction)
 {
-	const SDL_Rect fm = appWindow->frameMargins();
+	const SDL_Rect fm = appWindow->moveFrame(_sessionMargins);
 	RAIL_WINDOW_MOVE_ORDER move = {};
 	move.windowId = static_cast<UINT32>(appWindow->id());
 	/* Window rect and margins are 32 bit values from the server's window orders: compute the
@@ -1407,9 +1408,15 @@ void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& ser
 	move.top = clampToInt16(y - fm.y);
 	move.right = clampToInt16(x + serverRect.w + fm.w);
 	move.bottom = clampToInt16(y + serverRect.h + fm.h);
-	if (_rail && _rail->ClientWindowMove &&
-	    (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK))
+	if (!_rail || !_rail->ClientWindowMove)
+		return;
+	if (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK)
+	{
 		WLog_WARN(TAG, "ClientWindowMove failed for RAIL window 0x%08" PRIx32, move.windowId);
+		return;
+	}
+	appWindow->noteMoveSent({ move.left, move.top, move.right - move.left, move.bottom - move.top },
+	                        fm, correction);
 }
 
 /* Report final geometry and adopt locally. */
@@ -1954,6 +1961,13 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		         r.y, r.w, r.h);
 		appWindow->updateWindowRect(r);
 		rail->_context->railWindowInfoChanged(orderInfo->windowId);
+		SDL_Rect intended = {};
+		if (appWindow->learnMoveFrame(r, intended))
+		{
+			WLog_DBG(TAG, "frame of id=0x%08" PRIx32 " differs, moving it again",
+			         orderInfo->windowId);
+			rail->sendClientWindowMove(appWindow, intended, true);
+		}
 	}
 	if (fieldFlags & WINDOW_ORDER_FIELD_OWNER)
 		appWindow->setOwner(windowState->ownerWindowId);
