@@ -1973,7 +1973,7 @@ static BOOL rdg_process_service_message(rdpRdg* rdg, wStream* s)
 
 	const BOOL rc = IFCALLRESULT(TRUE, context->instance->PresentGatewayMessage, context->instance,
 	                             GATEWAY_MESSAGE_SERVICE, TRUE, FALSE, msgLenBytes, msg);
-	free(msg);
+	winpr_znfree(msg, msgLenBytes);
 	return rc;
 }
 
