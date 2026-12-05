@@ -333,9 +333,6 @@ static void license_free_product_info(LICENSE_PRODUCT_INFO* productInfo);
 WINPR_ATTR_MALLOC(license_free_product_info, 1)
 static LICENSE_PRODUCT_INFO* license_new_product_info(void);
 
-WINPR_ATTR_NODISCARD
-static BOOL license_read_product_info(wLog* log, wStream* s, LICENSE_PRODUCT_INFO* productInfo);
-
 static void license_free_binary_blob(LICENSE_BLOB* blob);
 
 WINPR_ATTR_MALLOC(license_free_binary_blob, 1)
@@ -367,9 +364,6 @@ static BOOL license_write_scope_list(wLog* log, wStream* s, const SCOPE_LIST* sc
 
 WINPR_ATTR_NODISCARD
 static BOOL license_read_license_request_packet(rdpLicense* license, wStream* s);
-
-WINPR_ATTR_NODISCARD
-static BOOL license_write_license_request_packet(const rdpLicense* license, wStream* s);
 
 WINPR_ATTR_NODISCARD
 static BOOL license_read_platform_challenge_packet(rdpLicense* license, wStream* s);
@@ -3067,13 +3061,19 @@ static BOOL license_set_string(wLog* log, const char* what, const char* value, B
 
 	size_t len = 0;
 	*cnv.w = ConvertUtf8ToWCharAlloc(value, &len);
-	if (!*cnv.w || (len > UINT32_MAX / sizeof(WCHAR)))
+	if (!*cnv.w || (len >= UINT32_MAX / sizeof(WCHAR)))
 	{
-		WLog_Print(log, WLOG_ERROR, "license->ProductInfo: %s == %p || %" PRIuz " > UINT32_MAX",
+		WLog_Print(log, WLOG_ERROR,
+		           "license->ProductInfo: %s == %p || (%" PRIuz
+		           " + 1) * sizeof(WCHAR) > UINT32_MAX",
 		           what, (void*)(*cnv.w), len);
 		return FALSE;
 	}
-	*dstLen = (UINT32)(len * sizeof(WCHAR));
+
+	/* [MS-RDPELE] 2.2.2.1.1: cbCompanyName and cbProductId are byte counts
+	 * including the terminating NUL. ConvertUtf8ToWCharAlloc() returns the
+	 * character count without the terminator. */
+	*dstLen = (UINT32)((len + 1) * sizeof(WCHAR));
 	return TRUE;
 }
 
