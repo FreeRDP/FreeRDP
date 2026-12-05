@@ -410,10 +410,18 @@ static BOOL test_certificate_data_hash(void)
 		free(hash);
 	}
 
-	/* Percent encoding expands ':' to three characters. A name that does not
-	 * fit the fixed filename buffer must fail instead of silently truncating. */
-	char longname[101] = WINPR_C_ARRAY_INIT;
-	(void)memset(longname, ':', sizeof(longname) - 1);
+	/* No plain ASCII hostname can hit the filename buffer limit, but a long
+	 * internationalized (IDN) hostname in UTF-8 form can: every non-ASCII byte
+	 * expands to three characters under percent encoding. A name that does not
+	 * fit the fixed filename buffer must fail instead of silently truncating.
+	 * 45 times U+00E4 LATIN SMALL LETTER A WITH DIAERESIS is a valid single
+	 * IDN label (63 code points at most) and encodes to 270 characters. */
+	char longname[45 * 2 + 1] = WINPR_C_ARRAY_INIT;
+	for (size_t x = 0; x < sizeof(longname) - 1; x += 2)
+	{
+		longname[x] = (char)0xc3;
+		longname[x + 1] = (char)0xa4;
+	}
 	char* hash = freerdp_certificate_data_hash(longname, 3389);
 	if (hash)
 	{
