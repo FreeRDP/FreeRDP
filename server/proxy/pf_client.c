@@ -1459,5 +1459,12 @@ DWORD WINAPI pf_client_start(LPVOID arg)
 	if (freerdp_client_start(&pc->cctx.context) == 0)
 		rc = pf_client_thread_proc(pc);
 	freerdp_client_stop(&pc->cctx.context);
+
+	/* The client thread owns the client context: release it when the thread
+	 * terminates. Clear the pointer in proxyData first, so no other thread can
+	 * access the context while it is being freed. This also covers the case
+	 * where freerdp_client_start failed and pf_client_thread_proc never ran. */
+	proxy_data_set_client_context(pc->pdata, nullptr);
+	freerdp_client_context_free(&pc->cctx.context);
 	return rc;
 }
