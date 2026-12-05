@@ -28,6 +28,7 @@
 #include "../log.h"
 
 #define STREAM_TAG WINPR_TAG("wStream")
+#define STREAM_UTF16_STACK_CHARS 512
 
 #define STREAM_ASSERT(cond)                                                            \
 	do                                                                                 \
@@ -324,6 +325,12 @@ BOOL Stream_Write_UTF16_String(wStream* s, const WCHAR* src, size_t length)
 	return TRUE;
 }
 
+static void stream_read_utf16_string_unchecked(wStream* s, WCHAR* dst, size_t length)
+{
+	for (size_t x = 0; x < length; x++)
+		Stream_Read_UINT16(s, dst[x]);
+}
+
 BOOL Stream_Read_UTF16_String(wStream* s, WCHAR* dst, size_t length)
 {
 	WINPR_ASSERT(s);
@@ -332,10 +339,36 @@ BOOL Stream_Read_UTF16_String(wStream* s, WCHAR* dst, size_t length)
 	if (!Stream_CheckAndLogRequiredLengthOfSize(STREAM_TAG, s, length, sizeof(WCHAR)))
 		return FALSE;
 
-	for (size_t x = 0; x < length; x++)
-		Stream_Read_UINT16(s, dst[x]);
-
+	stream_read_utf16_string_unchecked(s, dst, length);
 	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static WCHAR* stream_read_utf16_string_aligned(wStream* s, size_t wcharLength, WCHAR* stackBuffer,
+                                               size_t stackBufferLength, BOOL* heapAllocated)
+{
+	WINPR_ASSERT(stackBuffer);
+	WINPR_ASSERT(heapAllocated);
+
+	WCHAR* str = stackBuffer;
+	*heapAllocated = FALSE;
+
+	if (!Stream_CheckAndLogRequiredLengthOfSize(STREAM_TAG, s, wcharLength, sizeof(WCHAR)))
+		return nullptr;
+
+	if (wcharLength > stackBufferLength)
+	{
+		if (wcharLength > SIZE_MAX / sizeof(WCHAR))
+			return nullptr;
+
+		str = malloc(wcharLength * sizeof(WCHAR));
+		if (!str)
+			return nullptr;
+		*heapAllocated = TRUE;
+	}
+
+	stream_read_utf16_string_unchecked(s, str, wcharLength);
+	return str;
 }
 
 BOOL Stream_CheckAndLogRequiredCapacityEx(const char* tag, DWORD level, wStream* s, size_t nmemb,
@@ -520,29 +553,33 @@ SSIZE_T Stream_Write_UTF16_String_From_UTF8(wStream* s, size_t wcharLength, cons
 
 char* Stream_Read_UTF16_String_As_UTF8(wStream* s, size_t wcharLength, size_t* pUtfCharLength)
 {
-	const WCHAR* str = Stream_ConstPointer(s);
-	if (wcharLength > SIZE_MAX / sizeof(WCHAR))
+	WCHAR stackBuffer[STREAM_UTF16_STACK_CHARS];
+	BOOL heapAllocated = FALSE;
+	WCHAR* str = stream_read_utf16_string_aligned(s, wcharLength, stackBuffer,
+	                                              ARRAYSIZE(stackBuffer), &heapAllocated);
+	if (!str)
 		return nullptr;
 
-	if (!Stream_CheckAndLogRequiredLength(STREAM_TAG, s, wcharLength * sizeof(WCHAR)))
-		return nullptr;
-
-	Stream_Seek(s, wcharLength * sizeof(WCHAR));
-	return ConvertWCharNToUtf8Alloc(str, wcharLength, pUtfCharLength);
+	char* utf = ConvertWCharNToUtf8Alloc(str, wcharLength, pUtfCharLength);
+	if (heapAllocated)
+		free(str);
+	return utf;
 }
 
 SSIZE_T Stream_Read_UTF16_String_As_UTF8_Buffer(wStream* s, size_t wcharLength, char* utfBuffer,
                                                 size_t utfBufferCharLength)
 {
-	const WCHAR* ptr = Stream_ConstPointer(s);
-	if (wcharLength > SIZE_MAX / sizeof(WCHAR))
+	WCHAR stackBuffer[STREAM_UTF16_STACK_CHARS];
+	BOOL heapAllocated = FALSE;
+	WCHAR* ptr = stream_read_utf16_string_aligned(s, wcharLength, stackBuffer,
+	                                              ARRAYSIZE(stackBuffer), &heapAllocated);
+	if (!ptr)
 		return -1;
 
-	if (!Stream_CheckAndLogRequiredLength(STREAM_TAG, s, wcharLength * sizeof(WCHAR)))
-		return -1;
-
-	Stream_Seek(s, wcharLength * sizeof(WCHAR));
-	return ConvertWCharNToUtf8(ptr, wcharLength, utfBuffer, utfBufferCharLength);
+	const SSIZE_T rc = ConvertWCharNToUtf8(ptr, wcharLength, utfBuffer, utfBufferCharLength);
+	if (heapAllocated)
+		free(ptr);
+	return rc;
 }
 
 BOOL Stream_SafeSeekEx(wStream* s, size_t size, const char* file, size_t line, const char* fkt)
