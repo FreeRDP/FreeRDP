@@ -1953,7 +1953,7 @@ static BOOL tsg_ndr_read_timeout(wLog* log, wStream* s, size_t tlen)
 }
 
 WINPR_ATTR_NODISCARD
-BOOL tsg_ndr_read_sohr(wLog* log, wStream* s, BOOL expected)
+static BOOL tsg_ndr_read_sohr(wLog* log, wStream* s, BOOL expected)
 {
 	if (!Stream_CheckAndLogRequiredLengthOfSizeWLog(log, s, 1, sizeof(UINT32)))
 		return FALSE;

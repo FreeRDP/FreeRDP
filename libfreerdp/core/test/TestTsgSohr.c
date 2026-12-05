@@ -19,7 +19,9 @@
 #include <winpr/stream.h>
 #include <winpr/wlog.h>
 
-#include "../gateway/tsg.h"
+/* Include the source file directly because the NDR response parser is static. */
+// NOLINTNEXTLINE(bugprone-suspicious-include)
+#include "../gateway/tsg.c"
 
 static BOOL test_sohr_payload_dump_in_bounds(wLog* log)
 {

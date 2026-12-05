@@ -126,10 +126,6 @@ FREERDP_LOCAL TSG_STATE tsg_get_state(rdpTsg* tsg);
 
 FREERDP_LOCAL BOOL tsg_set_state(rdpTsg* tsg, TSG_STATE state);
 
-/* Exposed for regression tests of the NDR response parser. */
-WINPR_ATTR_NODISCARD
-FREERDP_LOCAL BOOL tsg_ndr_read_sohr(wLog* log, wStream* s, BOOL expected);
-
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BIO* tsg_get_bio(rdpTsg* tsg);
 
