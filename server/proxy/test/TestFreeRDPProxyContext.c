@@ -15,6 +15,9 @@ static void counting_client_free(freerdp* instance, rdpContext* context)
 		original_client_free(instance, context);
 }
 
+/* The client context is owned by the proxy client thread, which releases it
+ * when the thread terminates. proxyData must never free the client context,
+ * otherwise the context would be released twice. */
 int TestFreeRDPProxyContext(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	int rc = -1;
@@ -47,14 +50,17 @@ int TestFreeRDPProxyContext(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* 
 	if (proxy_data_get_client_context(pdata) != pc)
 		goto fail;
 
-	/* The proxy client clears the active context when its connection terminates.
-	 * proxyData must still retain ownership and free the context exactly once. */
-	proxy_data_set_client_context(pdata, nullptr);
-	if (proxy_data_get_client_context(pdata) != nullptr)
-		goto fail;
-
+	/* proxy_data_free must never release the client context, even when the
+	 * context pointer is still set: the context is owned by the client thread
+	 * and released when the thread terminates. */
 	proxy_data_free(pdata);
 	pdata = nullptr;
+
+	if (client_free_count != 0)
+		goto fail;
+
+	/* Simulate the client thread terminating: it releases the context itself. */
+	freerdp_client_context_free(&pc->cctx.context);
 	pc = nullptr;
 
 	if (client_free_count != 1)
@@ -66,7 +72,7 @@ fail:
 		freerdp_settings_free(settings);
 	if (pdata)
 		proxy_data_free(pdata);
-	else if (pc)
+	if (pc)
 		freerdp_client_context_free(&pc->cctx.context);
 	return rc;
 }
