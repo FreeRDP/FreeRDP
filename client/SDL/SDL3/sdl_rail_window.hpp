@@ -78,6 +78,10 @@ class SdlRailWindow
 	[[nodiscard]] bool localMoveSizeChanged() const;
 	/* Where the server re-anchored its window mid-move (valid when localMoveSizeChanged()). */
 	[[nodiscard]] SDL_Point localMoveServerPos() const;
+	void setBornInMoveLoop()
+	{
+		_bornInMoveLoop = true;
+	}
 	/* Drag-restore rect of the current move, once. */
 	[[nodiscard]] bool takeMidMoveRestore(SDL_Rect& rect);
 	/* The client moved the server's window there mid-move: not a move of the drag. */
@@ -368,6 +372,7 @@ class SdlRailWindow
 	bool _layered = false;         /* caption-less WS_EX_LAYERED decoration (drop shadow) */
 	bool _overlay = false;         /* layered tool window: drag image / drag feedback */
 	Uint64 _restoredInDrag = 0;    /* see takeRestoredInDrag */
+	bool _bornInMoveLoop = false;  /* created while the server moved a window (snap layouts bar) */
 	bool _popupClassified = false; /* isPopup/_layered frozen after the first (creation) style */
 	bool _shadowAnchored = false;  /* a visible popup adjoins this shadow (see setShadowAnchored) */
 	bool _frame = false;           /* companion shadow frame */
@@ -466,6 +471,7 @@ class SdlRailWindow
 	SDL_Point _sizeBandPoints{};
 	Uint64 _shownAt = 0;
 	bool _userDragged = false; /* moved or sized by the user: its scale is known */
+	SDL_Point _placedParent = { 0, 0 }; /* parent position the popup was placed against */
 	Uint64 _requestedAt = 0;
 	std::optional<SDL_Point> _pendingRel; /* configured, shown with our next commit */
 	std::optional<SDL_Point> _placedRel;  /* committed, input is mapped with it */

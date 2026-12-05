@@ -1118,6 +1118,7 @@ void SdlRailWindow::placePopup(const SDL_Rect& vis, const SDL_Rect& parentRect)
 {
 	const SDL_Point rel = { vis.x - parentRect.x, vis.y - parentRect.y };
 	const bool wayland = !railPlatformCaps().supportsWindowPositions;
+	_placedParent = { parentRect.x, parentRect.y };
 	const bool moved = (rel.x != _requestedRel.x) || (rel.y != _requestedRel.y);
 	if (wayland)
 	{
@@ -1240,6 +1241,7 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		/* SDL popups position parent-relative (works on Wayland too, via xdg_popup). */
 		const SDL_Point rel = { vis.x - parentRect.x, vis.y - parentRect.y };
 		_requestedRel = rel;
+		_placedParent = { parentRect.x, parentRect.y };
 		const float density = windowDensity(parent);
 		const SDL_Rect points = { toPoints(rel.x, density), toPoints(rel.y, density),
 			                      std::max(1, toPoints(vis.w, density)),
@@ -1343,6 +1345,7 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 	/* Layered window is shown only when anchored to an adjoining visible popup or overlay. */
 	const bool drawable =
 	    _visible && (_windowRect.w > 0) && (_windowRect.h > 0) && popupReady && !unplaceable &&
+	    !(_overlay && _bornInMoveLoop) &&
 	    (!_layered || (_hasGfx && !_visRects.empty() && (_shadowAnchored || _overlay)));
 
 	if (!drawable)
@@ -1950,6 +1953,14 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		return false;
 	/* A subsurface position is applied with the next commit of the window. */
 	placeProbe();
+
+	/* SDL moves a popup with its parent: put it back where the server has it. */
+	if (_isPopup && parent && _mapped && railPlatformCaps().supportsWindowPositions)
+	{
+		std::unique_lock lock(_gfxLock);
+		if ((parentRect.x != _placedParent.x) || (parentRect.y != _placedParent.y))
+			placePopup(targetOuterRect(), parentRect);
+	}
 
 	auto ok = false;
 	auto legacy = false;
