@@ -239,6 +239,7 @@ class SdlRail
 	/* Send ClientWindowMove to server. */
 	void sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect,
 	                          bool correction = false);
+	void keepRestoredOnDesktop(SdlRailWindow* appWindow);
 	/* Caller holds _windowsLock. */
 	void followDisplay(SdlRailWindow* appWindow, bool now);
 	void moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display);
