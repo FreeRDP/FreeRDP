@@ -48,7 +48,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 		if (!progressive)
 			abort();
 
-		dst = calloc(FUZZ_PROGRESSIVE_STRIDE, FUZZ_PROGRESSIVE_HEIGHT);
+		dst = calloc((size_t)FUZZ_PROGRESSIVE_STRIDE, FUZZ_PROGRESSIVE_HEIGHT);
 		if (!dst)
 			abort();
 	}

@@ -49,7 +49,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 		if (!rfx)
 			abort();
 
-		dst = calloc(FUZZ_RFX_STRIDE, FUZZ_RFX_HEIGHT);
+		dst = calloc((size_t)FUZZ_RFX_STRIDE, FUZZ_RFX_HEIGHT);
 		if (!dst)
 			abort();
 	}
