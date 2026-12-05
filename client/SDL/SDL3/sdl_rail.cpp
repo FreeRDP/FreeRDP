@@ -929,6 +929,10 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		{
 			parent = chosen->window();
 			parentRect = chosen->outerRect(); /* the SDL window's on-screen geometry */
+			/* After a move the WM may have placed the parent elsewhere. */
+			if (railPlatformCaps().supportsWindowPositions &&
+			    postMovePending(static_cast<uint32_t>(chosen->id())))
+				SDL_GetWindowPosition(parent, &parentRect.x, &parentRect.y);
 		}
 		const bool realized = popup.window() != nullptr;
 		popup.paint(primary, fallbackFormat, damage, parent, parentRect);
@@ -2409,6 +2413,9 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		         " ex=0x%08" PRIx32 " owner=0x%08" PRIx32,
 		         orderInfo->windowId, rect.w, rect.h, rect.x, rect.y, windowState->style,
 		         windowState->extendedStyle, windowState->ownerWindowId);
+		/* Windows 11 snap layouts bar: of no use while the local WM moves the window. */
+		if (rail->_moveLoop.id != 0)
+			appWindow->setBornInMoveLoop();
 		/* Seed resize band margins from session default. */
 		const SDL_Rect& sm = rail->_sessionMargins;
 		if (marginsSet(sm))
@@ -2660,6 +2667,8 @@ BOOL SdlRail::window_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		rail->_deferredMove = 0;
 		rail->_deferredReady = false;
 	}
+	if (rail->_moveLoop.id == orderInfo->windowId)
+		rail->_moveLoop = {};
 	if (rail->_clientActiveId == orderInfo->windowId)
 		rail->_clientActiveId = 0;
 	if (rail->_focusedAppId == orderInfo->windowId)
