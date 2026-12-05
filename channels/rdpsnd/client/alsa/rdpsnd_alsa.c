@@ -492,7 +492,8 @@ static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_
 		 * the render latency and pace the following samples too late. */
 		if ((rc == 0) && (delay > 0))
 		{
-			const UINT64 latency_ms = delay * 1000ull / alsa->actual_rate;
+			const UINT64 latency_ms =
+			    WINPR_ASSERTING_INT_CAST(UINT64, delay) * 1000ull / alsa->actual_rate;
 			latency =
 			    (latency_ms > UINT32_MAX) ? UINT32_MAX : WINPR_ASSERTING_INT_CAST(UINT, latency_ms);
 		}
