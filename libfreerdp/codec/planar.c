@@ -674,7 +674,7 @@ static inline BOOL planar_decompress_planes_raw(const BYTE* WINPR_RESTRICT pSrcD
 		return FALSE;
 	}
 
-	if ((nXDst + nWidth) * bpp > nDstStep)
+	if ((1ull * nXDst + nWidth) * bpp > nDstStep)
 	{
 		WLog_ERR(TAG,
 		         "planar plane destination (X %" PRIu32 " + width %" PRIu32 ") * bpp %" PRIu32
@@ -768,8 +768,8 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 	UINT32 rawWidths[4] = WINPR_C_ARRAY_INIT;
 	UINT32 rawHeights[4] = WINPR_C_ARRAY_INIT;
 	const BYTE* planes[4] = WINPR_C_ARRAY_INIT;
-	const UINT32 w = MIN(nSrcWidth, nDstWidth);
-	const UINT32 h = MIN(nSrcHeight, nDstHeight);
+	UINT32 w = MIN(nSrcWidth, nDstWidth);
+	UINT32 h = MIN(nSrcHeight, nDstHeight);
 	const primitives_t* prims = primitives_get();
 
 	WINPR_ASSERT(planar);
@@ -796,8 +796,27 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		return FALSE;
 
 	const UINT32 bpp = FreeRDPGetBytesPerPixel(DstFormat);
-	if (nDstStep <= 0)
-		nDstStep = nDstWidth * bpp;
+	if (bpp == 0)
+	{
+		WLog_ERR(TAG, "Invalid destination format 0x%08" PRIx32, DstFormat);
+		return FALSE;
+	}
+
+	const UINT64 minDstStep = 1ull * nDstWidth * bpp;
+	if (minDstStep > UINT32_MAX)
+	{
+		WLog_ERR(TAG, "Destination width %" PRIu32 " overflows stride", nDstWidth);
+		return FALSE;
+	}
+	if (nDstStep == 0)
+		nDstStep = (UINT32)minDstStep;
+	if (nDstStep < minDstStep)
+	{
+		WLog_ERR(TAG,
+		         "Invalid argument nDstStep=%" PRIu32 " < nDstWidth=%" PRIu32 " * bpp=%" PRIu32,
+		         nDstStep, nDstWidth, bpp);
+		return FALSE;
+	}
 
 	const BYTE* srcp = pSrcData;
 
@@ -822,9 +841,15 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 
 	if (nYDst >= nDstHeight)
 	{
-		WLog_ERR(TAG, "Invalid argument nXDst=%" PRIu32 " >= nDstWidth=%" PRIu32, nXDst, nDstWidth);
+		WLog_ERR(TAG, "Invalid argument nYDst=%" PRIu32 " >= nDstHeight=%" PRIu32, nYDst,
+		         nDstHeight);
 		return FALSE;
 	}
+
+	/* nDstWidth/nDstHeight describe the whole destination buffer. Account for
+	 * the destination offsets before deciding how much of the source is visible. */
+	w = MIN(nSrcWidth, nDstWidth - nXDst);
+	h = MIN(nSrcHeight, nDstHeight - nYDst);
 
 	const BYTE FormatHeader = *srcp++;
 	const BYTE cll = (FormatHeader & PLANAR_FORMAT_HEADER_CLL_MASK);
@@ -1000,7 +1025,7 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		UINT32 TempFormat = 0;
 		BYTE* pTempData = pDstData;
 		UINT32 nTempStep = nDstStep;
-		UINT32 nTotalHeight = nYDst + nDstHeight;
+		UINT32 nTotalHeight = nDstHeight;
 		UINT32 nXTemp = nXDst;
 		UINT32 nYTemp = nYDst;
 
@@ -1011,7 +1036,7 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 
 		TempFormat = planar_invert_format(planar, alpha, TempFormat);
 
-		if ((TempFormat != DstFormat) || (nSrcWidth != nDstWidth) || (nSrcHeight != nDstHeight))
+		if ((TempFormat != DstFormat) || (nSrcWidth != w) || (nSrcHeight != h))
 		{
 			if (!planar_reserve(&planar->pTempData, &planar->tempCapacity, pixels * 4))
 				return FALSE;
@@ -1047,12 +1072,12 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 				return FALSE;
 			}
 
-			if ((nXTemp + nSrcWidth) * bpp > nTempStep)
+			if ((1ull * nXTemp + nSrcWidth) * 4ull > nTempStep)
 			{
 				WLog_ERR(TAG,
 				         "planar plane destination (X %" PRIu32 " + width %" PRIu32
-				         ") * bpp %" PRIu32 " exceeds stride %" PRIu32,
-				         nXTemp, nSrcWidth, bpp, nTempStep);
+				         ") * 4 exceeds stride %" PRIu32,
+				         nXTemp, nSrcWidth, nTempStep);
 				return FALSE;
 			}
 
@@ -1112,7 +1137,8 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		UINT32 TempFormat = 0;
 		const UINT32 nTempStep = nSrcWidth * 4;
 		const UINT32 nTotalHeight = nSrcHeight;
-		BYTE* dst = &pDstData[nXDst * FreeRDPGetBytesPerPixel(DstFormat) + nYDst * nDstStep];
+		BYTE* dst =
+		    &pDstData[1ull * nXDst * FreeRDPGetBytesPerPixel(DstFormat) + 1ull * nYDst * nDstStep];
 
 		if (useAlpha)
 			TempFormat = PIXEL_FORMAT_BGRA32;

@@ -806,8 +806,8 @@ static UINT gdi_SurfaceCommand_Planar(rdpGdi* gdi, RdpgfxClientContext* context,
 
 	if (!freerdp_bitmap_decompress_planar(surface->codecs->planar, cmd->data, cmd->length,
 	                                      cmd->width, cmd->height, DstData, surface->format,
-	                                      surface->scanline, cmd->left, cmd->top, cmd->width,
-	                                      cmd->height, FALSE))
+	                                      surface->scanline, cmd->left, cmd->top, surface->width,
+	                                      surface->height, FALSE))
 		return ERROR_INTERNAL_ERROR;
 
 	invalidRect.left = (UINT16)MIN(UINT16_MAX, cmd->left);
