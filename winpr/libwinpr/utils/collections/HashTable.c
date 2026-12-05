@@ -738,7 +738,7 @@ BOOL HashTable_ContainsValue(wHashTable* table, const void* value)
 
 		while (pair)
 		{
-			if (!pair->markedForRemove && HashTable_Equals(table, pair, value))
+			if (!pair->markedForRemove && table->value.fnObjectEquals(value, pair->value))
 			{
 				status = TRUE;
 				break;
