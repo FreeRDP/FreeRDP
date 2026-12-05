@@ -34,6 +34,7 @@ size_t server_audin_get_formats(AUDIO_FORMAT** dst_formats)
 	return 0;
 }
 
+// NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../audin.c"
 
 static const AUDIO_FORMAT test_pcm = { WAVE_FORMAT_PCM, 2, 44100, 176400, 4, 16, 0, nullptr };
