@@ -341,6 +341,26 @@
     <string name="print_notif_title">Print job received</string>
     <string name="print_notif_open">Open</string>
     <string name="print_notif_print">Print</string>
+    <!-- Backup / restore strings -->
+    <string name="settings_header_backup">Backup &amp; Restore</string>
+    <string name="settings_security_export_bookmarks">Export Connections…</string>
+    <string name="settings_security_import_bookmarks">Import Connections…</string>
+    <string name="dlg_title_backup_password">Backup Password</string>
+    <string name="dlg_msg_backup_password">Enter a password (at least %1$d characters):</string>
+    <string name="dlg_title_backup_import_mode">Import Connections</string>
+    <string name="dlg_msg_backup_import_mode">Connections with the same name and server already exist. Keep both, or replace all existing connections?</string>
+    <string name="dlg_backup_merge">Keep both</string>
+    <string name="dlg_backup_replace">Replace all</string>
+    <string name="info_export_success">Exported %1$d connections</string>
+    <string name="info_import_success">Import complete: %1$d added, %2$d skipped</string>
+    <string name="info_backup_busy">Working…</string>
+    <string name="error_backup_wrong_password">Wrong password or corrupted backup file</string>
+    <string name="error_backup_failed">Backup failed: %1$s</string>
+    <string name="error_backup_password_too_short">Password must be at least %1$d characters</string>
+    <string name="error_backup_read_failed">Could not read the backup file</string>
+    <string name="error_backup_invalid_format">Not a valid aFreeRDP backup file</string>
+    <string name="preference_key_security_export_bookmarks" translatable="false">security.export_bookmarks</string>
+    <string name="preference_key_security_import_bookmarks" translatable="false">security.import_bookmarks</string>
     <string name="accessibility_keyboard_label">aFreeRDP Physical Keyboard</string>
     <string name="accessibility_keyboard_description">Sends physical keyboard shortcuts (e.g. Win key) to the remote desktop.</string>
     <string name="pref_title_keyboard_accessibility">Physical Keyboard Shortcuts</string>
