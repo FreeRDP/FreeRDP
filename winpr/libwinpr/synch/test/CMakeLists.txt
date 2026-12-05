@@ -10,6 +10,7 @@ set(${MODULE_PREFIX}_TESTS
     TestSynchEvent.c
     TestSynchMutex.c
     TestSynchBarrier.c
+    TestSynchBarrierDelete.c
     TestSynchCritical.c
     TestSynchSemaphore.c
     TestSynchThread.c
