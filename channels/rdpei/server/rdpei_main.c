@@ -769,14 +769,16 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 		}
 	}
 
-	/* Input PDUs are only expected once the initialization phase has completed.
-	 * Ignore them before CS_READY as specified by [MS-RDPEI] 3.1.5.1. */
+	/* Input PDUs are only valid while the channel is in the waiting-for-frame
+	 * state: before CS_READY they violate the initialization sequence, and while
+	 * suspended the client must not send input at all ([MS-RDPEI] 3.1.5.1).
+	 * Ignore them in every other state. */
 	if (((priv->currentMsgType == EVENTID_TOUCH) || (priv->currentMsgType == EVENTID_PEN) ||
 	     (priv->currentMsgType == EVENTID_DISMISS_HOVERING_CONTACT)) &&
-	    (priv->automataState != STATE_WAITING_FRAME) && (priv->automataState != STATE_SUSPENDED))
+	    (priv->automataState != STATE_WAITING_FRAME))
 	{
-		WLog_WARN(TAG, "ignoring input PDU 0x%" PRIx16 " before client ready",
-		          priv->currentMsgType);
+		WLog_WARN(TAG, "ignoring input PDU 0x%" PRIx16 " in state %u", priv->currentMsgType,
+		          priv->automataState);
 		goto out;
 	}
 
