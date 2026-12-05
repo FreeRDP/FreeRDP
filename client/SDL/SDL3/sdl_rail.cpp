@@ -1756,6 +1756,29 @@ void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& ser
 	                        fm, correction);
 }
 
+/* Caller holds _windowsLock. The server never paints rows outside its desktop. */
+void SdlRail::keepRestoredOnDesktop(SdlRailWindow* appWindow)
+{
+	if (!railPlatformCaps().supportsWindowPositions || !appWindow->frameMarginsSettled())
+		return;
+	SDL_Rect r = {};
+	if (!appWindow->takeMidMoveRestore(r))
+		return;
+	auto* settings = _context->context()->settings;
+	const int dw = static_cast<int>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth));
+	const int dh = static_cast<int>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+	SDL_Rect in = r;
+	const auto origin = _context->inputOrigin();
+	in.x = std::clamp(r.x, origin.x, origin.x + std::max(0, dw - r.w));
+	in.y = std::clamp(r.y, origin.y, origin.y + std::max(0, dh - r.h));
+	if ((in.x == r.x) && (in.y == r.y))
+		return;
+	WLog_DBG(TAG, "restored off the desktop id=0x%08" PRIx32 " %d,%d -> %d,%d",
+	         static_cast<uint32_t>(appWindow->id()), r.x, r.y, in.x, in.y);
+	appWindow->setMovedOnDesktop({ in.x, in.y });
+	sendClientWindowMove(appWindow, in);
+}
+
 /* Report final geometry and adopt locally. */
 void SdlRail::reportAndAdopt(SdlRailWindow* appWindow, int x, int y, int w, int h, bool keepDirty)
 {
@@ -2469,6 +2492,10 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		appWindow->setOwner(windowState->ownerWindowId);
 	if (fieldFlags & (WINDOW_ORDER_FIELD_RESIZE_MARGIN_X | WINDOW_ORDER_FIELD_RESIZE_MARGIN_Y))
 		rail->updateMargins(appWindow, orderInfo, windowState);
+	/* Needs the margins set above. */
+	if (fieldFlags & (WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE |
+	                  WINDOW_ORDER_FIELD_RESIZE_MARGIN_X | WINDOW_ORDER_FIELD_RESIZE_MARGIN_Y))
+		rail->keepRestoredOnDesktop(appWindow);
 	if (fieldFlags & WINDOW_ORDER_FIELD_STYLE)
 		appWindow->setStyle(windowState->style, windowState->extendedStyle);
 	if (fieldFlags & WINDOW_ORDER_FIELD_TITLE)
