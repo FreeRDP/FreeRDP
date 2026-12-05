@@ -25,12 +25,11 @@ winpr_module_add(
   semaphore.c
   sleep.c
   synch.h
-  timer.c
   wait.c
 )
 
 if(NOT WITHOUT_WINPR_3x_DEPRECATED)
-  winpr_module_add(barrier.c)
+  winpr_module_add(barrier.c timer.c)
 endif()
 
 if(EMSCRIPTEN)

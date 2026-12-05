@@ -65,6 +65,7 @@ struct winpr_semaphore
 };
 typedef struct winpr_semaphore WINPR_SEMAPHORE;
 
+#if !defined(WITHOUT_WINPR_3x_DEPRECATED)
 #ifdef WINPR_HAVE_SYS_TIMERFD_H
 #include <stdio.h>
 #include <unistd.h>
@@ -154,6 +155,7 @@ struct winpr_timer_queue_timer
 	WINPR_TIMER_QUEUE_TIMER* next;
 };
 
+#endif
 #endif
 
 #endif /* WINPR_SYNCH_PRIVATE_H */
