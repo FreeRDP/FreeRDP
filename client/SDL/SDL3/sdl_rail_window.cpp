@@ -125,6 +125,8 @@ void SdlRailWindow::updateWindowRect(const SDL_Rect& rect)
 	_awaitRestoreUntil = 0; /* Server geometry received. */
 	if (_localMoveActive)
 	{
+		if (!_localMoveIsResize)
+			_localMoveServerPos = { rect.x, rect.y };
 		/* Adopt server size change during local move. */
 		if (!_localMoveIsResize && ((rect.w != _windowRect.w) || (rect.h != _windowRect.h)))
 		{
@@ -173,6 +175,7 @@ void SdlRailWindow::setLocalMoveActive(bool active)
 	{
 		_localMoveIsResize = false; /* default to move; setResizeAnchor marks a resize */
 		_localMoveSizeChanged = false;
+		_localMoveServerPos = { _windowRect.x, _windowRect.y };
 	}
 }
 
@@ -200,6 +203,14 @@ SDL_Point SdlRailWindow::localMoveServerPos() const
 {
 	std::unique_lock lock(_gfxLock);
 	return _localMoveServerPos;
+}
+
+bool SdlRailWindow::insetsPending(SDL_Point outer, SDL_Point size) const
+{
+	std::unique_lock lock(_gfxLock);
+	const SDL_Rect band = bandInsets();
+	return !SDL_RectsEqual(&band, &_appliedInsets) && (outer.x == size.x + band.x + band.w) &&
+	       (outer.y == size.y + band.y + band.h);
 }
 
 void SdlRailWindow::adoptLocalGeometry(const SDL_Rect& rect, bool keepDirty)
@@ -232,7 +243,14 @@ void SdlRailWindow::adoptGeometry(const SDL_Rect& rect, bool keepDirty, bool upd
 		armDeadline(_reportCheckAt, kReportConfirmMs);
 	}
 	_windowRect = rect;
-	_geometryDirty = keepDirty || (updateSize && _insetsNeedResize);
+	/* Margins that changed during the drag are still to be applied. */
+	bool bandChanged = false;
+	if (updateSize)
+	{
+		const SDL_Rect band = bandInsets();
+		bandChanged = !effectivelyMaximized() && !SDL_RectsEqual(&band, &_appliedInsets);
+	}
+	_geometryDirty = keepDirty || bandChanged || (updateSize && _insetsNeedResize);
 	if (updateSize && !keepDirty)
 	{
 		SDL_Point outer{};
@@ -329,13 +347,6 @@ void SdlRailWindow::deferMaximize()
 	_loopEnd.maximize = true;
 }
 
-void SdlRailWindow::deferSnap(const SDL_Rect& serverRect)
-{
-	std::unique_lock lock(_gfxLock);
-	_loopEnd.snap = true;
-	_loopEnd.snapRect = serverRect;
-}
-
 void SdlRailWindow::clearLoopEnd()
 {
 	std::unique_lock lock(_gfxLock);
@@ -345,7 +356,7 @@ void SdlRailWindow::clearLoopEnd()
 SdlRailWindow::LoopEndActions SdlRailWindow::takeLoopEnd()
 {
 	std::unique_lock lock(_gfxLock);
-	const LoopEndActions actions{ _loopEnd.maximize, _loopEnd.snap, _loopEnd.snapRect };
+	const LoopEndActions actions{ _loopEnd.maximize };
 	_loopEnd = {};
 	return actions;
 }
@@ -1370,7 +1381,12 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 	const auto maximize =
 	    railPlatformCaps().supportsMaximizedState ? SDL_MaximizeWindow : sdl_wayland_set_maximized;
 	if (applyServerState(_maxState, "maximize", maximize))
+	{
 		armDeadline(_awaitRestoreUntil, kAwaitRestoreRectMs);
+		/* Restored by the server's move loop before its move start was handled. */
+		_restoredInDrag =
+		    (SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) ? SDL_GetTicks() : 0;
+	}
 	/* Still minimized after our SC_RESTORE: ask once more, then follow the server. */
 	if ((_localRestoreUntil != 0) && (SDL_GetTicks() >= _localRestoreUntil))
 	{
@@ -1874,6 +1890,20 @@ bool SdlRailWindow::insetsStale() const
 bool SdlRailWindow::restoreRectPending() const
 {
 	return (_awaitRestoreUntil != 0) && (SDL_GetTicks() < _awaitRestoreUntil);
+}
+
+bool SdlRailWindow::takeRestoredInDrag(Uint64 press)
+{
+	std::unique_lock lock(_gfxLock);
+	const Uint64 at = std::exchange(_restoredInDrag, 0);
+	return (at != 0) && (press != 0) && (at >= press);
+}
+
+bool SdlRailWindow::restoreApplied() const
+{
+	std::unique_lock lock(_gfxLock);
+	return !effectivelyMaximized() && !_maxState.dirty && !_maxState.server &&
+	       !restoreRectPending() && !_wasMaximized && !_geometryDirty && !_localMoveActive;
 }
 
 bool SdlRailWindow::effectivelyMaximized() const

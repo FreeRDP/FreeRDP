@@ -480,6 +480,40 @@ void SdlRail::ensureActive(SDL_WindowID id)
 	sendClientActivate(wid, true);
 }
 
+SDL_Point SdlRail::globalPointerServer() const
+{
+	float gx = 0;
+	float gy = 0;
+	SDL_GetGlobalMouseState(&gx, &gy);
+	const auto origin = _context->inputOrigin();
+	const auto* settings = _context->context()->settings;
+	const int dw = static_cast<int>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth));
+	const int dh = static_cast<int>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+	/* Off the server's desktop: the input PDU takes unsigned 16 bit values. */
+	const int x =
+	    std::clamp(static_cast<int>(gx) - _localShift.x - origin.x, 0, std::max(0, dw - 1));
+	const int y =
+	    std::clamp(static_cast<int>(gy) - _localShift.y - origin.y, 0, std::max(0, dh - 1));
+	return { x, y };
+}
+
+/* The server drags the window: its position must not feed back into the pointer. */
+bool SdlRail::dragPointer(SDL_WindowID id, SDL_FPoint& pos)
+{
+	std::unique_lock lock(_windowsLock);
+	auto* appWindow = getWindowBySdlId(id);
+	if (!appWindow)
+		return false;
+	const auto wid = static_cast<uint32_t>(appWindow->id());
+	const bool serverLoop = (_moveLoop.id == wid) && !appWindow->localMoveActive() &&
+	                        (railPlatformCaps().drag == RailDragModel::WmMoveResize);
+	if (((_deferredMove == 0) || (_deferredMove != wid)) && !serverLoop)
+		return false;
+	const SDL_Point p = globalPointerServer();
+	pos = { static_cast<float>(p.x), static_cast<float>(p.y) };
+	return true;
+}
+
 SDL_Point SdlRail::inputLayoutPosition(SdlRailWindow* appWindow)
 {
 	WINPR_ASSERT(appWindow);
@@ -739,9 +773,20 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		win.paint(primary, fallbackFormat, damage, parent, parentRect);
 		if (!realized && win.window())
 			_context->railWindowInfoChanged(win.id());
+		/* The server restored the dragged window and it is applied: the WM takes the move. */
+		if ((_deferredMove == static_cast<uint32_t>(win.id())) && !_deferredReady &&
+		    win.restoreApplied())
+		{
+			_deferredReady = true;
+			if (!sdl_push_user_event(SDL_EVENT_USER_RAIL_MOVE, _deferredMove,
+			                         static_cast<int>(RAIL_WMSZ_MOVE)))
+				WLog_WARN(TAG, "sdl_push_user_event failed");
+		}
 		/* Adopt WM-refused geometry and update server. */
 		SDL_Rect refusedOuter{};
-		if (win.takeWmOverride(refusedOuter))
+		const auto wid = static_cast<uint32_t>(win.id());
+		if (win.takeWmOverride(refusedOuter) && !postMovePending(wid) && (_deferredMove != wid) &&
+		    !win.effectivelyMaximized() && !railPlatformIsMaximized(win.window()))
 		{
 			const SDL_Rect rect = win.serverRect(refusedOuter);
 			const SDL_Rect cur = win.windowRect();
@@ -757,8 +802,8 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		}
 		/* Resend a size the server left unanswered. */
 		SDL_Rect unconfirmed{};
-		if (win.takeUnconfirmedReport(unconfirmed) && !win.railMinimized() &&
-		    !win.effectivelyMaximized())
+		if (!postMovePending(wid) && win.takeUnconfirmedReport(unconfirmed) &&
+		    !win.railMinimized() && !win.effectivelyMaximized())
 		{
 			WLog_DBG(TAG, "size resent id=0x%08" PRIx32 " %dx%d (not confirmed)",
 			         static_cast<uint32_t>(win.id()), unconfirmed.w, unconfirmed.h);
@@ -1081,6 +1126,9 @@ bool SdlRail::uninit(WINPR_ATTR_UNUSED RailClientContext* rail)
 	_appStarted = false;
 	/* Reset session and move state on reconnect. */
 	_localMove = {};
+	_postMove = {};
+	_deferredMove = 0;
+	_deferredReady = false;
 	_sessionMargins = {};
 	_sentWorkArea = {};
 	_clientActiveId = 0;
@@ -1170,6 +1218,112 @@ UINT SdlRail::server_execute_result(RailClientContext* context,
 	return CHANNEL_RC_OK;
 }
 
+void SdlRail::queuePostMove()
+{
+	if (!SDL_RunOnMainThread([](void* rail) { static_cast<SdlRail*>(rail)->resolvePostMove(); },
+	                         this, false))
+		WLog_WARN(TAG, "could not queue the post-move report: %s", SDL_GetError());
+	/* An idle event loop does not run the queued call. */
+	if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
+		WLog_WARN(TAG, "sdl_push_user_event failed");
+}
+
+bool SdlRail::postMovePending(uint32_t id) const
+{
+	return (id != 0) && (_postMove.id == id);
+}
+
+/* The server ended its loop of a move: a maximize wins, otherwise the local rect is reported. */
+void SdlRail::resolvePostMove()
+{
+	SDL_WindowID sync = 0;
+	{
+		std::unique_lock lock(_windowsLock);
+		if (_postMove.id == 0)
+			return;
+		const PostMove pm = std::exchange(_postMove, {});
+		/* The window moved under the pointer: a press must not reuse the last motion. */
+		_pointerEpoch++;
+		auto* w = getWindow(pm.id);
+		if (!w || !w->window() || w->isDeleted())
+		{
+			WLog_DBG(TAG, "post-move id=0x%08" PRIx32 " window gone", pm.id);
+			return;
+		}
+		/* The release went where the server last saw the pointer: now tell it where it is. */
+		const auto syncPointer = [this, w]
+		{
+			if (SDL_GetMouseFocus() != w->window())
+				return;
+			const SDL_Point p = globalPointerServer();
+			noteServerPointer(static_cast<float>(p.x), static_cast<float>(p.y));
+			if (!freerdp_client_send_button_event(_context->common(), FALSE, PTR_FLAGS_MOVE, p.x,
+			                                      p.y))
+				WLog_WARN(TAG, "sending the pointer position failed");
+		};
+		const auto applyVis = [&pm, w](const SDL_Rect& r)
+		{
+			if (pm.haveVis && !pm.serverMaximized)
+				w->setVisibleOffset({ pm.vis.x + r.x - pm.rect.x, pm.vis.y + r.y - pm.rect.y });
+		};
+		if (pm.serverMaximized || w->effectivelyMaximized() || railPlatformIsMaximized(w->window()))
+		{
+			WLog_DBG(TAG, "post-move id=0x%08" PRIx32 " maximized, nothing sent", pm.id);
+			if (!pm.serverMaximized)
+				w->updateWindowRect(pm.rect);
+			applyVis(w->windowRect());
+			syncPointer();
+			_context->railWindowInfoChanged(pm.id);
+			if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
+				WLog_WARN(TAG, "sdl_push_user_event failed");
+			return;
+		}
+		if (!w->geometryFrozen())
+		{
+			int x = 0;
+			int y = 0;
+			SDL_GetWindowPosition(w->window(), &x, &y);
+			const SDL_Point local = w->localSize();
+			const int lw = local.x;
+			const int lh = local.y;
+			SDL_Rect rect = w->serverRect({ x, y, lw, lh });
+			/* The WM already sized the window for margins that are not applied yet. */
+			if (!pm.sized && w->insetsPending({ lw, lh }, pm.size))
+			{
+				rect.w = pm.size.x;
+				rect.h = pm.size.y;
+			}
+			/* The server sized it in its loop (restore) and the local window has not followed. */
+			const bool serverSize = !pm.sized && pm.serverSized && !pm.wmSized;
+			if (serverSize)
+			{
+				rect.w = pm.rect.w;
+				rect.h = pm.rect.h;
+			}
+			/* Sent even if the server seems to have this rect: its last order of the loop may
+			 * still be on the way (the END order comes on another channel). */
+			WLog_DBG(TAG, "post-move id=0x%08" PRIx32 " rect=%d,%d %dx%d%s", pm.id, rect.x, rect.y,
+			         rect.w, rect.h, serverSize ? " (server size)" : "");
+			sendClientWindowMove(w, rect);
+			if (serverSize)
+				w->updateWindowRect(rect);
+			else
+				w->adoptLocalGeometry(rect);
+			applyVis(rect);
+			syncPointer();
+			_context->railWindowInfoChanged(pm.id);
+			if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
+				WLog_WARN(TAG, "sdl_push_user_event failed");
+			return;
+		}
+		WLog_DBG(TAG, "post-move id=0x%08" PRIx32 " minimized", pm.id);
+		applyVis(w->windowRect());
+		syncPointer();
+		sync = w->sdlId();
+	}
+	syncGeometry(sync);
+}
+
 UINT SdlRail::server_local_move_size(RailClientContext* context,
                                      const RAIL_LOCALMOVESIZE_ORDER* localMoveSize)
 {
@@ -1201,6 +1355,8 @@ UINT SdlRail::server_local_move_size(RailClientContext* context,
 		if (rail)
 		{
 			std::unique_lock lock(rail->_windowsLock);
+			if (rail->_deferredMove == localMoveSize->windowId)
+				rail->_deferredMove = 0;
 			auto* appWindow = rail->getWindow(localMoveSize->windowId);
 			/* Ignore server END order during Wayland resize unless unstarted. */
 			const bool ownedByWaylandResize = compositorDrag() &&
@@ -1209,7 +1365,10 @@ UINT SdlRail::server_local_move_size(RailClientContext* context,
 			if (!ownedByWaylandResize)
 			{
 				if (appWindow)
+				{
 					appWindow->setLocalMoveActive(false);
+					std::ignore = appWindow->takeRestoredInDrag(0);
+				}
 				if (rail->_localMove.id == localMoveSize->windowId)
 				{
 					if (compositorDrag())
@@ -1239,23 +1398,17 @@ UINT SdlRail::server_local_move_size(RailClientContext* context,
 			if (appWindow && appWindow->loopEndPending())
 			{
 				const auto actions = appWindow->takeLoopEnd();
+				const bool post = (rail->_postMove.id == localMoveSize->windowId);
 				if (actions.maximize && appWindow->railMaximized())
 				{
 					WLog_DBG(TAG, "deferred SC_MAXIMIZE id=0x%08" PRIx32, localMoveSize->windowId);
 					rail->sendSystemCommand(appWindow, SC_MAXIMIZE);
 				}
-				if (actions.snap)
-				{
-					/* Send deferred snap resize. */
-					WLog_DBG(TAG, "deferred snap resize id=0x%08" PRIx32 " rect=%d,%d %dx%d",
-					         localMoveSize->windowId, actions.snapRect.x, actions.snapRect.y,
-					         actions.snapRect.w, actions.snapRect.h);
-					rail->sendClientWindowMove(appWindow, actions.snapRect);
-				}
+				if (post)
+					rail->queuePostMove();
 				/* WM resize can land after button-up (e.g. KDE tiling) while syncGeometry was
-				 * latched out. Sync post-loop geometry now; also needed for deferred snaps where
-				 * snapRect preceded the WM's final tile size. */
-				if (appWindow->window() && !appWindow->effectivelyMaximized() &&
+				 * latched out. Sync post-loop geometry now. */
+				if (!post && appWindow->window() && !appWindow->effectivelyMaximized() &&
 				    !appWindow->localMoveSizeChanged())
 				{
 					sdlId = appWindow->sdlId();
@@ -1382,6 +1535,34 @@ SDL_Window* SdlRail::beginLocalMove(uint32_t windowId, uint16_t moveType)
 		return nullptr;
 
 	const bool isMove = (moveType == RAIL_WMSZ_MOVE);
+	const bool queued = _deferredReady;
+	const bool resumed = queued && (_deferredMove == windowId);
+	_deferredReady = false;
+	/* The server ended the move before the resume was handled. */
+	if (queued && !resumed)
+		return nullptr;
+	if (resumed || (_deferredMove != windowId))
+		_deferredMove = 0;
+	/* Released meanwhile: the server ended the move itself. */
+	if (resumed && !(SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK))
+		return nullptr;
+	const bool restoredInDrag = appWindow->takeRestoredInDrag(_lastPressTicks);
+	if (isMove && !resumed && (model == RailDragModel::WmMoveResize) &&
+	    (appWindow->effectivelyMaximized() || restoredInDrag) &&
+	    (SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK))
+	{
+		WLog_DBG(TAG, "local move deferred id=0x%08" PRIx32 " (%s)", windowId,
+		         restoredInDrag ? "restored" : "maximized");
+		_deferredMove = windowId;
+		return nullptr;
+	}
+	/* Released already: a WM move would never end. */
+	if (!resumed && (model == RailDragModel::WmMoveResize) &&
+	    !(SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK))
+	{
+		WLog_DBG(TAG, "local move skipped id=0x%08" PRIx32 " (released)", windowId);
+		return nullptr;
+	}
 	WLog_DBG(TAG, "local move start id=0x%08" PRIx32 " driver=%s type=%" PRIu16 " %s", windowId,
 	         SDL_GetCurrentVideoDriver(), moveType, isMove ? "move" : "resize");
 	const bool started = railPlatformBeginDrag(appWindow->window(), moveType);
@@ -1393,13 +1574,14 @@ SDL_Window* SdlRail::beginLocalMove(uint32_t windowId, uint16_t moveType)
 		_localMove = {}; /* clear all per-drag state as a unit before latching this drag */
 		_localMove.id = windowId;
 		_localMove.type = moveType;
+		_localMove.resumed = resumed;
 		if (!compositor)
 		{
-			/* Latch drag anchors for release calculation. */
-			_localMove.anchor = _lastPressServer;
 			_localMove.pointer = _lastPointerServer;
 			/* Clear prior loop-end state on new drag. */
 			appWindow->clearLoopEnd();
+			if (_postMove.id == windowId)
+				_postMove = {};
 			/* Not for keyboard moves: no button is held. */
 			if ((model == RailDragModel::WmMoveResize) &&
 			    (SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) &&
@@ -1561,6 +1743,8 @@ void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& ser
 	move.top = clampToInt16(y - fm.y);
 	move.right = clampToInt16(x + serverRect.w + fm.w);
 	move.bottom = clampToInt16(y + serverRect.h + fm.h);
+	WLog_DBG(TAG, "ClientWindowMove id=0x%08" PRIx32 " %d,%d-%d,%d", move.windowId, move.left,
+	         move.top, move.right, move.bottom);
 	if (!_rail || !_rail->ClientWindowMove)
 		return;
 	if (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK)
@@ -1703,6 +1887,9 @@ void SdlRail::noteDragResize(SDL_WindowID id, int w, int h)
 	auto* appWindow = getWindowBySdlId(id);
 	if (!appWindow || (static_cast<uint32_t>(appWindow->id()) != _localMove.id))
 		return;
+	/* Started maximized: these are sizes of the restore, not a snap. */
+	if (_localMove.resumed)
+		return;
 	/* Filter out reconcile echo from server drag-restore. */
 	if (appWindow->localMoveSizeChanged())
 	{
@@ -1784,6 +1971,10 @@ void SdlRail::syncWindowGeometry(SdlRailWindow* w)
 		return;
 
 	const auto wid = static_cast<uint32_t>(w->id());
+	if (postMovePending(wid))
+		return;
+	if (_deferredMove == wid)
+		return;
 	/* Skip geometry sync while awaiting server restored rect. */
 	if (w->localMoveActive() || (_localMove.id == wid) || w->loopEndPending() ||
 	    w->stateTransitionPending() || w->awaitingRestoreRect() || w->insetsStale())
@@ -1959,10 +2150,16 @@ void SdlRail::completeLocalMoveIfPending()
 		return; /* window gone mid-drag: nothing to release into or report for */
 
 	/* Send synthetic button release if WM grab consumed physical release. */
-	if ((SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) &&
-	    !(SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK))
+	const bool sdlDown = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
+	const bool down = (SDL_GetGlobalMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK) != 0;
+	if (sdlDown && !down)
+	{
 		if (!railPlatformReleaseButton(appWindow->window()))
 			WLog_WARN(TAG, "synthetic button release failed");
+	}
+	/* Released before the WM took the pointer: its move would never end. */
+	if (!down)
+		railPlatformCancelDrag(appWindow->window());
 
 	/* Finalize WM resize before reading final size. */
 	(void)SDL_SyncWindow(appWindow->window());
@@ -1975,6 +2172,8 @@ void SdlRail::completeLocalMoveIfPending()
 	SDL_GetWindowPosition(appWindow->window(), &x, &y);
 	const bool isMove = (drag.type == RAIL_WMSZ_MOVE);
 	const SDL_Rect start = appWindow->outerRect(); /* position frozen at drag start */
+	const SDL_Rect srv = appWindow->windowRect();
+	bool snapped = false; /* the WM sized the window during the move (tile) */
 	/* Preserve server size during move; defer WM snap/tile size sync until loop END to avoid
 	 * server drag-restore conflict. */
 	if (isMove)
@@ -1985,7 +2184,7 @@ void SdlRail::completeLocalMoveIfPending()
 			/* Adopt WM size if window was resized during move. */
 			w = drag.wmSize.x;
 			h = drag.wmSize.y;
-			appWindow->deferSnap(appWindow->serverRect({ x, y, w, h }));
+			snapped = true;
 		}
 		else
 		{
@@ -1996,32 +2195,24 @@ void SdlRail::completeLocalMoveIfPending()
 	/* Finalize modal loop unless server closed it early. */
 	if (!drag.serverEnded)
 	{
-		int px = drag.anchor.x;
-		int py = drag.anchor.y;
-		if (isMove && appWindow->localMoveSizeChanged())
-		{
-			/* Measure delta from server anchor on drag-restore. */
-			const SDL_Point sp = appWindow->localMoveServerPos();
-			const SDL_Rect now = appWindow->serverRect({ x, y, w, h });
-			px = drag.pointer.x + now.x - sp.x;
-			py = drag.pointer.y + now.y - sp.y;
-		}
-		else if (!appWindow->effectivelyMaximized())
-		{
-			const RailEdges e = railEdges(drag.type);
-			if (isMove || e.left)
-				px += x - start.x;
-			else if (e.right)
-				px += (x + w) - (start.x + start.w);
-			if (isMove || e.top)
-				py += y - start.y;
-			else if (e.bottom)
-				py += (y + h) - (start.y + start.h);
-		}
+		/* The server's loop changes nothing: release where it last saw the pointer. The rect
+		 * is reported at its END (resolvePostMove). */
+		const int px = drag.pointer.x;
+		const int py = drag.pointer.y;
+		WLog_DBG(TAG, "local move release id=0x%08" PRIx32 " at %d,%d local=%d,%d %dx%d", drag.id,
+		         px, py, x, y, w, h);
 		(void)freerdp_client_send_button_event(_context->common(), FALSE, PTR_FLAGS_BUTTON1, px,
 		                                       py);
 		/* Server loop unwinding: wait for explicit END order to gate deferred SC_MAXIMIZE. */
 		appWindow->armLoopEnd();
+		_pointerEpoch++;
+		_postMove = { drag.id, { srv.w, srv.h }, snapped };
+		_postMove.sized = !isMove;
+		/* The server restored the window in its loop: report its size, not the local one. */
+		_postMove.serverSized = appWindow->localMoveSizeChanged();
+		/* A move tracks the server's position; a resize leaves the window where it was. */
+		const SDL_Point sp = isMove ? appWindow->localMoveServerPos() : SDL_Point{ srv.x, srv.y };
+		_postMove.rect = { sp.x, sp.y, srv.w, srv.h };
 
 		/* Adopt local geometry without sending ClientWindowMove during mouse drags. */
 		const SDL_Rect rect = appWindow->serverRect({ x, y, w, h });
@@ -2227,9 +2418,13 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	if (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
 		updateShowState(appWindow, orderInfo, windowState);
 
+	/* After a move the local geometry wins: see resolvePostMove. */
+	const bool held = rail->postMovePending(orderInfo->windowId) &&
+	                  !appWindow->effectivelyMaximized() && !appWindow->geometryFrozen();
 	if (fieldFlags & (WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE))
 	{
-		SDL_Rect r = appWindow->windowRect();
+		PostMove& pm = rail->_postMove;
+		SDL_Rect r = held ? pm.rect : appWindow->windowRect();
 		if (fieldFlags & WINDOW_ORDER_FIELD_WND_OFFSET)
 		{
 			r.x = static_cast<int>(windowState->windowOffsetX);
@@ -2242,8 +2437,13 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		}
 		WLog_VRB(TAG, "server geom id=0x%08" PRIx32 " rect=%d,%d %dx%d", orderInfo->windowId, r.x,
 		         r.y, r.w, r.h);
-		appWindow->updateWindowRect(r);
-		rail->_context->railWindowInfoChanged(orderInfo->windowId);
+		if (held)
+			pm.rect = r;
+		else
+		{
+			appWindow->updateWindowRect(r);
+			rail->_context->railWindowInfoChanged(orderInfo->windowId);
+		}
 		SDL_Rect intended = {};
 		if (appWindow->learnMoveFrame(r, intended))
 		{
@@ -2251,6 +2451,19 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 			         orderInfo->windowId);
 			rail->sendClientWindowMove(appWindow, intended, true);
 		}
+	}
+	if ((rail->_postMove.id == orderInfo->windowId) &&
+	    (fieldFlags &
+	     (WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE | WINDOW_ORDER_FIELD_SHOW)))
+	{
+		PostMove& pm = rail->_postMove;
+		if ((fieldFlags & WINDOW_ORDER_FIELD_WND_SIZE) &&
+		    ((static_cast<int>(windowState->windowWidth) != pm.size.x) ||
+		     (static_cast<int>(windowState->windowHeight) != pm.size.y)))
+			pm.serverSized = true;
+		if ((fieldFlags & WINDOW_ORDER_FIELD_SHOW) &&
+		    (windowState->showState == WINDOW_SHOW_MAXIMIZED))
+			pm.serverMaximized = true;
 	}
 	if (fieldFlags & WINDOW_ORDER_FIELD_OWNER)
 		appWindow->setOwner(windowState->ownerWindowId);
@@ -2272,8 +2485,16 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	{
 		WLog_DBG(TAG, "visoff id=0x%08" PRIx32 " %d,%d", orderInfo->windowId,
 		         windowState->visibleOffsetX, windowState->visibleOffsetY);
-		appWindow->setVisibleOffset({ static_cast<int>(windowState->visibleOffsetX),
-		                              static_cast<int>(windowState->visibleOffsetY) });
+		const auto visX = static_cast<int>(windowState->visibleOffsetX);
+		const auto visY = static_cast<int>(windowState->visibleOffsetY);
+		const SDL_Point vis = { visX, visY };
+		if (held)
+		{
+			rail->_postMove.vis = vis;
+			rail->_postMove.haveVis = true;
+		}
+		else
+			appWindow->setVisibleOffset(vis);
 	}
 	if (fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY)
 		updateVisRects(appWindow, orderInfo, windowState);
@@ -2405,6 +2626,13 @@ BOOL SdlRail::window_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 	/* Clear cached references to deleted window id. */
 	if (rail->_localMove.id == orderInfo->windowId)
 		rail->_localMove = {};
+	if (rail->_postMove.id == orderInfo->windowId)
+		rail->_postMove = {};
+	if (rail->_deferredMove == orderInfo->windowId)
+	{
+		rail->_deferredMove = 0;
+		rail->_deferredReady = false;
+	}
 	if (rail->_clientActiveId == orderInfo->windowId)
 		rail->_clientActiveId = 0;
 	if (rail->_focusedAppId == orderInfo->windowId)
