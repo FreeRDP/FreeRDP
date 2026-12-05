@@ -56,7 +56,8 @@ BOOL Stream_ResizeToCapacity(wStream* s, size_t size)
 		if (!new_buf)
 			return FALSE;
 
-		CopyMemory(new_buf, s->buffer, s->capacity);
+		const size_t copy_size = old_capacity < new_capacity ? old_capacity : new_capacity;
+		CopyMemory(new_buf, s->buffer, copy_size);
 		s->isOwner = TRUE;
 	}
 	else
