@@ -21,6 +21,7 @@ if(BUILD_TESTING_INTERNAL)
     TestHttpCookies.c
     TestLicenseServer.c
     TestUpdateBitmap.c
+    TestGlyphFragments.c
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
     TestInputWriteFail.c
