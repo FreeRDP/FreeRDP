@@ -1367,7 +1367,7 @@ static int test_dump(int argc, char* argv[])
 
 					if (!freerdp_bitmap_decompress_planar(
 					        codecs->planar, cmd.data, cmd.length, cmd.width, cmd.height, dst,
-					        DstFormat, stride, cmd.left, cmd.top, cmd.width, cmd.height, FALSE))
+					        DstFormat, stride, cmd.left, cmd.top, width, height, FALSE))
 						success = -1;
 
 					const RECTANGLE_16 invalidRect = { .left = (UINT16)MIN(UINT16_MAX, cmd.left),
