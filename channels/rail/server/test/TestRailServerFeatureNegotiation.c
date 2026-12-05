@@ -210,9 +210,22 @@ static BOOL test_feature_orders_require_advertisement(void)
 	return TRUE;
 }
 
+static BOOL test_text_scale_factor_range(void)
+{
+	const DWORD flags = TS_RAIL_ORDER_HANDSHAKE_EX_FLAGS_TEXT_SCALE_SUPPORTED;
+
+	if (!expect_text_scale(flags, 99, FALSE) || !expect_text_scale(flags, 226, FALSE))
+		return FALSE;
+	if (!expect_text_scale(flags, 100, TRUE) || !expect_text_scale(flags, 225, TRUE))
+		return FALSE;
+	return TRUE;
+}
+
 int TestRailServerFeatureNegotiation(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	if (!test_feature_orders_require_advertisement())
+		return -1;
+	if (!test_text_scale_factor_range())
 		return -1;
 	return 0;
 }

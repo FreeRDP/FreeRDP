@@ -1277,6 +1277,13 @@ static UINT rail_recv_client_text_scale_order(RailServerContext* context, wStrea
 		return ERROR_INVALID_DATA;
 
 	Stream_Read_UINT32(s, TextScaleFactor);
+	if ((TextScaleFactor < 100) || (TextScaleFactor > 225))
+	{
+		WLog_ERR(TAG, "invalid TextScaleFactor %" PRIu32 ", must be in range [100, 225]",
+		         TextScaleFactor);
+		return ERROR_INVALID_DATA;
+	}
+
 	IFCALLRET(context->ClientTextScale, error, context, TextScaleFactor);
 
 	if (error)
