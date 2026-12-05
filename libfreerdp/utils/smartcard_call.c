@@ -708,20 +708,29 @@ static DWORD filter_device_by_name_w(wLinkedList* list, LPWSTR* mszReaders, DWOR
 	if (LinkedList_Count(list) < 1)
 		return cchReaders;
 
-	readers = ConvertMszWCharNToUtf8Alloc(*mszReaders, cchReaders, nullptr);
+	size_t utf8len = 0;
+	readers = ConvertMszWCharNToUtf8Alloc(*mszReaders, cchReaders, &utf8len);
 
 	if (!readers)
 	{
 		free(readers);
 		return 0;
 	}
+	if (utf8len > UINT32_MAX)
+	{
+		free(readers);
+		return 0;
+	}
 
 	*mszReaders = nullptr;
-	rc = filter_device_by_name_a(list, &readers, cchReaders);
+	rc = filter_device_by_name_a(list, &readers, (DWORD)utf8len);
 
-	*mszReaders = ConvertMszUtf8NToWCharAlloc(readers, rc, nullptr);
+	size_t wlen = 0;
+	*mszReaders = ConvertMszUtf8NToWCharAlloc(readers, rc, &wlen);
 	if (!*mszReaders)
 		rc = 0;
+	else
+		rc = (DWORD)wlen;
 
 	free(readers);
 	return rc;
