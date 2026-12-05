@@ -26,6 +26,7 @@
 #include "../client.h"
 #include "../license.h"
 #include "../rdp.h"
+// NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../license.c"
 
 /* The tests use a handcrafted proprietary server certificate with a 512 bit RSA key,
