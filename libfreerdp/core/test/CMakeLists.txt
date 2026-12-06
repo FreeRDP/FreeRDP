@@ -23,6 +23,8 @@ if(BUILD_TESTING_INTERNAL)
     TestRdpPacketLengths.c
     TestTransportWriteFail.c
     TestInputWriteFail.c
+    TestLogonInfo.c
+    TestRdgUnicode.c
     TestRemoteSettings.c
     TestRemoteShadow.c
     TestTcp.c
