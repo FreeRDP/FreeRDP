@@ -21,7 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../cache/glyph.c"
+#include "../../cache/glyph.c" // NOLINT(bugprone-suspicious-include)
 #include "../../cache/cache.h"
 
 typedef struct
@@ -100,6 +100,8 @@ static rdpGlyph* test_glyph_new(void)
 	return glyph;
 }
 
+static void glyph_test_teardown(glyph_test_fixture* fixture);
+
 WINPR_ATTR_NODISCARD
 static BOOL glyph_test_setup(glyph_test_fixture* fixture)
 {
@@ -110,7 +112,7 @@ static BOOL glyph_test_setup(glyph_test_fixture* fixture)
 		return FALSE;
 
 	if (!freerdp_settings_set_uint32(fixture->context.settings, FreeRDP_DesktopWidth, 1920))
-		return FALSE;
+		goto fail;
 
 	fixture->context.graphics = &fixture->graphics;
 	fixture->context.cache = &fixture->cache;
@@ -122,19 +124,26 @@ static BOOL glyph_test_setup(glyph_test_fixture* fixture)
 
 	fixture->cache.glyph = glyph_cache_new(&fixture->context);
 	if (!fixture->cache.glyph)
-		return FALSE;
+		goto fail;
 
 	for (UINT32 x = 0; x < 3; x++)
 	{
 		rdpGlyph* glyph = test_glyph_new();
+		if (!glyph)
+			goto fail;
+
 		if (!glyph_cache_put(fixture->cache.glyph, 0, x, glyph))
 		{
 			test_glyph_free(&fixture->context, glyph);
-			return FALSE;
+			goto fail;
 		}
 	}
 
 	return TRUE;
+
+fail:
+	glyph_test_teardown(fixture);
+	return FALSE;
 }
 
 static void glyph_test_teardown(glyph_test_fixture* fixture)
