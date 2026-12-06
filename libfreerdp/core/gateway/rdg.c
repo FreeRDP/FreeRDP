@@ -51,6 +51,9 @@
 
 #define AUTH_PKG NEGO_SSP_NAME
 
+/* Bound incremental allocations for control packet payloads as they arrive. */
+#define RDG_CONTROL_PACKET_BUFFER_INCREMENT 1024
+
 /* HTTP channel response fields present flags. */
 #define HTTP_CHANNEL_RESPONSE_FIELD_CHANNELID 0x1
 #define HTTP_CHANNEL_RESPONSE_FIELD_AUTHNCOOKIE 0x2
@@ -146,6 +149,8 @@ struct rdp_rdg
 	/* The same for what follows the header: the payload of a control packet or the length field of
 	 * a data packet. */
 	wStream* nextControlPayload;
+	/* Number of bytes already consumed for a control packet whose payload is ignored. */
+	size_t nextControlPayloadDiscardCount;
 	BYTE nextDataLength[2];
 	size_t nextDataLengthRead;
 };
@@ -1973,6 +1978,29 @@ static BOOL rdg_process_unknown_packet(rdpRdg* rdg, int type)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL rdg_control_packet_payload_size_valid(int type, size_t payloadSize)
+{
+	switch (type)
+	{
+		case PKT_TYPE_KEEPALIVE:
+			return payloadSize == 0;
+		case PKT_TYPE_CLOSE_CHANNEL:
+		case PKT_TYPE_CLOSE_CHANNEL_RESPONSE:
+			return payloadSize == 4;
+		case PKT_TYPE_REAUTH_MESSAGE:
+			return payloadSize == 8;
+		case PKT_TYPE_SERVICE_MESSAGE:
+			/* cbMessageLen is a UINT16 followed by that many message bytes. */
+			return (payloadSize >= sizeof(UINT16)) &&
+			       (payloadSize <= sizeof(UINT16) + UINT16_MAX);
+		default:
+			/* Unknown packets are tolerated for forward compatibility. Their payload is
+			 * discarded in bounded chunks below instead of being allocated. */
+			return TRUE;
+	}
+}
+
 /* Returns -1 on failure, 0 if the packet did not arrive completely yet (call again once there is
  * more to read) and 1 if the packet was processed. */
 WINPR_ATTR_NODISCARD
@@ -1980,24 +2008,75 @@ static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength
 {
 	wStream* s = nullptr;
 	int status = 0;
-	size_t payloadSize = packetLength - sizeof(RdgPacketHeader);
 
 	if (packetLength < sizeof(RdgPacketHeader))
 		return -1;
 
+	const size_t payloadSize = packetLength - sizeof(RdgPacketHeader);
+
+	/* Validate the fixed-size control packet shapes before allocating anything. In particular
+	 * KEEPALIVE packets have no payload at all, despite what a malicious gateway may claim. */
+	if (!rdg_control_packet_payload_size_valid(type, payloadSize))
+	{
+		WLog_Print(rdg->log, WLOG_ERROR,
+		           "invalid control packet type %" PRIX32 " or payload size %" PRIuz,
+		           WINPR_CXX_COMPAT_CAST(UINT32, type), payloadSize);
+		return -1;
+	}
+
 	// NOLINTNEXTLINE(bugprone-sizeof-expression)
 	WINPR_ASSERT(sizeof(RdgPacketHeader) < INT_MAX);
 
-	if (payloadSize)
+	const BOOL payloadIgnored = (type != PKT_TYPE_CLOSE_CHANNEL) &&
+	                            (type != PKT_TYPE_SERVICE_MESSAGE);
+	if (payloadSize && payloadIgnored)
+	{
+		/* Reauthentication, close responses and unknown packets are currently ignored once
+		 * their framing has been consumed. Do not allocate attacker-controlled payload sizes
+		 * for them; discard the payload in bounded chunks while keeping the non-blocking
+		 * reassembly semantics of this callback. */
+		while (rdg->nextControlPayloadDiscardCount < payloadSize)
+		{
+			BYTE discard[RDG_CONTROL_PACKET_BUFFER_INCREMENT] = WINPR_C_ARRAY_INIT;
+			const size_t remaining = payloadSize - rdg->nextControlPayloadDiscardCount;
+			const size_t readSize = (remaining < sizeof(discard)) ? remaining : sizeof(discard);
+
+			if (rdg_shall_abort(rdg))
+				return -1;
+
+			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, discard, readSize,
+			                         &rdg->transferEncoding);
+			if (status <= 0)
+			{
+				if (!BIO_should_retry(rdg->tlsOut->bio))
+					return -1;
+
+				return 0;
+			}
+
+			if ((size_t)status > readSize)
+				return -1;
+			rdg->nextControlPayloadDiscardCount += (size_t)status;
+		}
+		rdg->nextControlPayloadDiscardCount = 0;
+	}
+	else if (payloadSize)
 	{
 		if (payloadSize > INT_MAX)
 			return -1;
 
 		/* This runs below a BIO read callback with the lock of the RDP session's TLS layer held, so
 		 * never wait for the rest of the payload here: keep what has arrived in rdg (released in
-		 * rdg_free if the packet never completes) and go on with the next read. */
+		 * rdg_free if the packet never completes) and go on with the next read. The declared packet
+		 * length is only an upper bound for the fixed initial allocation; grow as payload bytes
+		 * actually arrive instead of trusting it up front. */
 		if (!rdg->nextControlPayload)
-			rdg->nextControlPayload = Stream_New(nullptr, payloadSize);
+		{
+			const size_t initialSize = (payloadSize < RDG_CONTROL_PACKET_BUFFER_INCREMENT)
+			                               ? payloadSize
+			                               : RDG_CONTROL_PACKET_BUFFER_INCREMENT;
+			rdg->nextControlPayload = Stream_New(nullptr, initialSize);
+		}
 
 		s = rdg->nextControlPayload;
 		if (!s)
@@ -2008,8 +2087,23 @@ static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength
 			if (rdg_shall_abort(rdg))
 				return -1;
 
-			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, Stream_Pointer(s),
-			                         payloadSize - Stream_GetPosition(s), &rdg->transferEncoding);
+			if (Stream_GetRemainingCapacity(s) == 0)
+			{
+				const size_t remaining = payloadSize - Stream_GetPosition(s);
+				const size_t increment = (remaining < RDG_CONTROL_PACKET_BUFFER_INCREMENT)
+				                             ? remaining
+				                             : RDG_CONTROL_PACKET_BUFFER_INCREMENT;
+				if (!Stream_EnsureRemainingCapacity(s, increment))
+					return -1;
+			}
+
+			const size_t remaining = payloadSize - Stream_GetPosition(s);
+			const size_t remainingCapacity = Stream_GetRemainingCapacity(s);
+			const size_t readSize =
+			    (remaining < remainingCapacity) ? remaining : remainingCapacity;
+
+			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, Stream_Pointer(s), readSize,
+			                         &rdg->transferEncoding);
 
 			if (status <= 0)
 			{
@@ -2024,6 +2118,7 @@ static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength
 		}
 
 		rdg->nextControlPayload = nullptr;
+		Stream_SealLength(s);
 		Stream_ResetPosition(s);
 	}
 

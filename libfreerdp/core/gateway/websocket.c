@@ -24,6 +24,7 @@
 #define TAG FREERDP_TAG("core.gateway.websocket")
 
 #define RESPONSE_SIZE_LIMIT (64ULL * 1024ULL * 1024ULL)
+#define WEBSOCKET_CONTROL_PAYLOAD_LIMIT 125ULL
 
 /* Number of payload reads without data for the caller (empty, control or unknown frames)
  * after which a websocket_context_read call hands control back. */
@@ -267,10 +268,13 @@ static int websocket_read_wstream(BIO* bio, websocket_context* encodingContext)
 		return 0;
 	}
 
-	if (!Stream_EnsureRemainingCapacity(s, encodingContext->payloadLength))
+	/* This buffer is only used for control frames that must be echoed (ping and close).
+	 * RFC 6455 limits those to 125 bytes, well below the fixed initial capacity, so the
+	 * declared payload length must never trigger an allocation here. */
+	if (Stream_GetRemainingCapacity(s) < encodingContext->payloadLength)
 	{
 		WLog_WARN(TAG,
-		          "wStream::capacity [%" PRIuz "] != encodingContext::paylaodLangth [%" PRIuz "]",
+		          "wStream::capacity [%" PRIuz "] != encodingContext::payloadLength [%" PRIuz "]",
 		          Stream_GetRemainingCapacity(s), encodingContext->payloadLength);
 		return -1;
 	}
@@ -285,6 +289,17 @@ static int websocket_read_wstream(BIO* bio, websocket_context* encodingContext)
 
 	Stream_SealLength(s);
 	return status;
+}
+
+WINPR_ATTR_NODISCARD
+static int websocket_discard_payload(BIO* bio, websocket_context* encodingContext)
+{
+	BYTE buffer[1024] = WINPR_C_ARRAY_INIT;
+	const size_t rlen = (encodingContext->payloadLength < sizeof(buffer))
+	                        ? encodingContext->payloadLength
+	                        : sizeof(buffer);
+
+	return websocket_read_data(bio, buffer, rlen, encodingContext);
 }
 
 WINPR_ATTR_NODISCARD
@@ -356,12 +371,10 @@ static int websocket_handle_payload(BIO* bio, BYTE* pBuffer, size_t size,
 		break;
 		case WebsocketPongOpcode:
 		{
-			status = websocket_read_wstream(bio, encodingContext);
+			/* We don´t care about pong response data, discard it in bounded chunks. */
+			status = websocket_discard_payload(bio, encodingContext);
 			if (status < 0)
 				return status;
-			/* We don´t care about pong response data, discard. */
-			if (!Stream_Reset(encodingContext->responseStreamBuffer))
-				return -1;
 		}
 		break;
 		case WebsocketCloseOpcode:
@@ -384,11 +397,9 @@ static int websocket_handle_payload(BIO* bio, BYTE* pBuffer, size_t size,
 		default:
 			WLog_WARN(TAG, "Unimplemented websocket opcode %" PRIx8 ". Dropping", effectiveOpcode);
 
-			status = websocket_read_wstream(bio, encodingContext);
+			status = websocket_discard_payload(bio, encodingContext);
 			if (status < 0)
 				return status;
-			if (!Stream_Reset(encodingContext->responseStreamBuffer))
-				return -1;
 			break;
 	}
 	/* return how many bytes have been written to pBuffer.
@@ -421,6 +432,14 @@ int websocket_context_read(websocket_context* encodingContext, BIO* bio, BYTE* p
 					                             : status);
 
 				encodingContext->opcode = buffer[0];
+				if (((encodingContext->opcode & 0x08) != 0) &&
+				    ((encodingContext->opcode & WEBSOCKET_FIN_BIT) == 0))
+				{
+					WLog_WARN(TAG, "fragmented websocket control frame received, aborting");
+					/* fatal, callers must not take a stale retry flag for a blocked read */
+					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
+					return -1;
+				}
 				if (((encodingContext->opcode & 0xf) != WebsocketContinuationOpcode) &&
 				    (encodingContext->opcode & 0xf) < 0x08)
 					encodingContext->fragmentOriginalOpcode = encodingContext->opcode;
@@ -478,6 +497,16 @@ int websocket_context_read(websocket_context* encodingContext, BIO* bio, BYTE* p
 				{
 					WLog_ERR(TAG, "received excessive payload size %" PRIuz ", aborting",
 					         encodingContext->payloadLength);
+					/* fatal, callers must not take a stale retry flag for a blocked read */
+					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
+					return -1;
+				}
+				if (((encodingContext->opcode & 0x08) != 0) &&
+				    (encodingContext->payloadLength > WEBSOCKET_CONTROL_PAYLOAD_LIMIT))
+				{
+					WLog_WARN(TAG,
+					          "websocket control frame payload size %" PRIuz " exceeds 125, aborting",
+					          encodingContext->payloadLength);
 					/* fatal, callers must not take a stale retry flag for a blocked read */
 					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 					return -1;
