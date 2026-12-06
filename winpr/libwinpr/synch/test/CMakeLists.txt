@@ -17,6 +17,7 @@ set(${MODULE_PREFIX}_TESTS
     TestSynchTimerQueue.c
     TestSynchWaitableTimer.c
     TestSynchWaitableTimerAPC.c
+    TestSynchWaitableTimerRearm.c
     TestSynchAPC.c
 )
 
