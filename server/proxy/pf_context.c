@@ -420,8 +420,8 @@ void proxy_data_free(proxyData* pdata)
 	if (pdata->modules_info)
 		HashTable_Free(pdata->modules_info);
 
-	if (pdata->pc)
-		freerdp_client_context_free(pdata->pc);
+	/* The client context is owned by the client thread and released when the
+	 * thread terminates, so it must not be freed here. */
 
 	free(pdata);
 }

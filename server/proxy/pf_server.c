@@ -365,7 +365,7 @@ static BOOL pf_server_post_connect(freerdp_peer* peer)
 	if (!pf_server_get_target_info(peer->context, client_settings, pdata->config))
 	{
 		PROXY_LOG_INFO(TAG, ps, "pf_server_get_target_info failed!");
-		return FALSE;
+		goto fail;
 	}
 
 	PROXY_LOG_INFO(TAG, ps, "remote target is %s:%" PRIu32 "",
@@ -373,17 +373,24 @@ static BOOL pf_server_post_connect(freerdp_peer* peer)
 	               freerdp_settings_get_uint32(client_settings, FreeRDP_ServerPort));
 
 	if (!pf_modules_run_hook(pdata->module, HOOK_TYPE_SERVER_POST_CONNECT, pdata, peer))
-		return FALSE;
+		goto fail;
 
-	/* Start a proxy's client in it's own thread */
+	/* Start a proxy's client in it's own thread. Once started, the client
+	 * thread owns the client context and releases it when the thread terminates. */
 	pdata->client_thread = CreateThread(nullptr, 0, pf_client_start, pc, 0, nullptr);
 	if (!pdata->client_thread)
 	{
 		PROXY_LOG_ERR(TAG, ps, "failed to create client thread");
-		return FALSE;
+		goto fail;
 	}
 
 	return TRUE;
+
+fail:
+	/* The client thread was never started, so the context must be released here. */
+	proxy_data_set_client_context(pdata, nullptr);
+	freerdp_client_context_free(&pc->cctx.context);
+	return FALSE;
 }
 
 WINPR_ATTR_NODISCARD
