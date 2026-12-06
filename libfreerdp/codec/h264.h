@@ -54,8 +54,10 @@ extern "C"
 	{
 		BOOL Compressor;
 
-		UINT32 width;
+		UINT32 width; /**< width of the coded picture */
 		UINT32 height;
+		UINT32 frameWidth; /**< width of the caller's frame, less than width for AVC444v2 when
+		                    *   it is not a multiple of 32 */
 
 		H264_RATECONTROL_MODE RateControlMode;
 		UINT32 BitRate;
