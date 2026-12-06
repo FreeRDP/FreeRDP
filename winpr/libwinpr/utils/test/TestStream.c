@@ -856,6 +856,62 @@ out:
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL TestStream_ReadUTF16(void)
+{
+	const UINT16 text[] = { 'T', 'e', 's', 't', 0x20ac, 0x0000 };
+	const char expected[] = "Test"
+	                        "\xE2\x82\xAC";
+	const size_t textBytes = ARRAYSIZE(text) * sizeof(WCHAR);
+	BOOL success = FALSE;
+	BYTE* storage = calloc(1, 256);
+	if (!storage)
+		return FALSE;
+
+	/* The heap allocation is aligned, so offsets 0 and 1 exercise aligned and
+	 * deliberately unaligned UTF-16 wire positions. */
+	for (size_t offset = 0; offset <= 1; offset++)
+	{
+		memset(storage, 0, 256);
+		for (size_t x = 0; x < ARRAYSIZE(text); x++)
+		{
+			storage[offset + x * sizeof(WCHAR)] = (BYTE)(text[x] & 0xff);
+			storage[offset + x * sizeof(WCHAR) + 1] = (BYTE)((text[x] >> 8) & 0xff);
+		}
+
+		wStream s = WINPR_C_ARRAY_INIT;
+		Stream_StaticConstInit(&s, storage, 256);
+		if (!Stream_SetPosition(&s, offset))
+			goto out;
+
+		size_t utfLength = 0;
+		char* utf = Stream_Read_UTF16_String_As_UTF8(&s, ARRAYSIZE(text), &utfLength);
+		if (!utf)
+			goto out;
+		const BOOL allocOk = (strcmp(utf, expected) == 0) && (utfLength == strlen(expected)) &&
+		                     (Stream_GetPosition(&s) == offset + textBytes);
+		free(utf);
+		if (!allocOk)
+			goto out;
+
+		if (!Stream_SetPosition(&s, offset))
+			goto out;
+		char utfBuffer[64] = WINPR_C_ARRAY_INIT;
+		const SSIZE_T rc = Stream_Read_UTF16_String_As_UTF8_Buffer(&s, ARRAYSIZE(text), utfBuffer,
+		                                                           sizeof(utfBuffer));
+		if ((rc != (SSIZE_T)strlen(expected)) || (strcmp(utfBuffer, expected) != 0) ||
+		    (Stream_GetPosition(&s) != offset + textBytes))
+			goto out;
+	}
+
+	success = TRUE;
+out:
+	if (!success)
+		printf("UTF-16 stream deserialization failed\n");
+	free(storage);
+	return success;
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL TestStream_WriteUTF16(void)
 {
 	const char name[] = "UVC Camera (046d:0825)";
@@ -916,6 +972,9 @@ int TestStream(int argc, char* argv[])
 	WINPR_UNUSED(argv);
 	if (!TestStream_WriteUTF16())
 		return 15;
+
+	if (!TestStream_ReadUTF16())
+		return 17;
 
 	if (!TestStream_Create(200, FALSE))
 		return 1;
