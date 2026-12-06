@@ -245,7 +245,7 @@ static BOOL test_input_before_client_ready_is_ignored(void)
 	BOOL rc = FALSE;
 
 	if (!test_fixture_new(&fixture))
-		return FALSE;
+		goto fail;
 
 	if (rdpei_server_send_sc_ready(fixture.rdpei, RDPINPUT_PROTOCOL_V300, 0) != CHANNEL_RC_OK)
 	{

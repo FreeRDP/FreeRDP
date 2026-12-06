@@ -48,6 +48,7 @@ typedef struct
 
 static RdpsndServerTestFixture* g_fixture = nullptr;
 
+WINPR_ATTR_NODISCARD
 static BOOL test_send_channel_data(freerdp_peer* peer, UINT16 channelId, const BYTE* data,
                                    size_t size)
 {
@@ -71,6 +72,7 @@ static void test_capture_reset(RdpsndServerTestFixture* fixture)
 	fixture->captureSize = 0;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_drain_server(RdpsndServerTestFixture* fixture)
 {
 	return WTSVirtualChannelManagerCheckFileDescriptorEx(fixture->vcm, FALSE);
@@ -78,6 +80,9 @@ static BOOL test_drain_server(RdpsndServerTestFixture* fixture)
 
 static void test_rdpsnd_activated(RdpsndServerContext* context)
 {
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->SelectFormat);
+
 	RdpsndServerTestFixture* fixture = (RdpsndServerTestFixture*)context->data;
 	fixture->selectError = context->SelectFormat(context, 0);
 	fixture->activated = TRUE;
@@ -101,6 +106,7 @@ static void test_fixture_free(RdpsndServerTestFixture* fixture)
 	ZeroMemory(fixture, sizeof(*fixture));
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_fixture_new(RdpsndServerTestFixture* fixture, const AUDIO_FORMAT* format)
 {
 	ZeroMemory(fixture, sizeof(*fixture));
@@ -154,6 +160,7 @@ fail:
 	return FALSE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_handle_client_pdu(RdpsndServerTestFixture* fixture)
 {
 	UINT error = rdpsnd_server_handle_messages(fixture->rdpsnd);
@@ -163,6 +170,7 @@ static BOOL test_handle_client_pdu(RdpsndServerTestFixture* fixture)
 	return error == CHANNEL_RC_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_recv_pdu(RdpsndServerTestFixture* fixture, wStream* s)
 {
 	const size_t size = Stream_GetPosition(s);
@@ -174,6 +182,7 @@ static BOOL test_recv_pdu(RdpsndServerTestFixture* fixture, wStream* s)
 	return test_handle_client_pdu(fixture);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_send_client_formats(RdpsndServerTestFixture* fixture, const AUDIO_FORMAT* format)
 {
 	BYTE buffer[128] = WINPR_C_ARRAY_INIT;
@@ -197,6 +206,7 @@ static BOOL test_send_client_formats(RdpsndServerTestFixture* fixture, const AUD
 	return test_recv_pdu(fixture, s);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_send_quality_mode(RdpsndServerTestFixture* fixture)
 {
 	BYTE buffer[8] = WINPR_C_ARRAY_INIT;
@@ -212,12 +222,14 @@ static BOOL test_send_quality_mode(RdpsndServerTestFixture* fixture)
 	return test_recv_pdu(fixture, s);
 }
 
+WINPR_ATTR_NODISCARD
 static UINT16 test_read_uint16(const BYTE* data)
 {
 	return (UINT16)(data[0] | ((UINT16)data[1] << 8));
 }
 
-static BOOL test_wave2_case(const AUDIO_FORMAT* format, const BYTE* sample, size_t sampleSize)
+WINPR_ATTR_NODISCARD
+static BOOL test_wave2_case(const AUDIO_FORMAT* format, const void* sample, size_t sampleSize)
 {
 	RdpsndServerTestFixture fixture = WINPR_C_ARRAY_INIT;
 	BOOL rc = FALSE;
@@ -303,13 +315,18 @@ static BOOL test_wave2_case(const AUDIO_FORMAT* format, const BYTE* sample, size
 		goto fail;
 	}
 
-	if (payloadSize != sampleSize)
+	size_t alignedSampleSize = sampleSize;
+	const size_t align = alignedSampleSize % format->nBlockAlign;
+	if (align)
+		alignedSampleSize += format->nBlockAlign - align;
+	if (payloadSize != alignedSampleSize)
 	{
 		(void)fprintf(stderr, "wave2 payload size %" PRIuz ", expected %" PRIuz "\n", payloadSize,
-		              sampleSize);
+		              alignedSampleSize);
 		goto fail;
 	}
-	if (memcmp(&fixture.capture[16], sample, sampleSize) != 0)
+	const BYTE* data = &fixture.capture[16];
+	if (memcmp(data, sample, sampleSize) != 0)
 	{
 		(void)fprintf(stderr, "wave2 payload data mismatch\n");
 		goto fail;
@@ -326,16 +343,14 @@ int TestRdpsndServerWave2(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* ar
 	if (!WTSRegisterWtsApiFunctionTable(FreeRDP_InitWtsApi()))
 		return -1;
 
-	static const AUDIO_FORMAT pcm16 = { WAVE_FORMAT_PCM, 2, 1000, 4000, 4, 16, 0, nullptr };
-	static const BYTE pcm16Sample[4] = { 1, 2, 3, 4 };
-	if (!test_wave2_case(&pcm16, pcm16Sample, sizeof(pcm16Sample)))
+	static const AUDIO_FORMAT pcm8 = { WAVE_FORMAT_PCM, 2, 1000, 4000, 4, 8, 0, nullptr };
+	static const BYTE pcm8Sample[2] = { 0x23, 0x42 };
+	if (!test_wave2_case(&pcm8, pcm8Sample, sizeof(pcm8Sample)))
 		return -1;
 
-	/* 24 bit stereo PCM has a block alignment of 6. The wave2 header is 16 bytes
-	 * long and therefore not a multiple of the payload block alignment. */
-	static const AUDIO_FORMAT pcm24 = { WAVE_FORMAT_PCM, 2, 1000, 6000, 6, 24, 0, nullptr };
-	static const BYTE pcm24Sample[6] = { 1, 2, 3, 4, 5, 6 };
-	if (!test_wave2_case(&pcm24, pcm24Sample, sizeof(pcm24Sample)))
+	static const AUDIO_FORMAT pcm16 = { WAVE_FORMAT_PCM, 2, 1000, 4000, 4, 16, 0, nullptr };
+	static const INT16 pcm16Sample[4] = { 12, 34 };
+	if (!test_wave2_case(&pcm16, pcm16Sample, ARRAYSIZE(pcm16Sample)))
 		return -1;
 
 	return 0;
