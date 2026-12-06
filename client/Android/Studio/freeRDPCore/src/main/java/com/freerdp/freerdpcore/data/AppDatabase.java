@@ -33,7 +33,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory;
           exportSchema = false)
 public abstract class AppDatabase extends RoomDatabase
 {
-	static final int DB_VERSION = 19;
+	public static final int DB_VERSION = 19;
 	private static final String DB_NAME = "bookmarks.db";
 
 	static
