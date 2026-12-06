@@ -10,3 +10,7 @@ foreach(test ${TESTS})
   add_test(NAME ${TestName} COMMAND ${MODULE_NAME} ${TestName})
 endforeach()
 set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "FreeRDP/Channel/Test")
+
+set(FUZZER_NAME TestFuzzChannelRailServer)
+
+add_fuzzer_test(${FUZZER_NAME} "winpr freerdp rail-server")

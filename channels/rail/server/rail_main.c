@@ -1619,8 +1619,11 @@ static UINT rail_server_check_feature_gate(RailServerContext* context, UINT16 or
 	return ERROR_INVALID_DATA;
 }
 
-static UINT rail_server_handle_message_completed(RailServerContext* context, wStream* s,
-                                                 UINT16 orderType, UINT16 orderLength)
+#if !defined(BUILD_TESTING_INTERNAL)
+static
+#endif
+    UINT rail_server_handle_message_completed(RailServerContext* context, wStream* s,
+                                              UINT16 orderType, UINT16 orderLength)
 {
 	{
 		char buffer[128] = WINPR_C_ARRAY_INIT;

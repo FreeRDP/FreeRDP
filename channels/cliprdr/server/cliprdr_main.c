@@ -1056,8 +1056,11 @@ static UINT cliprdr_server_receive_filecontents_response(CliprdrServerContext* c
  *
  * @return 0 on success, otherwise a Win32 error code
  */
-static UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s,
-                                       const CLIPRDR_HEADER* header)
+#if !defined(BUILD_TESTING_INTERNAL)
+static
+#endif
+    UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s,
+                                    const CLIPRDR_HEADER* header)
 {
 	UINT error = 0;
 
