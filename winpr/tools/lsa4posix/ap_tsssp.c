@@ -33,6 +33,7 @@
 #include <rdpear-common/rdpear_kerb.h>
 
 #include "ap_tsssp.h"
+#include "ap_logon.h"
 #include "lsa4posix.h"
 
 #define TAG LSA4POSIX_TAG
@@ -51,6 +52,9 @@ typedef struct
 	WCHAR* domain;
 	WCHAR* password;
 	SEC_WINNT_AUTH_IDENTITY_W identity;
+	/* the identity naming the daemon's own cache, when the credential uses it */
+	SEC_WINNT_AUTH_IDENTITY_WINPR_V2 ownCacheIdentity;
+	SEC_WINPR_KERBEROS_SETTINGS_V2* krbSettings;
 	CREDSSP_CRED_EX credEx;
 } ApCred;
 
@@ -103,7 +107,30 @@ static void ap_cred_clear(ApCred* c)
 	if (c->password)
 		SecureZeroMemory(c->password, (c->identity.PasswordLength + 1) * sizeof(WCHAR));
 	free(c->password);
+	sspi_FreeSecKerberosSettings(c->krbSettings);
 	memset(c, 0, sizeof(*c));
+}
+
+/* g_lock must be held. Point the credential at the daemon's own credential cache. */
+WINPR_ATTR_NODISCARD
+static BOOL ap_cred_use_own_cache(ApCred* c)
+{
+	c->krbSettings = sspi_AllocSecKerberosSettings();
+	if (!c->krbSettings ||
+	    !sspi_CloneSecSettingsString(&c->krbSettings->cache, ap_logon_ccache_name()))
+		return FALSE;
+
+	/* No user or domain: ap_logon_select already matched them to the principal of the cache,
+	 * which the Kerberos package then takes from the cache. Given a user, it would look the
+	 * principal up by an exact, case-sensitive name and, when that differs only in case,
+	 * reinitialize the cache. */
+	SEC_WINNT_AUTH_IDENTITY_EXW* ex = &c->ownCacheIdentity.identity;
+	ex->Version = SEC_WINNT_AUTH_IDENTITY_VERSION;
+	ex->Length = sizeof(*ex);
+	ex->Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE | SEC_WINNT_AUTH_IDENTITY_EXTENDED_v2;
+	c->ownCacheIdentity.version = SEC_WINNT_AUTH_IDENTITY_WINPR_V2_REVISION_1;
+	c->ownCacheIdentity.kerberosSettingsV2 = c->krbSettings;
+	return TRUE;
 }
 
 /* g_lock must be held. */
@@ -244,23 +271,55 @@ BOOL ap_tsssp_acquire(ApTssspState* state, LsaProtoReader* r, LsaProtoWriter* w)
 		c->credEx.Cred.Type = CredsspSubmitBufferBothOld;
 		c->credEx.Cred.pSpnegoCred = haveIdentity ? &c->identity : nullptr;
 
+		/* Without a password, use the daemon's own credential cache when it holds a TGT for this
+		 * user (lsa4posix-cli logon), with the NT hash of that logon for NTLM. Otherwise the
+		 * user's default cache is used. */
+		BYTE owf[16] = WINPR_C_ARRAY_INIT;
+		BOOL haveOwf = FALSE;
+		if ((plen == 0) && ap_logon_select(c->user, ulen, c->domain, dlen, owf, &haveOwf))
+		{
+			if (ap_cred_use_own_cache(c))
+			{
+				c->credEx.Cred.pSpnegoCred = &c->ownCacheIdentity;
+				WLog_DBG(TAG, "credential: the daemon's cache%s",
+				         haveOwf ? ", with the NT hash" : "");
+			}
+			else
+			{
+				status = STATUS_NO_MEMORY;
+				haveOwf = FALSE;
+			}
+		}
+
 		TimeStamp expiry = WINPR_C_ARRAY_INIT;
-		status = g_table
-		             ? g_table->AcquireCredentialsHandleW(nullptr, credsspName,
-		                                                  SECPKG_CRED_OUTBOUND, nullptr, &c->credEx,
-		                                                  nullptr, nullptr, &c->cred, &expiry)
-		             : SEC_E_SECPKG_NOT_FOUND;
+		if (status == STATUS_SUCCESS)
+			status = g_table ? g_table->AcquireCredentialsHandleW(
+			                       nullptr, credsspName, SECPKG_CRED_OUTBOUND, nullptr, &c->credEx,
+			                       nullptr, nullptr, &c->cred, &expiry)
+			                 : SEC_E_SECPKG_NOT_FOUND;
 		if (status == SEC_E_OK)
 		{
 			c->used = TRUE;
 			c->id = g_nextId++;
 			credId = c->id;
+			if (haveOwf)
+			{
+				const SECURITY_STATUS ost =
+				    g_table->SetCredentialsAttributesW
+				        ? g_table->SetCredentialsAttributesW(
+				              &c->cred, SECPKG_CRED_ATTR_WINPR_NTLM_OWF, owf, sizeof(owf))
+				        : SEC_E_UNSUPPORTED_FUNCTION;
+				if (ost != SEC_E_OK)
+					WLog_WARN(TAG, "the NT hash could not be set on the credential: 0x%08" PRIx32,
+					          (UINT32)ost);
+			}
 		}
 		else
 		{
 			WLog_ERR(TAG, "CredSSP AcquireCredentialsHandle failed: 0x%08" PRIx32, (UINT32)status);
 			ap_cred_clear(c);
 		}
+		SecureZeroMemory(owf, sizeof(owf));
 	}
 	pthread_mutex_unlock(&g_lock);
 
@@ -490,11 +549,24 @@ BOOL ap_tsssp_call_package(const BYTE* submit, UINT32 submitLen, NTSTATUS* proto
 	 * throwaway krb5 context suffices) and get the plaintext response payload. */
 	krb5_context krb = nullptr;
 	wStream* respPlain = nullptr;
+	/* The forwarded NTLM sealing key (if any) lets the NTLM handlers open the redirected secrets.
+	 */
+	SecPkgContext_WinPrNtlmRGuardKey rguardKey = WINPR_C_ARRAY_INIT;
+	const SECURITY_STATUS keyStatus =
+	    g_table->QueryContextAttributesW(&ctx->ctx, SECPKG_ATTR_WINPR_NTLM_RGUARD_KEY, &rguardKey);
+	if (keyStatus != SEC_E_OK)
+	{
+		/* A Kerberos-only session carries no NTLM key; only the NTLM calls need one. */
+		rguardKey.KeyLength = 0;
+	}
 	if (krb5_init_context(&krb) == 0)
 	{
-		respPlain = rdpear_kerb_service(krb, buffers[1].pvBuffer, buffers[1].cbBuffer);
+		respPlain =
+		    rdpear_kerb_service(krb, rguardKey.KeyLength ? rguardKey.Key : nullptr,
+		                        rguardKey.KeyLength, buffers[1].pvBuffer, buffers[1].cbBuffer);
 		krb5_free_context(krb);
 	}
+	SecureZeroMemory(&rguardKey, sizeof(rguardKey));
 	free(data);
 	if (!respPlain)
 	{

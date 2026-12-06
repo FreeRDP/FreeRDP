@@ -27,6 +27,7 @@
 #endif
 
 #include <winpr/crt.h>
+#include <winpr/string.h>
 #include <winpr/assert.h>
 #include <winpr/wlog.h>
 #include <winpr/environment.h>
@@ -46,6 +47,7 @@
 #include <sys/un.h>
 
 #include "lsa4posix.h"
+#include "ap_logon.h"
 
 #define TAG LSA4POSIX_TAG
 
@@ -109,11 +111,18 @@ static char* default_socket_path(void)
 	                        (unsigned)geteuid());
 }
 
-/* Create the socket's parent directory 0700, owned by this user. */
-WINPR_ATTR_NODISCARD
-static BOOL ensure_socket_dir(const char* sockPath)
+/* The daemon's own Kerberos credential cache, next to the default socket. */
+WINPR_ATTR_MALLOC(free, 1)
+static char* default_ccache_path(void)
 {
-	char* copy = _strdup(sockPath);
+	return GetKnownSubPathV(KNOWN_PATH_XDG_RUNTIME_DIR, "lsa4posix-%u/krb5cc", (unsigned)geteuid());
+}
+
+/* Create the parent directory of path 0700, owned by this user. */
+WINPR_ATTR_NODISCARD
+static BOOL ensure_private_dir(const char* path)
+{
+	char* copy = _strdup(path);
 	if (!copy)
 		return FALSE;
 	char* slash = strrchr(copy, '/');
@@ -135,15 +144,37 @@ static BOOL ensure_socket_dir(const char* sockPath)
 		}
 	}
 	if (!rc)
-		WLog_ERR(TAG, "cannot create a private socket directory");
+		WLog_ERR(TAG, "cannot create the private directory %s", copy);
 	free(copy);
 	return rc;
+}
+
+/* The name of the daemon's credential cache: the one given, or a FILE cache in the private
+ * directory next to the default socket. */
+WINPR_ATTR_MALLOC(free, 1)
+static char* ccache_name(const char* given)
+{
+	if (given)
+		return _strdup(given);
+
+	char* path = default_ccache_path();
+	if (!path || !ensure_private_dir(path))
+	{
+		free(path);
+		return nullptr;
+	}
+	char* name = nullptr;
+	size_t len = 0;
+	if (winpr_asprintf(&name, &len, "FILE:%s", path) < 0)
+		name = nullptr;
+	free(path);
+	return name;
 }
 
 WINPR_ATTR_NODISCARD
 static int listen_socket(const char* path)
 {
-	if (!ensure_socket_dir(path))
+	if (!ensure_private_dir(path))
 		return -1;
 
 	struct sockaddr_un addr = WINPR_C_ARRAY_INIT;
@@ -202,6 +233,7 @@ static void* worker(void* arg)
 int main(int argc, char* argv[])
 {
 	char* socketPath = nullptr;
+	const char* ccache = nullptr;
 	BOOL debug = FALSE;
 
 	for (int i = 1; i < argc; i++)
@@ -211,11 +243,13 @@ int main(int argc, char* argv[])
 			free(socketPath);
 			socketPath = _strdup(argv[++i]);
 		}
+		else if ((strcmp(argv[i], "--ccache") == 0) && ((i + 1) < argc))
+			ccache = argv[++i];
 		else if (strcmp(argv[i], "--debug") == 0)
 			debug = TRUE;
 		else if (strcmp(argv[i], "--help") == 0)
 		{
-			(void)printf("Usage: lsa4posix [--socket PATH] [--debug]\n");
+			(void)printf("Usage: lsa4posix [--socket PATH] [--ccache NAME] [--debug]\n");
 			free(socketPath);
 			return 0;
 		}
@@ -229,6 +263,17 @@ int main(int argc, char* argv[])
 	}
 
 	(void)signal(SIGPIPE, SIG_IGN);
+
+	char* ccacheName = ccache_name(ccache);
+	if (!ccacheName || !ap_logon_init(ccacheName))
+	{
+		WLog_ERR(TAG, "no credential cache for the daemon");
+		free(ccacheName);
+		free(socketPath);
+		return 1;
+	}
+	WLog_INFO(TAG, "credential cache %s", ccacheName);
+	free(ccacheName);
 
 	/* Prefer a socket-activated listener passed by the service manager; otherwise bind
 	 * our own on socketPath. */
@@ -284,5 +329,6 @@ int main(int argc, char* argv[])
 	if (!activated && socketPath)
 		(void)unlink(socketPath); /* the service manager owns the socket when activated */
 	free(socketPath);
+	ap_logon_uninit();
 	return 0;
 }
