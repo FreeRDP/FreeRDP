@@ -859,7 +859,9 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
 #endif
 		{
 			const BYTE* pSrc[] = { img->planes[0], img->planes[1], img->planes[2] };
-			const UINT32 strides[] = { img->stride[0], img->stride[1], img->stride[2] };
+			const UINT32 strides[] = { WINPR_ASSERTING_INT_CAST(UINT32, img->stride[0]),
+				                       WINPR_ASSERTING_INT_CAST(UINT32, img->stride[1]),
+				                       WINPR_ASSERTING_INT_CAST(UINT32, img->stride[2]) };
 
 			primitives_t* primitives = primitives_get();
 			if (!primitives)
@@ -879,7 +881,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
 					                               &roi);
 					break;
 				default:
-					WLog_Print(av1->log, WLOG_ERROR, "img->fmt %d not supported", img->fmt);
+					WLog_Print(av1->log, WLOG_ERROR, "img->fmt %u not supported", img->fmt);
 					return -1;
 			}
 		}
