@@ -2345,7 +2345,9 @@ BOOL gcc_write_client_monitor_extended_data(wStream* s, const rdpMcs* mcs)
 	WINPR_ASSERT(s);
 	WINPR_ASSERT(settings);
 
-	if (settings->HasMonitorAttributes)
+	/* The monitorCount of TS_UD_CS_MONITOR_EX must match the one of TS_UD_CS_MONITOR, and
+	 * gcc_write_client_monitor_data sends that block only for more than one monitor. */
+	if (settings->HasMonitorAttributes && (settings->MonitorCount > 1))
 	{
 		const size_t length = (20 * settings->MonitorCount) + 16;
 		WINPR_ASSERT(length <= UINT16_MAX);
