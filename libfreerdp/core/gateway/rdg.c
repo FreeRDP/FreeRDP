@@ -607,7 +607,7 @@ static BOOL rdg_send_tunnel_request(rdpRdg* rdg)
 
 fail:
 	Stream_Free(s, TRUE);
-	free(PAACookie);
+	winpr_znfree(PAACookie, PAACookie ? PAACookieLen * sizeof(WCHAR) : 0);
 
 	if (status)
 	{
