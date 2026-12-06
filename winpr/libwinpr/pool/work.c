@@ -93,8 +93,8 @@ PTP_WORK winpr_CreateThreadpoolWork(PTP_WORK_CALLBACK pfnwk, PVOID pv, PTP_CALLB
 	if (!pcbe)
 	{
 		/* DEFAULT_CALLBACK_ENVIRONMENT is shared, set its pool only once */
-		if (!InitOnceExecuteOnce(&init_once_default_environment, init_default_environment,
-		                         nullptr, nullptr))
+		if (!InitOnceExecuteOnce(&init_once_default_environment, init_default_environment, nullptr,
+		                         nullptr))
 			return nullptr;
 		pcbe = &DEFAULT_CALLBACK_ENVIRONMENT;
 	}
