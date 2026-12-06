@@ -1047,7 +1047,7 @@ fail:
 	free(workingDirW);
 
 	if (!usedPasswordCookie)
-		free(passwordW);
+		winpr_znfree(passwordW, passwordW ? cbPassword : 0);
 
 	if (!ret)
 		return FALSE;
