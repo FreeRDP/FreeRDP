@@ -2093,10 +2093,14 @@ static UINT xf_cliprdr_monitor_ready(CliprdrClientContext* context,
 		goto out;
 	}
 
+	/* The owner may have taken the selection before we subscribed to XFixes:
+	 * no event announces such an owner, so read it before the format list. */
+	xf_cliprdr_update_owner(clipboard);
+
 	const UINT ret2 = xf_cliprdr_send_client_format_list(clipboard);
 	if (ret2 != CHANNEL_RC_OK)
 	{
-		res = ret;
+		res = ret2;
 		goto out;
 	}
 
