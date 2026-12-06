@@ -32,14 +32,20 @@ In advance: **Thank you** for reporting a security vulnerability and making Free
 Please let us know who we should give the credit or attributions to.
 
 
-If you have found a security vulnerability in FreeRDP you can either directly open an [Advisory on GitHub](https://github.com/FreeRDP/FreeRDP/security/advisories/new)[^1] or send us an email to mailto:security@freerdp.com
+If you have found a security vulnerability in FreeRDP you can open an [Advisory on GitHub](https://github.com/FreeRDP/FreeRDP/security/advisories/new)[^1]
 
-In case of an email you can use the [FreeRDP security team GPG key](#reporting-gpg-key) for encrypted communication.
+*DEPRECATED* There is also the option to send us an email to mailto:security@freerdp.com but we can not track these, so your report or attribution might get lost.
+*DEPRECATED* In case of an email you can use the [FreeRDP security team GPG key](#reporting-gpg-key) for encrypted communication.
 
 Once we receive a report we will review it and respond as soon as possible.
 
 ###
 
+## Advisory requirements
+
+* The problem must be security related and severity at least MEDIUM. If not -> issue or pull request
+* The issue must be present in the most recent release. If not -> already fixed
+* AI help is allowed, but please keep the summaries short and readable. We receive a lot of these and long filler texts are tiresome.
 
 ## Disclosure procedure
 
