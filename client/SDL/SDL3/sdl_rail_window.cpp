@@ -450,6 +450,60 @@ SDL_Rect SdlRailWindow::frameMargins() const
 	return _frameMargins;
 }
 
+/* The server places a ClientWindowMove rect as the full window rect, invisible frame
+ * included, but sends that frame as margins only for windows with a sizing frame. */
+SDL_Rect SdlRailWindow::moveFrame(const SDL_Rect& sessionMargins) const
+{
+	std::unique_lock lock(_gfxLock);
+	if ((_style & WS_THICKFRAME) != 0)
+		return _frameMargins;
+	if (_moveFrameKnown)
+		return _moveFrame;
+	/* The style has no WS_CAPTION bits: a system menu stands for the caption, which usually
+	 * comes with the frame of resizable windows. learnMoveFrame checks. */
+	if ((_style & WS_SYSMENU) != 0)
+		return sessionMargins;
+	return {};
+}
+
+void SdlRailWindow::noteMoveSent(const SDL_Rect& sent, const SDL_Rect& frame, bool correction)
+{
+	std::unique_lock lock(_gfxLock);
+	/* The server may still be placing the window itself: look at a few answers. */
+	_sentAnswers = ((_style & WS_THICKFRAME) == 0) ? 3 : 0;
+	_sentMove = sent;
+	_sentFrame = frame;
+	_sentCorrection = correction;
+}
+
+/* The answer to a ClientWindowMove is the visible rect: the difference is the frame.
+ * True if the window has to be sent again, as intended, with that frame. */
+bool SdlRailWindow::learnMoveFrame(const SDL_Rect& answer, SDL_Rect& intended)
+{
+	static constexpr int kMaxFrame = 64;
+	std::unique_lock lock(_gfxLock);
+	if (_sentAnswers == 0)
+		return false;
+	_sentAnswers--;
+	const SDL_Rect& s = _sentMove;
+	const int right = s.x + s.w - answer.x - answer.w;
+	const int bottom = s.y + s.h - answer.y - answer.h;
+	const SDL_Rect f = { answer.x - s.x, answer.y - s.y, right, bottom };
+	/* Same left and right, not deeper at the top: anything else moved or sized the window. */
+	const bool frame = (f.x >= 0) && (f.x == f.w) && (f.x <= kMaxFrame) && (f.y >= 0) &&
+	                   (f.y <= f.h) && (f.h <= kMaxFrame);
+	if (!frame)
+		return false;
+	_sentAnswers = 0;
+	_moveFrame = f;
+	_moveFrameKnown = true;
+	if (_sentCorrection || SDL_RectsEqual(&f, &_sentFrame))
+		return false;
+	const SDL_Rect& sf = _sentFrame;
+	intended = { s.x + sf.x, s.y + sf.y, s.w - sf.x - sf.w, s.h - sf.y - sf.h };
+	return true;
+}
+
 bool SdlRailWindow::takeUnconfirmedReport(SDL_Rect& rect)
 {
 	std::unique_lock lock(_gfxLock);
