@@ -427,9 +427,20 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 		{
 			error = ERROR_INVALID_DATA;
 			if (format->nBlockAlign / 4ull < format->nChannels)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 			if (format->nChannels == 0)
+			{
+				WLog_ERR(TAG, "Invalid format [%s]: nChannels==0",
+				         audio_format_get_tag_string(format->wFormatTag));
 				goto out;
+			}
 
 			error = CHANNEL_RC_OK;
 
@@ -439,7 +450,14 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 			 */
 			const size_t bs = 4ULL * (format->nBlockAlign - 4ULL * format->nChannels);
 			if (bs == 0)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 
 			context->priv->out_frames -= context->priv->out_frames % bs;
 
@@ -452,9 +470,20 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 		{
 			error = ERROR_INVALID_DATA;
 			if (format->nBlockAlign / 7 < format->nChannels)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 			if (format->nChannels == 0)
+			{
+				WLog_ERR(TAG, "Invalid format [%s]: nChannels==0",
+				         audio_format_get_tag_string(format->wFormatTag));
 				goto out;
+			}
 
 			error = CHANNEL_RC_OK;
 
@@ -478,7 +507,10 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 	context->priv->out_pending_frames = 0;
 	if (context->priv->out_frames > UINT32_MAX / context->priv->src_bytes_per_frame)
+	{
+		WLog_ERR(TAG, "out_frames=%" PRIuz " exceedint limits", context->priv->out_frames);
 		goto out;
+	}
 
 	const size_t out_buffer_size = context->priv->out_frames * context->priv->src_bytes_per_frame;
 	if (context->priv->out_buffer_size < out_buffer_size)
@@ -498,6 +530,8 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 	if (!freerdp_dsp_context_reset(context->priv->dsp_context, format, 0u))
 	{
+		WLog_ERR(TAG, "Invalid format [%s]: reset failed",
+		         audio_format_get_tag_string(format->wFormatTag));
 		error = ERROR_INTERNAL_ERROR;
 		goto out;
 	}
