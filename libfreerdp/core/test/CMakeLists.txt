@@ -18,6 +18,7 @@ if(BUILD_TESTING_INTERNAL)
     TestServerChannels.c
     TestDisconnect.c
     TestMcs.c
+    TestHttpCookies.c
     TestLicenseServer.c
     TestUpdateBitmap.c
     TestRdpPacketLengths.c
@@ -83,7 +84,7 @@ add_compile_definitions(TESTING_SRC_DIRECTORY="${PROJECT_SOURCE_DIR}")
 
 # TestCore optionally uses winpr-tools: TestUdpListener requires makecert to create a
 # certificate for its tunnel test; otherwise, that test is omitted.
-target_link_libraries(${MODULE_NAME} PRIVATE freerdp-client)
+target_link_libraries(${MODULE_NAME} PRIVATE freerdp-client ${OPENSSL_LIBRARIES})
 if(WITH_WINPR_TOOLS AND WITH_RDPEUDP_SERVER AND BUILD_TESTING_INTERNAL)
   target_link_libraries(${MODULE_NAME} PRIVATE winpr-tools)
   target_compile_definitions(${MODULE_NAME} PRIVATE WITH_WINPR_TOOLS)
