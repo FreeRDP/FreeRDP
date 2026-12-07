@@ -80,6 +80,8 @@ extern "C"
 		YUV_CONTEXT* yuv;
 
 		BOOL encodingBuffer;
+		BOOL compressDropped;
+		BOOL compressDropDisabled;
 		BOOL firstLumaFrameDone;
 		BOOL firstChromaFrameDone;
 

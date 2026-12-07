@@ -31,6 +31,7 @@
 #include <freerdp/codec/color.h>
 #include <freerdp/codec/region.h>
 #include <freerdp/client/rail.h>
+#include <freerdp/timer.h>
 
 #include "sdl_rail.hpp"
 #include "sdl_context.hpp"
@@ -108,6 +109,18 @@ static bool adjoinsOutside(const SDL_Rect& popup, const SDL_Rect& win)
 static bool canParentPopup(const SdlRailWindow& w)
 {
 	return (!w.isPopup() || w.isFullscreen()) && (w.window() != nullptr);
+}
+
+/* Test if the SDL window of w is the one of ancestor or one of its SDL descendants. */
+[[nodiscard]]
+static bool descendsFrom(const SdlRailWindow& w, const SdlRailWindow& ancestor)
+{
+	for (SDL_Window* p = w.window(); p; p = SDL_GetWindowParent(p))
+	{
+		if (p == ancestor.window())
+			return true;
+	}
+	return false;
 }
 
 SdlRailWindow* SdlRail::resolveParent(uint64_t ownerId)
@@ -413,18 +426,9 @@ void SdlRail::ensureActive(SDL_WindowID id)
 	sendClientActivate(wid, true);
 }
 
-bool SdlRail::translateToServer(SDL_WindowID id, float& x, float& y)
+SDL_Point SdlRail::inputLayoutPosition(SdlRailWindow* appWindow)
 {
-	std::unique_lock lock(_windowsLock);
-	auto* appWindow = getWindowBySdlId(id);
-	if (!appWindow)
-		return false;
-	/* Input is translated with the server rect: move first. */
-	if (!appWindow->effectivelyMaximized())
-		followDisplay(appWindow, true);
-	SDL_FPoint rpos = { x, y };
-	if (auto* renderer = appWindow->renderer())
-		(void)SDL_RenderCoordinatesFromWindow(renderer, x, y, &rpos.x, &rpos.y);
+	WINPR_ASSERT(appWindow);
 	/* Window-local to server-absolute, aligned with surface blit anchor. */
 	SDL_Point origin = appWindow->serverOrigin();
 	SDL_Point rel{};
@@ -438,10 +442,33 @@ bool SdlRail::translateToServer(SDL_WindowID id, float& x, float& y)
 			origin = { pr.x + rel.x, pr.y + rel.y };
 		}
 	}
-	/* Input is relative to the top left of the remote desktop, not to the primary monitor. */
-	x = rpos.x + static_cast<float>(origin.x - _inputOrigin.x);
-	y = rpos.y + static_cast<float>(origin.y - _inputOrigin.y);
-	return true;
+	return origin;
+}
+
+void SdlRail::inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
+                           std::optional<size_t>& source)
+{
+	std::unique_lock lock(_windowsLock);
+	for (auto& entry : _windows)
+	{
+		auto& appWindow = entry.second;
+		auto* window = appWindow.window();
+		if (!window)
+			continue;
+		const auto isSource = (SDL_GetWindowID(window) == id);
+		if (!isSource && ((SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) != 0))
+			continue;
+		/* Input is mapped with the server rect: the source window follows its display first. */
+		if (isSource && !appWindow.effectivelyMaximized())
+			followDisplay(&appWindow, true);
+
+		/* RemoteApp windows are drawn 1:1, without local scaling. */
+		auto input = SdlContext::inputWindowGeometry(window, appWindow.renderer());
+		input.layout = inputLayoutPosition(&appWindow);
+		if (isSource)
+			source = windows.size();
+		windows.push_back(input);
+	}
 }
 
 void SdlRail::notePopupMoved(SDL_WindowID id)
@@ -483,20 +510,9 @@ void SdlRail::updateCoordinates()
 	_displayShift = { freerdp_settings_get_int32(settings, FreeRDP_MonitorLocalShiftX),
 		              freerdp_settings_get_int32(settings, FreeRDP_MonitorLocalShiftY) };
 	_localShift = railPlatformCaps().supportsWindowPositions ? _displayShift : SDL_Point{ 0, 0 };
-	_inputOrigin = { 0, 0 };
-	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
-	for (UINT32 x = 0; x < count; x++)
-	{
-		const auto* mon = static_cast<const rdpMonitor*>(
-		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
-		if (!mon)
-			continue;
-		_inputOrigin.x = std::min(_inputOrigin.x, mon->x);
-		_inputOrigin.y = std::min(_inputOrigin.y, mon->y);
-	}
+	const auto origin = _context->inputOrigin();
 	WLog_DBG(TAG, "coordinates: display shift %d,%d window shift %d,%d input origin %d,%d",
-	         _displayShift.x, _displayShift.y, _localShift.x, _localShift.y, _inputOrigin.x,
-	         _inputOrigin.y);
+	         _displayShift.x, _displayShift.y, _localShift.x, _localShift.y, origin.x, origin.y);
 }
 
 void SdlRail::enableRemoteAppMode(bool enable)
@@ -539,6 +555,26 @@ void SdlRail::noteLogonPrompt()
 	WLog_DBG(TAG, "logon dialog on the server, showing the desktop");
 	if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
 		WLog_WARN(TAG, "sdl_push_user_event failed");
+}
+
+/* Mainloop timer, so it runs on the RDP thread: a redirect or reconnect there frees the transport
+ * a PDU is sent with, the main thread must not send one itself. */
+static uint64_t refreshRectTimer(rdpContext* ctx, [[maybe_unused]] void* userdata,
+                                 [[maybe_unused]] FreeRDP_TimerID timerID,
+                                 [[maybe_unused]] uint64_t timestamp,
+                                 [[maybe_unused]] uint64_t interval)
+{
+	/* The session this was queued for may be gone, its successor asks again (see uninit). */
+	if (!freerdp_is_active_state(ctx))
+		return 0;
+	const auto dw =
+	    static_cast<UINT16>(freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopWidth));
+	const auto dh =
+	    static_cast<UINT16>(freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopHeight));
+	const RECTANGLE_16 all = { 0, 0, dw, dh };
+	if (ctx->update && ctx->update->RefreshRect)
+		(void)ctx->update->RefreshRect(ctx, 1, &all);
+	return 0;
 }
 
 bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
@@ -622,8 +658,11 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		/* Parent owned dialogs to owner. */
 		SDL_Window* parent = nullptr;
 		SDL_Rect parentRect{};
+		/* The owner is chosen by the server: never parent a window to itself or to one of its
+		 * own SDL descendants (windows owning each other). SDL does not reject that and the
+		 * parent chain walked above becomes a loop. */
 		auto* owner = resolveParent(win.owner());
-		if (owner && (owner != &win))
+		if (owner && !descendsFrom(*owner, win))
 		{
 			parent = owner->window();
 			parentRect = owner->outerRect(); /* the SDL window's on-screen geometry */
@@ -676,15 +715,11 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			if (it.second.isPopup() || !it.second.window())
 				continue;
 			auto* ctx = &_context->common()->context;
-			const auto dw = static_cast<UINT16>(
-			    freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopWidth));
-			const auto dh = static_cast<UINT16>(
-			    freerdp_settings_get_uint32(ctx->settings, FreeRDP_DesktopHeight));
-			const RECTANGLE_16 all = { 0, 0, dw, dh };
-			if (ctx->update && ctx->update->RefreshRect)
-				(void)ctx->update->RefreshRect(ctx, 1, &all);
+			/* Not sent from here (main thread), the RDP thread does it as soon as it can. */
+			if (freerdp_timer_add(ctx, 1, refreshRectTimer, nullptr, true) == 0)
+				WLog_WARN(TAG, "could not queue the refresh-rect");
 			_refreshSent = true;
-			WLog_DBG(TAG, "refresh-rect sent (first app window realized)");
+			WLog_DBG(TAG, "refresh-rect queued (first app window realized)");
 			break;
 		}
 	}
@@ -1351,20 +1386,37 @@ void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display)
 	_pointerEpoch++;
 }
 
+/* Saturate a window edge to the 16 bit range of the ClientWindowMove fields. */
+[[nodiscard]] static INT16 clampToInt16(int64_t value)
+{
+	return static_cast<INT16>(std::clamp<int64_t>(value, INT16_MIN, INT16_MAX));
+}
+
 /* Send ClientWindowMove with full frame geometry including server margins (caller holds
  * _windowsLock). */
-void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect)
+void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect,
+                                   bool correction)
 {
-	const SDL_Rect fm = appWindow->frameMargins();
+	const SDL_Rect fm = appWindow->moveFrame(_sessionMargins);
 	RAIL_WINDOW_MOVE_ORDER move = {};
 	move.windowId = static_cast<UINT32>(appWindow->id());
-	move.left = WINPR_ASSERTING_INT_CAST(INT16, serverRect.x - fm.x);
-	move.top = WINPR_ASSERTING_INT_CAST(INT16, serverRect.y - fm.y);
-	move.right = WINPR_ASSERTING_INT_CAST(INT16, serverRect.x + serverRect.w + fm.w);
-	move.bottom = WINPR_ASSERTING_INT_CAST(INT16, serverRect.y + serverRect.h + fm.h);
-	if (_rail && _rail->ClientWindowMove &&
-	    (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK))
+	/* Window rect and margins are 32 bit values from the server's window orders: compute the
+	 * edges in 64 bit and clamp (like xf_rail) instead of asserting on server supplied data. */
+	const int64_t x = serverRect.x;
+	const int64_t y = serverRect.y;
+	move.left = clampToInt16(x - fm.x);
+	move.top = clampToInt16(y - fm.y);
+	move.right = clampToInt16(x + serverRect.w + fm.w);
+	move.bottom = clampToInt16(y + serverRect.h + fm.h);
+	if (!_rail || !_rail->ClientWindowMove)
+		return;
+	if (_rail->ClientWindowMove(_rail, &move) != CHANNEL_RC_OK)
+	{
 		WLog_WARN(TAG, "ClientWindowMove failed for RAIL window 0x%08" PRIx32, move.windowId);
+		return;
+	}
+	appWindow->noteMoveSent({ move.left, move.top, move.right - move.left, move.bottom - move.top },
+	                        fm, correction);
 }
 
 /* Report final geometry and adopt locally. */
@@ -1397,7 +1449,8 @@ void SdlRail::clampIntoDesktop(const SdlRailWindow& appWindow, int& x, int& y, i
 	const int dh = static_cast<int>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
 	/* Clamp the content rect to the remote desktop; the resize band may extend outside. */
 	const SDL_Rect s = appWindow.serverRect({ x, y, w, h });
-	SDL_Rect area = { _inputOrigin.x, _inputOrigin.y, dw, dh };
+	const auto origin = _context->inputOrigin();
+	SDL_Rect area = { origin.x, origin.y, dw, dh };
 	/* Wayland: keep the window on its monitor if it fits. */
 	SDL_Rect mon{};
 	if (!railPlatformCaps().supportsWindowPositions &&
@@ -1908,6 +1961,13 @@ BOOL SdlRail::window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderI
 		         r.y, r.w, r.h);
 		appWindow->updateWindowRect(r);
 		rail->_context->railWindowInfoChanged(orderInfo->windowId);
+		SDL_Rect intended = {};
+		if (appWindow->learnMoveFrame(r, intended))
+		{
+			WLog_DBG(TAG, "frame of id=0x%08" PRIx32 " differs, moving it again",
+			         orderInfo->windowId);
+			rail->sendClientWindowMove(appWindow, intended, true);
+		}
 	}
 	if (fieldFlags & WINDOW_ORDER_FIELD_OWNER)
 		appWindow->setOwner(windowState->ownerWindowId);

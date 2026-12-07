@@ -31,6 +31,7 @@
 #include "peer.h"
 
 #include "connection.h"
+#include "remote_shadow.h"
 #include "transport.h"
 
 #include <winpr/crt.h>
@@ -364,12 +365,17 @@ BOOL rdp_client_connect(rdpRdp* rdp)
 		}
 	}
 
-	const char* hostname = settings->ServerHostname;
-	if (!hostname)
+	if (!settings->ServerHostname)
 	{
 		WLog_ERR(TAG, "Missing hostname, can not connect to nullptr target");
 		return FALSE;
 	}
+
+	/* every shadow connection needs a fresh invitation naming a fresh listener */
+	if (!remote_shadow_prepare_connect(rdp->context))
+		return FALSE;
+
+	const char* hostname = settings->ServerHostname;
 
 	const UINT32 port = settings->ServerPort;
 	WINPR_ASSERT(port <= UINT32_MAX);
@@ -532,14 +538,17 @@ BOOL rdp_client_disconnect(rdpRdp* rdp)
 	if (!transport_disconnect(rdp->transport))
 		return FALSE;
 
+	/* The channels are disconnected before rdp_reset() frees rdp->mcs: until then the drdynvc
+	 * thread looks up the static channels there whose data a dynamic channel carries. */
+	UINT error = CHANNEL_RC_OK;
+	if (context->channels)
+		error = freerdp_channels_disconnect(context->channels, context->instance);
+
 	if (!rdp_reset(rdp))
 		return FALSE;
 
-	if (context->channels)
-	{
-		if (freerdp_channels_disconnect(context->channels, context->instance) != CHANNEL_RC_OK)
-			return FALSE;
-	}
+	if (error != CHANNEL_RC_OK)
+		return FALSE;
 
 	freerdp_client_codecs_free(context->codecs);
 	context->codecs = nullptr;
@@ -830,10 +839,18 @@ BOOL rdp_client_reconnect(rdpRdp* rdp)
 	/* When the broker redirected us, rdp_client_redirect() already reloaded and reconnected the
 	 * channels (rdp_check_fds() runs it from inside rdp_client_connect()); doing it a second time
 	 * fails with CHANNEL_RC_ALREADY_OPEN and makes the whole attempt fail. RedirectionFlags can't
-	 * tell: ARM sets them during the connect without any redirection. */
+	 * tell: ARM sets them during the connect without any redirection.
+	 *
+	 * That only holds once PostConnect has run. When freerdp_connect() retries a lost connection
+	 * it has not: rdp_client_redirect() then leaves PostConnect and the channels to its caller and
+	 * freerdp_connect() leaves them to this reconnect, so they have to be done here. */
 	const BOOL redirected = rdp->redirectionCount != redirectionCount;
-	if (status && !redirected)
-		status = rdp_client_reconnect_channels(rdp, viaBroker);
+	WINPR_ASSERT(rdp->context);
+	WINPR_ASSERT(rdp->context->instance);
+	const BOOL needPostConnect =
+	    rdp->context->instance->ConnectionCallbackState == CLIENT_STATE_PRECONNECT_PASSED;
+	if (status && (!redirected || needPostConnect))
+		status = rdp_client_reconnect_channels(rdp, FALSE);
 
 	return status;
 }

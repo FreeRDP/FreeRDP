@@ -42,7 +42,7 @@ struct rdp_certificate_data
 	UINT16 port;
 	rdpCertificate* cert;
 
-	char cached_hash[MAX_PATH + 10];
+	char* cached_hash;
 	char* cached_subject;
 	char* cached_issuer;
 	char* cached_fingerprint;
@@ -61,45 +61,32 @@ static char* ensure_lowercase(char* str, size_t length)
 	return str;
 }
 
-static char* ensure_valid_charset(char* str, size_t length)
+WINPR_ATTR_MALLOC(winpr_zfree, 1)
+static char* freerdp_certificate_data_hash_(const char* hostname, UINT16 port)
 {
-	const size_t len = strnlen(str, length);
-	for (size_t x = 0; x < len; x++)
-	{
-		char cur = str[x];
-		switch (cur)
-		{
-			case ':':
-				str[x] = '.';
-				break;
-			case '/':
-			case '\\':
-				str[x] = '_';
-				break;
-			default:
-				break;
-		}
-	}
-	return str;
+	char* str = winpr_str_url_encode(hostname, strlen(hostname));
+	if (!str)
+		return nullptr;
+
+	ensure_lowercase(str, strlen(str));
+
+	char* hash = nullptr;
+	size_t len = 0;
+	winpr_asprintf(&hash, &len, "%s_%" PRIu16 ".pem", hostname, port);
+	winpr_zfree(str);
+	return hash;
 }
 
-static const char* freerdp_certificate_data_hash_(const char* hostname, UINT16 port, char* name,
-                                                  size_t length)
-{
-	(void)_snprintf(name, length, "%s_%" PRIu16 ".pem", hostname, port);
-	return ensure_lowercase(ensure_valid_charset(name, length), length);
-}
-
+WINPR_ATTR_NODISCARD
 static BOOL freerdp_certificate_data_load_cache(rdpCertificateData* data)
 {
 	BOOL rc = FALSE;
 
 	WINPR_ASSERT(data);
 
-	freerdp_certificate_data_hash_(data->hostname, data->port, data->cached_hash,
-	                               sizeof(data->cached_hash) - 1);
-	const size_t len = strnlen(data->cached_hash, sizeof(data->cached_hash));
-	if ((len == 0) || (len >= sizeof(data->cached_hash)))
+	winpr_zfree(data->cached_hash);
+	data->cached_hash = freerdp_certificate_data_hash_(data->hostname, data->port);
+	if (!data->cached_hash)
 		goto fail;
 
 	data->cached_subject = freerdp_certificate_get_subject(data->cert);
@@ -133,6 +120,7 @@ fail:
 	return rc;
 }
 
+WINPR_ATTR_MALLOC(freerdp_certificate_data_free, 1)
 static rdpCertificateData* freerdp_certificate_data_new_nocopy(const char* hostname, UINT16 port,
                                                                rdpCertificate* xcert)
 {
@@ -211,13 +199,14 @@ void freerdp_certificate_data_free(rdpCertificateData* data)
 	if (data == nullptr)
 		return;
 
-	free(data->hostname);
+	winpr_zfree(data->hostname);
 	freerdp_certificate_free(data->cert);
-	free(data->cached_subject);
-	free(data->cached_issuer);
-	free(data->cached_fingerprint);
-	free(data->cached_pem);
-	free(data->cached_pem_chain);
+	winpr_zfree(data->cached_hash);
+	winpr_zfree(data->cached_subject);
+	winpr_zfree(data->cached_issuer);
+	winpr_zfree(data->cached_fingerprint);
+	winpr_zfree(data->cached_pem);
+	winpr_zfree(data->cached_pem_chain);
 
 	free(data);
 }
@@ -305,7 +294,5 @@ const char* freerdp_certificate_data_get_hash(const rdpCertificateData* cert)
 
 char* freerdp_certificate_data_hash(const char* hostname, UINT16 port)
 {
-	char name[MAX_PATH + 10] = WINPR_C_ARRAY_INIT;
-	freerdp_certificate_data_hash_(hostname, port, name, sizeof(name));
-	return strndup(name, sizeof(name));
+	return freerdp_certificate_data_hash_(hostname, port);
 }

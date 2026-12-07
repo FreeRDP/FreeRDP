@@ -33,6 +33,7 @@
 #include <errno.h>
 
 #include <freerdp/freerdp.h>
+#include <freerdp/timer.h>
 #include <freerdp/utils/helpers.h>
 #include <freerdp/streamdump.h>
 #include <freerdp/channels/wtsvc.h>
@@ -364,7 +365,7 @@ static BOOL pf_server_post_connect(freerdp_peer* peer)
 	if (!pf_server_get_target_info(peer->context, client_settings, pdata->config))
 	{
 		PROXY_LOG_INFO(TAG, ps, "pf_server_get_target_info failed!");
-		return FALSE;
+		goto fail;
 	}
 
 	PROXY_LOG_INFO(TAG, ps, "remote target is %s:%" PRIu32 "",
@@ -372,17 +373,24 @@ static BOOL pf_server_post_connect(freerdp_peer* peer)
 	               freerdp_settings_get_uint32(client_settings, FreeRDP_ServerPort));
 
 	if (!pf_modules_run_hook(pdata->module, HOOK_TYPE_SERVER_POST_CONNECT, pdata, peer))
-		return FALSE;
+		goto fail;
 
-	/* Start a proxy's client in it's own thread */
+	/* Start a proxy's client in it's own thread. Once started, the client
+	 * thread owns the client context and releases it when the thread terminates. */
 	pdata->client_thread = CreateThread(nullptr, 0, pf_client_start, pc, 0, nullptr);
 	if (!pdata->client_thread)
 	{
 		PROXY_LOG_ERR(TAG, ps, "failed to create client thread");
-		return FALSE;
+		goto fail;
 	}
 
 	return TRUE;
+
+fail:
+	/* The client thread was never started, so the context must be released here. */
+	proxy_data_set_client_context(pdata, nullptr);
+	freerdp_client_context_free(&pc->cctx.context);
+	return FALSE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -455,16 +463,6 @@ static BOOL pf_server_receive_channel_data_hook(freerdp_peer* peer, UINT16 chann
 	proxyData* pdata = ps->pdata;
 	WINPR_ASSERT(pdata);
 
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
-
-	/*
-	 * client side is not initialized yet, call original callback.
-	 * this is probably a drdynvc message between peer and proxy server,
-	 * which doesn't need to be proxied.
-	 */
-	if (!pc)
-		goto original_cb;
-
 	{
 		const pServerStaticChannelContext* channel =
 		    HashTable_GetItemValue(ps->channelsByFrontId, &channelId64);
@@ -488,7 +486,20 @@ static BOOL pf_server_receive_channel_data_hook(freerdp_peer* peer, UINT16 chann
 				ev.data_len = size;
 				ev.flags = flags;
 				ev.total_size = totalSize;
-				return IFCALLRESULT(TRUE, pc->sendChannelData, pc, &ev);
+
+				pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+
+				/*
+				 * client side is not initialized yet, call original callback.
+				 * this is probably a drdynvc message between peer and proxy server,
+				 * which doesn't need to be proxied.
+				 */
+				if (!pc)
+					goto original_cb;
+
+				const BOOL rc = IFCALLRESULT(TRUE, pc->sendChannelData, pc, &ev);
+				proxy_data_return_client_context(pc->pdata, pc);
+				return rc;
 			}
 			case PF_CHANNEL_RESULT_DROP:
 				return TRUE;
@@ -625,6 +636,36 @@ static BOOL pf_server_initialize_peer_connection(freerdp_peer* peer, proxyData* 
 }
 
 /**
+ * Timer callback, aborts a peer that did not finish the connection sequence in time.
+ * Runs on the timer thread of the peer context.
+ */
+WINPR_ATTR_NODISCARD
+static uint64_t pf_server_handshake_timeout(rdpContext* context, WINPR_ATTR_UNUSED void* userdata,
+                                            WINPR_ATTR_UNUSED FreeRDP_TimerID timerID,
+                                            WINPR_ATTR_UNUSED uint64_t timestamp,
+                                            WINPR_ATTR_UNUSED uint64_t interval)
+{
+	pServerContext* ps = (pServerContext*)context;
+	WINPR_ASSERT(ps);
+	WINPR_ASSERT(ps->pdata);
+
+	const freerdp_peer* peer = context->peer;
+	WINPR_ASSERT(peer);
+
+	if (!peer->connected)
+	{
+		PROXY_LOG_WARN(TAG, ps, "peer %s did not finish the connection sequence in time, aborting",
+		               peer->hostname);
+
+		/* Wake up the peer thread, both in pf_server_handle_peer and in libfreerdp */
+		proxy_data_abort_connect(ps->pdata);
+		(void)freerdp_abort_connect_context(context);
+	}
+
+	return 0;
+}
+
+/**
  * Handles an incoming client connection, to be run in it's own thread.
  *
  * arg is a pointer to a freerdp_peer representing the client.
@@ -668,6 +709,18 @@ static DWORD WINAPI pf_server_handle_peer(LPVOID arg)
 	WINPR_ASSERT(client->Initialize);
 	if (!client->Initialize(client))
 		goto out_free_peer;
+
+	/* Do not let a peer hold its resources forever without finishing the connection sequence */
+	if (pdata->config->ServerHandshakeTimeout > 0)
+	{
+		const uint64_t timeoutNS = pdata->config->ServerHandshakeTimeout * 1000000ull;
+		if (freerdp_timer_add(client->context, timeoutNS, pf_server_handshake_timeout, nullptr,
+		                      false) == 0)
+		{
+			PROXY_LOG_ERR(TAG, ps, "Failed to start the handshake timeout timer");
+			goto out_free_peer;
+		}
+	}
 
 	PROXY_LOG_INFO(TAG, ps, "new connection: proxy address: %s, client address: %s",
 	               pdata->config->Host, client->hostname);

@@ -142,7 +142,7 @@ extern "C"
 	{
 		rdpContext context;
 
-		HANDLE thread;
+		HANDLE thread; /* unused since 3.34.2 */
 		BOOL activated;
 		BOOL first_frame;
 		BOOL inLobby;
@@ -252,6 +252,7 @@ extern "C"
 #else
 	    UINT32 reservedHEVC[2];
 #endif
+		UINT32 maxFrameRate; /** @since version 3.35.0 */
 	};
 
 	struct rdp_shadow_surface

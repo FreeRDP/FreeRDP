@@ -286,5 +286,5 @@ if [ $TESTS -ne 0 ]; then
   # Not available in a browser or node: waitable timers (no timerfd or
   # kqueue), named pipes (no AF_UNIX sockets), dynamic libraries and processes
   ctest --test-dir "$BUILD_BASE/freerdp-tests" --output-on-failure --timeout 300 -j "$(nproc)" \
-    -E '^(TestSynchWaitableTimer|TestSynchWaitableTimerAPC|TestPipeCreateNamedPipe|TestLibraryLoadLibrary|TestLibraryGetProcAddress|TestLibraryGetModuleFileName|TestThreadCreateProcess)$'
+    -E '^(TestSynchWaitableTimer|TestSynchWaitableTimerAPC|TestSynchWaitableTimerRearm|TestPipeCreateNamedPipe|TestLibraryLoadLibrary|TestLibraryGetProcAddress|TestLibraryGetModuleFileName|TestThreadCreateProcess)$'
 fi

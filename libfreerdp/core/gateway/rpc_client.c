@@ -44,6 +44,17 @@
 
 #define TAG FREERDP_TAG("core.gateway.rpc")
 
+/* Limit for unread data in the receive pipe, in receive windows.
+ * A peer that honours flow control fills at most one window per OUT channel, and there are two
+ * of those while a channel is recycled. Twice that only comes from a peer ignoring the window. */
+#define RPC_RECEIVE_PIPE_MAX_WINDOWS 4
+
+/* Limit for the reassembled stub data of a single (non pipe) response.
+ * alloc_hint is supplied by the peer and can not be relied on to end the reassembly.
+ * The largest [MS-TSGU] responses contain a certificate chain and a message of at most
+ * TSG_MESSAGING_MAX_MESSAGE_LENGTH WCHAR, which is far below this limit. */
+#define RPC_RESPONSE_SIZE_LIMIT (4ull * 1024ull * 1024ull)
+
 WINPR_ATTR_NODISCARD
 static const char* rpc_client_state_str(RPC_CLIENT_STATE state)
 {
@@ -181,6 +192,38 @@ int rpc_client_receive_pipe_read(RpcClient* client, BYTE* buffer, size_t length)
 	if (status > INT_MAX)
 		return -1;
 	return (int)status;
+}
+
+size_t rpc_client_receive_pipe_used(RpcClient* client)
+{
+	WINPR_ASSERT(client);
+
+	EnterCriticalSection(&(client->PipeLock));
+	const size_t used = ringbuffer_used(&(client->ReceivePipe));
+	LeaveCriticalSection(&(client->PipeLock));
+	return used;
+}
+
+BOOL rpc_client_update_receive_window(rdpRpc* rpc)
+{
+	WINPR_ASSERT(rpc);
+	WINPR_ASSERT(rpc->VirtualConnection);
+
+	const RpcOutChannel* outChannel = rpc->VirtualConnection->DefaultOutChannel;
+	WINPR_ASSERT(outChannel);
+
+	/* The window advertised to the peer is what the unread data in the receive pipe leaves of
+	 * it. Send a FlowControlAck once the peer has used up half of the window, but only if at
+	 * least half of it is free (again), so the window reopens as the pipe is drained. */
+	const UINT32 half = rpc->ReceiveWindow / 2;
+
+	if (outChannel->ReceiverAvailableWindow >= half)
+		return TRUE;
+
+	if (rpc_client_receive_pipe_used(rpc->client) > half)
+		return TRUE;
+
+	return rts_send_flow_control_ack_pdu(rpc);
 }
 
 static int rpc_client_transition_to_state(rdpRpc* rpc, RPC_CLIENT_STATE state)
@@ -398,16 +441,21 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 
 	if (header.common.ptype == PTYPE_RESPONSE)
 	{
+		/* No request is sent before the bind is complete, so there is nothing to respond to */
+		if (rpc->State < RPC_CLIENT_STATE_CONTEXT_NEGOTIATED)
+		{
+			WLog_Print(rpc->log, WLOG_ERROR, "unexpected RPC response PDU in state %s",
+			           rpc_client_state_str(rpc->State));
+			goto fail;
+		}
+
 		rpc->VirtualConnection->DefaultOutChannel->BytesReceived += header.common.frag_length;
 		rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow -=
-		    header.common.frag_length;
+		    MIN(header.common.frag_length,
+		        rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow);
 
-		if (rpc->VirtualConnection->DefaultOutChannel->ReceiverAvailableWindow <
-		    (rpc->ReceiveWindow / 2))
-		{
-			if (!rts_send_flow_control_ack_pdu(rpc))
-				goto fail;
-		}
+		if (!rpc_client_update_receive_window(rpc))
+			goto fail;
 
 		if (!rpc_get_stub_data_info(rpc, &header, &StubOffset, &StubLength))
 		{
@@ -469,6 +517,17 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 		{
 			const rpcconn_response_hdr_t* response =
 			    (const rpcconn_response_hdr_t*)&header.response;
+			const size_t used = Stream_GetPosition(pdu->s);
+
+			if ((StubLength > RPC_RESPONSE_SIZE_LIMIT) ||
+			    (used > RPC_RESPONSE_SIZE_LIMIT - StubLength))
+			{
+				WLog_Print(rpc->log, WLOG_ERROR,
+				           "RPC response for call_id %" PRIu32 " too large! (limit %llu bytes)",
+				           rpc->StubCallId, RPC_RESPONSE_SIZE_LIMIT);
+				goto fail;
+			}
+
 			if (!Stream_EnsureRemainingCapacity(pdu->s, StubLength))
 				goto fail;
 
@@ -502,6 +561,17 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 				goto fail;
 			if (!Stream_SetPosition(fragment, StubOffset))
 				goto fail;
+
+			const size_t unread = rpc_client_receive_pipe_used(rpc->client);
+			if (unread / RPC_RECEIVE_PIPE_MAX_WINDOWS >= rpc->ReceiveWindow)
+			{
+				WLog_Print(rpc->log, WLOG_ERROR,
+				           "peer ignores the receive window of %" PRIu32 " bytes, %" PRIuz
+				           " bytes are still unread",
+				           rpc->ReceiveWindow, unread);
+				goto fail;
+			}
+
 			if (rpc_client_receive_pipe_write(rpc->client, Stream_ConstPointer(fragment),
 			                                  StubLength) < 0)
 				goto fail;
@@ -1270,7 +1340,8 @@ static BOOL rpc_client_resolve_gateway(rdpSettings* settings, char** host, UINT1
 			return FALSE;
 
 		*host = freerdp_tcp_address_to_string(
-		    WINPR_PACKED_ALIGN_CAST(const struct sockaddr_storage*, result->ai_addr), nullptr);
+		    WINPR_PACKED_ALIGN_CAST(const struct sockaddr_storage*, result->ai_addr), nullptr,
+		    nullptr, 0);
 		freeaddrinfo(result);
 		return TRUE;
 	}
@@ -1303,6 +1374,10 @@ RpcClient* rpc_client_new(rdpContext* context, UINT32 max_recv_frag)
 
 	if (!client)
 		return nullptr;
+
+	client->http = http_context_new();
+	if (!client->http)
+		goto fail;
 
 	if (!rpc_client_resolve_gateway(context->settings, &client->host, &client->port,
 	                                &client->isProxy))
@@ -1361,6 +1436,7 @@ void rpc_client_free(RpcClient* client)
 		return;
 
 	free(client->host);
+	http_context_free(client->http);
 
 	if (client->ReceiveFragment)
 		Stream_Free(client->ReceiveFragment, TRUE);

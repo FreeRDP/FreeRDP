@@ -60,9 +60,6 @@ static UINT xf_OutputUpdate(xfContext* xfc, xfGfxSurface* surface)
 	surfaceRect.top = 0;
 	surfaceRect.right = WINPR_ASSERTING_INT_CAST(UINT16, surface->gdi.mappedWidth);
 	surfaceRect.bottom = WINPR_ASSERTING_INT_CAST(UINT16, surface->gdi.mappedHeight);
-	LogDynAndXSetClipMask(xfc->log, xfc->display, xfc->gc, None);
-	LogDynAndXSetFunction(xfc->log, xfc->display, xfc->gc, GXcopy);
-	LogDynAndXSetFillStyle(xfc->log, xfc->display, xfc->gc, FillSolid);
 	if (!region16_intersect_rect(&(surface->gdi.invalidRegion), &(surface->gdi.invalidRegion),
 	                             &surfaceRect))
 		return ERROR_INTERNAL_ERROR;
@@ -76,6 +73,9 @@ static UINT xf_OutputUpdate(xfContext* xfc, xfGfxSurface* surface)
 		return CHANNEL_RC_OK;
 
 	xf_lock_x11(xfc);
+	LogDynAndXSetClipMask(xfc->log, xfc->display, xfc->gc, None);
+	LogDynAndXSetFunction(xfc->log, xfc->display, xfc->gc, GXcopy);
+	LogDynAndXSetFillStyle(xfc->log, xfc->display, xfc->gc, FillSolid);
 	for (UINT32 x = 0; x < nbRects; x++)
 	{
 		const RECTANGLE_16* rect = &rects[x];
@@ -578,17 +578,12 @@ static UINT xf_UpdateWindowFromSurface(RdpgfxClientContext* context, gdiGfxSurfa
 
 void xf_graphics_pipeline_init(xfContext* xfc, RdpgfxClientContext* gfx)
 {
-	rdpGdi* gdi = nullptr;
 	const rdpSettings* settings = nullptr;
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(gfx);
 
 	settings = xfc->common.context.settings;
 	WINPR_ASSERT(settings);
-
-	gdi = xfc->common.context.gdi;
-
-	gdi_graphics_pipeline_init(gdi, gfx);
 
 	if (!freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 	{
@@ -605,10 +600,8 @@ void xf_graphics_pipeline_init(xfContext* xfc, RdpgfxClientContext* gfx)
 	gfx->UpdateWindowFromSurface = xf_UpdateWindowFromSurface;
 }
 
-void xf_graphics_pipeline_uninit(xfContext* xfc, RdpgfxClientContext* gfx)
+void xf_graphics_pipeline_uninit(WINPR_ATTR_UNUSED xfContext* xfc,
+                                 WINPR_ATTR_UNUSED RdpgfxClientContext* gfx)
 {
 	WINPR_ASSERT(xfc);
-
-	rdpGdi* gdi = xfc->common.context.gdi;
-	gdi_graphics_pipeline_uninit(gdi, gfx);
 }

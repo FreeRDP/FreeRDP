@@ -17,6 +17,8 @@
  * limitations under the License.
  */
 #include <algorithm>
+#include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -331,8 +333,65 @@ bool SdlRailWindow::takeWmOverride(SDL_Rect& outer)
 	return true;
 }
 
+/* True if no two rects share a pixel. Sweeps from top to bottom, the rects crossing the current
+ * row kept by their left edge. */
+[[nodiscard]]
+static bool rectsAreDisjoint(const std::vector<SDL_Rect>& rects)
+{
+	struct Edge
+	{
+		int y;
+		bool top;
+		const SDL_Rect* rect;
+	};
+	std::vector<Edge> edges;
+	edges.reserve(rects.size() * 2);
+	for (const auto& r : rects)
+	{
+		if (SDL_RectEmpty(&r))
+			continue;
+		edges.push_back({ r.y, true, &r });
+		edges.push_back({ r.y + r.h, false, &r });
+	}
+	/* A rect ends before the one below it starts. */
+	std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b)
+	          { return (a.y != b.y) ? (a.y < b.y) : (!a.top && b.top); });
+
+	std::map<int, int> row; /* left -> right */
+	for (const auto& e : edges)
+	{
+		const int left = e.rect->x;
+		const int right = e.rect->x + e.rect->w;
+		if (!e.top)
+		{
+			row.erase(left);
+			continue;
+		}
+		const auto next = row.lower_bound(left);
+		if ((next != row.end()) && (next->first < right))
+			return false;
+		if ((next != row.begin()) && (std::prev(next)->second > left))
+			return false;
+		row.emplace_hint(next, left, right);
+	}
+	return true;
+}
+
 void SdlRailWindow::setVisibilityRects(std::vector<SDL_Rect> rects)
 {
+	/* The rects of a region do not overlap and painting relies on that: each rect is blitted on
+	 * its own, so overlapping ones cost their number times the window area per frame. */
+	if (!rectsAreDisjoint(rects))
+	{
+		SDL_Rect extents{};
+		for (const auto& r : rects)
+		{
+			SDL_Rect u{};
+			if (SDL_GetRectUnion(&extents, &r, &u))
+				extents = u;
+		}
+		rects.assign(1, extents);
+	}
 	std::unique_lock lock(_gfxLock);
 	_visRects = std::move(rects);
 	_visDirty = true;
@@ -389,6 +448,60 @@ SDL_Rect SdlRailWindow::frameMargins() const
 {
 	std::unique_lock lock(_gfxLock);
 	return _frameMargins;
+}
+
+/* The server places a ClientWindowMove rect as the full window rect, invisible frame
+ * included, but sends that frame as margins only for windows with a sizing frame. */
+SDL_Rect SdlRailWindow::moveFrame(const SDL_Rect& sessionMargins) const
+{
+	std::unique_lock lock(_gfxLock);
+	if ((_style & WS_THICKFRAME) != 0)
+		return _frameMargins;
+	if (_moveFrameKnown)
+		return _moveFrame;
+	/* The style has no WS_CAPTION bits: a system menu stands for the caption, which usually
+	 * comes with the frame of resizable windows. learnMoveFrame checks. */
+	if ((_style & WS_SYSMENU) != 0)
+		return sessionMargins;
+	return {};
+}
+
+void SdlRailWindow::noteMoveSent(const SDL_Rect& sent, const SDL_Rect& frame, bool correction)
+{
+	std::unique_lock lock(_gfxLock);
+	/* The server may still be placing the window itself: look at a few answers. */
+	_sentAnswers = ((_style & WS_THICKFRAME) == 0) ? 3 : 0;
+	_sentMove = sent;
+	_sentFrame = frame;
+	_sentCorrection = correction;
+}
+
+/* The answer to a ClientWindowMove is the visible rect: the difference is the frame.
+ * True if the window has to be sent again, as intended, with that frame. */
+bool SdlRailWindow::learnMoveFrame(const SDL_Rect& answer, SDL_Rect& intended)
+{
+	static constexpr int kMaxFrame = 64;
+	std::unique_lock lock(_gfxLock);
+	if (_sentAnswers == 0)
+		return false;
+	_sentAnswers--;
+	const SDL_Rect& s = _sentMove;
+	const int right = s.x + s.w - answer.x - answer.w;
+	const int bottom = s.y + s.h - answer.y - answer.h;
+	const SDL_Rect f = { answer.x - s.x, answer.y - s.y, right, bottom };
+	/* Same left and right, not deeper at the top: anything else moved or sized the window. */
+	const bool frame = (f.x >= 0) && (f.x == f.w) && (f.x <= kMaxFrame) && (f.y >= 0) &&
+	                   (f.y <= f.h) && (f.h <= kMaxFrame);
+	if (!frame)
+		return false;
+	_sentAnswers = 0;
+	_moveFrame = f;
+	_moveFrameKnown = true;
+	if (_sentCorrection || SDL_RectsEqual(&f, &_sentFrame))
+		return false;
+	const SDL_Rect& sf = _sentFrame;
+	intended = { s.x + sf.x, s.y + sf.y, s.w - sf.x - sf.w, s.h - sf.y - sf.h };
+	return true;
 }
 
 bool SdlRailWindow::takeUnconfirmedReport(SDL_Rect& rect)
@@ -771,7 +884,7 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 	else
 	{
 		/* Transparent hides the band ring; a native frame needs a framed window. */
-		Uint32 flags = SDL_WINDOW_HIDDEN;
+		Uint32 flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 		if (_isPopup || (caps.band != RailBandMechanism::NativeFrame))
 			flags |= SDL_WINDOW_BORDERLESS;
 		if (caps.supportsTransparentWindows)

@@ -134,10 +134,34 @@ UINT cliprdr_process_format_list(cliprdrPlugin* cliprdr, wStream* s, UINT32 data
 		goto error_out;
 
 	{
+		const UINT32 checkMask = CLIPRDR_FLAG_REMOTE_TO_LOCAL | CLIPRDR_FLAG_REMOTE_TO_LOCAL_FILES;
 		const UINT32 mask = freerdp_settings_get_uint32(context->rdpcontext->settings,
 		                                                FreeRDP_ClipboardFeatureMask);
-		filteredFormatList = cliprdr_filter_format_list(
-		    &formatList, mask, CLIPRDR_FLAG_REMOTE_TO_LOCAL | CLIPRDR_FLAG_REMOTE_TO_LOCAL_FILES);
+		filteredFormatList = cliprdr_filter_format_list(&formatList, mask, checkMask);
+
+		/* A format list makes the client replace the local clipboard, an empty one clears it.
+		 * Only forward an empty list if the server sent it that way and remote -> local is
+		 * enabled, never one that was emptied by our filter.
+		 * The server still expects a response, so acknowledge the list here. */
+		if (((mask & checkMask) == 0) ||
+		    ((formatList.numFormats != 0) && (filteredFormatList.numFormats == 0)))
+		{
+			const CLIPRDR_FORMAT_LIST_RESPONSE formatListResponse = { .common.msgType =
+				                                                          CB_FORMAT_LIST_RESPONSE,
+				                                                      .common.msgFlags =
+				                                                          CB_RESPONSE_OK,
+				                                                      .common.dataLen = 0 };
+
+			WLog_Print(cliprdr->log, WLOG_DEBUG,
+			           "ServerFormatList: remote -> local copy disabled for all %" PRIu32
+			           " formats, ignoring",
+			           formatList.numFormats);
+			IFCALLRET(context->ClientFormatListResponse, error, context, &formatListResponse);
+			if (error)
+				WLog_Print(cliprdr->log, WLOG_ERROR,
+				           "ClientFormatListResponse failed with error %" PRIu32 "!", error);
+			goto error_out;
+		}
 	}
 
 	if (filteredFormatList.numFormats != 0)

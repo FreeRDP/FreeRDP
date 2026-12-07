@@ -20,6 +20,7 @@ set(SRCS
     win_wasapi.c
     win_wasapi.h
     win_wds.h
+    win_wds_port.h
 )
 if(WITH_SHADOW_WIN_DXGI)
   add_compile_definitions(WITH_DXGI_1_2)

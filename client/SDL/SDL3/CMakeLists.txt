@@ -29,12 +29,14 @@ set(SRCS
     sdl_utils.hpp
     sdl_input.cpp
     sdl_input.hpp
+    sdl_input_mapping.hpp
     sdl_touch.cpp
     sdl_touch.hpp
     sdl_pointer.cpp
     sdl_pointer.hpp
     sdl_disp.cpp
     sdl_disp.hpp
+    sdl_display_offsets.hpp
     sdl_monitor.cpp
     sdl_monitor.hpp
     sdl_freerdp.hpp
@@ -43,8 +45,13 @@ set(SRCS
     sdl_channels.cpp
     sdl_window.hpp
     sdl_window.cpp
+    sdl_overlay.hpp
+    sdl_overlay.cpp
+    sdl_overlay_model.hpp
+    sdl_overlay_model.cpp
     sdl_clip.hpp
     sdl_clip.cpp
+    sdl_clip_format_selection.hpp
     sdl_web_clip_offers.hpp
     sdl_context.hpp
     sdl_context.cpp
@@ -191,5 +198,25 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/sdl_config.hpp.in ${CMAKE_CURRENT_BIN
 
 installwithrpath(TARGETS ${MODULE_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT client)
 install_freerdp_desktop("${MODULE_NAME}" "${SDL_CLIENT_UUID}")
+
+if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
+  add_executable(TestSDLDisplayOffsets test/TestSDLDisplayOffsets.cpp)
+  target_link_libraries(TestSDLDisplayOffsets PRIVATE freerdp SDL3::Headers)
+  set_target_properties(TestSDLDisplayOffsets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLDisplayOffsets COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLDisplayOffsets)
+  set_property(TARGET TestSDLDisplayOffsets PROPERTY FOLDER "FreeRDP/Client/Test")
+
+  add_executable(TestSDLClipFormatSelection test/TestSDLClipFormatSelection.cpp)
+  target_link_libraries(TestSDLClipFormatSelection PRIVATE winpr)
+  set_target_properties(TestSDLClipFormatSelection PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLClipFormatSelection COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLClipFormatSelection)
+  set_property(TARGET TestSDLClipFormatSelection PROPERTY FOLDER "FreeRDP/Client/Test")
+
+  add_executable(TestSDLInputMapping test/TestSDLInputMapping.cpp)
+  target_link_libraries(TestSDLInputMapping PRIVATE SDL3::Headers)
+  set_target_properties(TestSDLInputMapping PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLInputMapping COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLInputMapping)
+  set_property(TARGET TestSDLInputMapping PROPERTY FOLDER "FreeRDP/Client/Test")
+endif()
 
 add_subdirectory(man)

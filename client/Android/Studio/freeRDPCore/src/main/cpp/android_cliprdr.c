@@ -28,10 +28,44 @@
 
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
+#include <freerdp/log.h>
 
 #include "android_cliprdr.h"
 #include "android_jni_utils.h"
 #include "android_jni_callback.h"
+
+#define TAG CLIENT_TAG("android")
+
+static const char mime_ms_html[] = "HTML Format";
+static const char mime_html[] = "text/html";
+
+static BOOL android_cliprdr_is_html(const CLIPRDR_FORMAT* format)
+{
+	return format && format->formatName && (strcmp(format->formatName, mime_ms_html) == 0);
+}
+
+/* the clipboard holds one format, so a local HTML copy is kept beside it */
+static BYTE* android_cliprdr_get_local_html(androidContext* afc, UINT32* size)
+{
+	WINPR_ASSERT(afc);
+	WINPR_ASSERT(size);
+
+	*size = 0;
+	if (!afc->localHtml || (afc->localHtmlLength > UINT32_MAX - 2))
+		return nullptr;
+
+	wClipboard* clipboard = ClipboardCreate();
+	if (!clipboard)
+		return nullptr;
+
+	BYTE* data = nullptr;
+	const UINT32 htmlId = ClipboardRegisterFormat(clipboard, mime_html);
+	if (ClipboardSetData(clipboard, htmlId, afc->localHtml, (UINT32)afc->localHtmlLength))
+		data = (BYTE*)ClipboardGetData(clipboard, ClipboardRegisterFormat(clipboard, mime_ms_html),
+		                               size);
+	ClipboardDestroy(clipboard);
+	return data;
+}
 
 static void android_cliprdr_free_formats(CLIPRDR_FORMAT* formats, UINT32 numFormats)
 {
@@ -63,11 +97,15 @@ UINT android_cliprdr_send_client_format_list(CliprdrClientContext* cliprdr)
 		return ERROR_INVALID_PARAMETER;
 
 	pFormatIds = nullptr;
+	ClipboardLock(afc->clipboard);
 	numFormats = ClipboardGetFormatIds(afc->clipboard, &pFormatIds);
-	formats = (CLIPRDR_FORMAT*)calloc(numFormats, sizeof(CLIPRDR_FORMAT));
+	formats = (CLIPRDR_FORMAT*)calloc(numFormats + 1ull, sizeof(CLIPRDR_FORMAT));
 
 	if (!formats)
+	{
+		ClipboardUnlock(afc->clipboard);
 		goto fail;
+	}
 
 	for (UINT32 index = 0; index < numFormats; index++)
 	{
@@ -81,9 +119,33 @@ UINT android_cliprdr_send_client_format_list(CliprdrClientContext* cliprdr)
 			formats[index].formatName = _strdup(formatName);
 
 			if (!formats[index].formatName)
+			{
+				ClipboardUnlock(afc->clipboard);
 				goto fail;
+			}
 		}
 	}
+
+	if (afc->localHtml)
+	{
+		const UINT32 htmlId = ClipboardRegisterFormat(afc->clipboard, mime_ms_html);
+		BOOL listed = FALSE;
+		for (UINT32 index = 0; index < numFormats; index++)
+			listed |= (formats[index].formatId == htmlId);
+
+		if (!listed)
+		{
+			formats[numFormats].formatId = htmlId;
+			formats[numFormats].formatName = _strdup(mime_ms_html);
+			if (!formats[numFormats].formatName)
+			{
+				ClipboardUnlock(afc->clipboard);
+				goto fail;
+			}
+			numFormats++;
+		}
+	}
+	ClipboardUnlock(afc->clipboard);
 
 	formatList.common.msgFlags = 0;
 	formatList.numFormats = numFormats;
@@ -272,28 +334,38 @@ static UINT android_cliprdr_server_format_list(CliprdrClientContext* cliprdr,
 	if ((rc = android_cliprdr_send_client_format_list_response(cliprdr, TRUE)) != CHANNEL_RC_OK)
 		return rc;
 
-	/* Text formats take priority over image formats. Request the best available text format
-	 * first; if none is found, fall back to image. */
+	free(afc->remoteHtml);
+	afc->remoteHtml = nullptr;
+	afc->textAfterHtml = 0;
+
+	ClipboardLock(afc->clipboard);
+	free(afc->localHtml);
+	afc->localHtml = nullptr;
+	afc->localHtmlLength = 0;
+	ClipboardUnlock(afc->clipboard);
+
+	/* Text formats take priority over image formats, HTML is fetched before the text. */
+	UINT32 textId = 0;
+	const CLIPRDR_FORMAT* html = nullptr;
 	for (UINT32 index = 0; index < afc->numServerFormats; index++)
 	{
 		format = &(afc->serverFormats[index]);
 
 		if (format->formatId == CF_UNICODETEXT)
-		{
-			if ((rc = android_cliprdr_send_client_format_data_request(cliprdr, CF_UNICODETEXT)) !=
-			    CHANNEL_RC_OK)
-				return rc;
+			textId = CF_UNICODETEXT;
+		else if ((format->formatId == CF_TEXT) && (textId == 0))
+			textId = CF_TEXT;
+		else if (android_cliprdr_is_html(format))
+			html = format;
+	}
 
-			return CHANNEL_RC_OK;
-		}
-		else if (format->formatId == CF_TEXT)
-		{
-			if ((rc = android_cliprdr_send_client_format_data_request(cliprdr, CF_TEXT)) !=
-			    CHANNEL_RC_OK)
-				return rc;
+	if (textId != 0)
+	{
+		if (!html)
+			return android_cliprdr_send_client_format_data_request(cliprdr, textId);
 
-			return CHANNEL_RC_OK;
-		}
+		afc->textAfterHtml = textId;
+		return android_cliprdr_send_client_format_data_request(cliprdr, html->formatId);
 	}
 
 	/* No text format found — request the first available image format. */
@@ -383,7 +455,12 @@ android_cliprdr_server_format_data_request(CliprdrClientContext* cliprdr,
 		return ERROR_INVALID_PARAMETER;
 
 	formatId = formatDataRequest->requestedFormatId;
-	data = (BYTE*)ClipboardGetData(afc->clipboard, formatId, &size);
+	ClipboardLock(afc->clipboard);
+	if (afc->localHtml && (formatId == ClipboardRegisterFormat(afc->clipboard, mime_ms_html)))
+		data = android_cliprdr_get_local_html(afc, &size);
+	else
+		data = (BYTE*)ClipboardGetData(afc->clipboard, formatId, &size);
+	ClipboardUnlock(afc->clipboard);
 	response.common.msgFlags = CB_RESPONSE_OK;
 	response.common.dataLen = size;
 	response.requestedFormatData = data;
@@ -436,13 +513,46 @@ android_cliprdr_server_format_data_response(CliprdrClientContext* cliprdr,
 		return ERROR_INTERNAL_ERROR;
 	}
 
-	UINT32 formatId = format->formatId;
-	if (format->formatName)
-		formatId = ClipboardRegisterFormat(afc->clipboard, format->formatName);
-
 	uint32_t size = formatDataResponse->common.dataLen;
 
-	if (!ClipboardSetData(afc->clipboard, formatId, formatDataResponse->requestedFormatData, size))
+	if (android_cliprdr_is_html(format))
+	{
+		if ((formatDataResponse->common.msgFlags & CB_RESPONSE_OK) != 0)
+		{
+			ClipboardLock(afc->clipboard);
+			const UINT32 msHtmlId = ClipboardRegisterFormat(afc->clipboard, mime_ms_html);
+			if (ClipboardSetData(afc->clipboard, msHtmlId, formatDataResponse->requestedFormatData,
+			                     size))
+			{
+				UINT32 htmlSize = 0;
+				BYTE* html = (BYTE*)ClipboardGetData(
+				    afc->clipboard, ClipboardRegisterFormat(afc->clipboard, mime_html), &htmlSize);
+				if (html)
+				{
+					afc->remoteHtml = calloc(htmlSize + 1ull, sizeof(char));
+					if (afc->remoteHtml)
+						memcpy(afc->remoteHtml, html, htmlSize);
+				}
+				free(html);
+			}
+			ClipboardUnlock(afc->clipboard);
+		}
+
+		const UINT32 textId = afc->textAfterHtml;
+		afc->textAfterHtml = 0;
+		if (textId != 0)
+			return android_cliprdr_send_client_format_data_request(cliprdr, textId);
+		if (!SetEvent(afc->clipboardRequestEvent))
+			WLog_WARN(TAG, "SetEvent failed");
+		return CHANNEL_RC_OK;
+	}
+
+	ClipboardLock(afc->clipboard);
+	const UINT32 formatId = format->formatId;
+	const BOOL set =
+	    ClipboardSetData(afc->clipboard, formatId, formatDataResponse->requestedFormatData, size);
+	ClipboardUnlock(afc->clipboard);
+	if (!set)
 		return ERROR_INTERNAL_ERROR;
 
 	(void)SetEvent(afc->clipboardRequestEvent);
@@ -453,16 +563,30 @@ android_cliprdr_server_format_data_response(CliprdrClientContext* cliprdr,
 		case CF_UNICODETEXT:
 		{
 			JNIEnv* env = nullptr;
+			ClipboardLock(afc->clipboard);
 			UINT32 plainFormatId =
 			    ClipboardRegisterFormat(afc->clipboard, "text/plain;charset=utf-8");
 			char* data = (char*)ClipboardGetData(afc->clipboard, plainFormatId, &size);
+			ClipboardUnlock(afc->clipboard);
 			if (!data)
 				break;
 			jboolean attached = jni_attach_thread(&env);
 			size = strnlen(data, size);
 			jstring jdata = jniNewStringUTF(env, data, size);
-			freerdp_callback("OnRemoteClipboardChanged", "(JLjava/lang/String;)V", (jlong)instance,
-			                 jdata);
+			if (afc->remoteHtml)
+			{
+				const size_t htmlLength = strnlen(afc->remoteHtml, INT32_MAX);
+				jstring jhtml = jniNewStringUTF(env, afc->remoteHtml, (int)htmlLength);
+				freerdp_callback("OnRemoteClipboardHtmlChanged",
+				                 "(JLjava/lang/String;Ljava/lang/String;)V", (jlong)instance, jdata,
+				                 jhtml);
+				(*env)->DeleteLocalRef(env, jhtml);
+				free(afc->remoteHtml);
+				afc->remoteHtml = nullptr;
+			}
+			else
+				freerdp_callback("OnRemoteClipboardChanged", "(JLjava/lang/String;)V",
+				                 (jlong)instance, jdata);
 			(*env)->DeleteLocalRef(env, jdata);
 			free(data);
 
@@ -473,8 +597,10 @@ android_cliprdr_server_format_data_response(CliprdrClientContext* cliprdr,
 		case CF_DIB:
 		case CF_DIBV5:
 		{
+			ClipboardLock(afc->clipboard);
 			UINT32 pngFormatId = ClipboardRegisterFormat(afc->clipboard, "image/png");
 			BYTE* pngData = (BYTE*)ClipboardGetData(afc->clipboard, pngFormatId, &size);
+			ClipboardUnlock(afc->clipboard);
 
 			if (pngData)
 			{
@@ -574,7 +700,15 @@ BOOL android_cliprdr_uninit(androidContext* afc, CliprdrClientContext* cliprdr)
 
 	cliprdr->custom = nullptr;
 	afc->cliprdr = nullptr;
+	afc->clipboardSync = FALSE;
+	free(afc->localHtml);
+	afc->localHtml = nullptr;
+	afc->localHtmlLength = 0;
+	free(afc->remoteHtml);
+	afc->remoteHtml = nullptr;
+	afc->textAfterHtml = 0;
 	ClipboardDestroy(afc->clipboard);
+	afc->clipboard = nullptr;
 	(void)CloseHandle(afc->clipboardRequestEvent);
 	return TRUE;
 }

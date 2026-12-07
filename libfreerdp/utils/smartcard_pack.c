@@ -1959,6 +1959,9 @@ LONG smartcard_pack_redir_scard_context(WINPR_ATTR_UNUSED wLog* log, wStream* s,
 	const UINT32 pbContextNdrPtr = 0x00020000 + *index * 4;
 
 	WINPR_ASSERT(context);
+	if (!Stream_EnsureRemainingCapacity(s, 8))
+		return SCARD_E_NO_MEMORY;
+
 	if (context->cbContext != 0)
 	{
 		Stream_Write_UINT32(s, context->cbContext); /* cbContext (4 bytes) */
@@ -2018,6 +2021,12 @@ LONG smartcard_pack_redir_scard_context_ref(WINPR_ATTR_UNUSED wLog* log, wStream
 	if (context->cbContext == 0)
 		return SCARD_S_SUCCESS;
 
+	if (context->cbContext > sizeof(context->pbContext))
+		return SCARD_E_INVALID_PARAMETER;
+
+	if (!Stream_EnsureRemainingCapacity(s, 4ull + context->cbContext))
+		return SCARD_E_NO_MEMORY;
+
 	Stream_Write_UINT32(s, context->cbContext); /* Length (4 bytes) */
 	Stream_Write(s, &(context->pbContext), context->cbContext);
 
@@ -2060,6 +2069,9 @@ LONG smartcard_pack_redir_scard_handle(WINPR_ATTR_UNUSED wLog* log, wStream* s,
 	const UINT32 pbContextNdrPtr = 0x00020000 + *index * 4;
 
 	WINPR_ASSERT(handle);
+	if (!Stream_EnsureRemainingCapacity(s, 8))
+		return SCARD_E_NO_MEMORY;
+
 	if (handle->cbHandle != 0)
 	{
 		Stream_Write_UINT32(s, handle->cbHandle); /* cbContext (4 bytes) */
@@ -2116,6 +2128,12 @@ LONG smartcard_pack_redir_scard_handle_ref(WINPR_ATTR_UNUSED wLog* log, wStream*
 
 	if (handle->cbHandle == 0)
 		return SCARD_S_SUCCESS;
+
+	if (handle->cbHandle > sizeof(handle->pbHandle))
+		return SCARD_E_INVALID_PARAMETER;
+
+	if (!Stream_EnsureRemainingCapacity(s, 4ull + handle->cbHandle))
+		return SCARD_E_NO_MEMORY;
 
 	Stream_Write_UINT32(s, handle->cbHandle); /* Length (4 bytes) */
 	Stream_Write(s, &(handle->pbHandle), handle->cbHandle);
@@ -2204,9 +2222,12 @@ LONG smartcard_unpack_context_call(wStream* s, Context_Call* call, const char* n
 	status = smartcard_unpack_redir_scard_context_ref(log, s, pbContextNdrPtr,
 	                                                  &(call->handles.hContext));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_context_ref failed with error %" PRId32 "",
 		           status);
+		return status;
+	}
 
 	smartcard_trace_context_call(log, call, name);
 	return status;
@@ -2480,9 +2501,12 @@ LONG smartcard_unpack_connect_a_call(wStream* s, ConnectA_Call* call)
 	status = smartcard_unpack_redir_scard_context_ref(log, s, pbContextNdrPtr,
 	                                                  &(call->Common.handles.hContext));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_context_ref failed with error %" PRId32 "",
 		           status);
+		return status;
+	}
 
 	smartcard_trace_connect_a_call(log, call);
 	return status;
@@ -2516,9 +2540,12 @@ LONG smartcard_unpack_connect_w_call(wStream* s, ConnectW_Call* call)
 	status = smartcard_unpack_redir_scard_context_ref(log, s, pbContextNdrPtr,
 	                                                  &(call->Common.handles.hContext));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_context_ref failed with error %" PRId32 "",
 		           status);
+		return status;
+	}
 
 	smartcard_trace_connect_w_call(log, call);
 	return status;
@@ -2586,8 +2613,11 @@ LONG smartcard_unpack_reconnect_call(wStream* s, Reconnect_Call* call)
 
 	status = smartcard_unpack_redir_scard_handle_ref(log, s, &(call->handles.hCard));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_handle_ref failed with error %" PRId32 "", status);
+		return status;
+	}
 
 	smartcard_trace_reconnect_call(log, call);
 	return status;
@@ -3084,6 +3114,9 @@ LONG smartcard_pack_state_return(wStream* s, const State_Return* ret)
 		cbAtrLen = 0;
 	if (cbAtrLen == SCARD_AUTOALLOCATE)
 		cbAtrLen = 0;
+
+	if (!Stream_EnsureRemainingCapacity(s, 12))
+		return SCARD_E_NO_MEMORY;
 
 	Stream_Write_UINT32(s, ret->dwState);    /* dwState (4 bytes) */
 	Stream_Write_UINT32(s, ret->dwProtocol); /* dwProtocol (4 bytes) */
@@ -4428,8 +4461,11 @@ LONG smartcard_unpack_get_transmit_count_call(wStream* s, GetTransmitCount_Call*
 
 	status = smartcard_unpack_redir_scard_handle_ref(log, s, &(call->handles.hCard));
 	if (status != SCARD_S_SUCCESS)
+	{
 		WLog_Print(log, WLOG_ERROR,
 		           "smartcard_unpack_redir_scard_handle_ref failed with error %" PRId32 "", status);
+		return status;
+	}
 
 	smartcard_trace_get_transmit_count_call(log, call);
 	return status;
@@ -4942,6 +4978,9 @@ LONG smartcard_pack_control_call(wStream* s, const Control_Call* call)
 	if (!smartcard_ndr_pointer_write(s, &index, call->cbInBufferSize))
 		return SCARD_E_NO_MEMORY;
 
+	if (!Stream_EnsureRemainingCapacity(s, 8))
+		return SCARD_E_NO_MEMORY;
+
 	Stream_Write_INT32(s, call->fpvOutBufferIsNULL);
 	Stream_Write_UINT32(s, call->cbOutBufferSize);
 
@@ -5147,11 +5186,13 @@ LONG smartcard_unpack_get_status_change_return(wStream* s, GetStatusChange_Retur
 	UINT32 index = 0;
 	UINT32 ndrPtr = 0;
 
+	ret->cReaders = 0;
+	ret->rgReaderStates = nullptr;
 	if (!Stream_CheckAndLogRequiredLengthWLog(log, s, 4))
 		return STATUS_BUFFER_TOO_SMALL;
 
-	Stream_Read_UINT32(s, ret->cReaders);
-	if (ret->cReaders > 10)
+	const UINT32 cReaders = Stream_Get_UINT32(s);
+	if (cReaders > 10)
 	{
 		WLog_Print(log, WLOG_ERROR,
 		           "2.2.3.5 LocateCards_Return and GetStatusChange_Return cReaders(%" PRIu32
@@ -5163,15 +5204,23 @@ LONG smartcard_unpack_get_status_change_return(wStream* s, GetStatusChange_Retur
 	if (!smartcard_ndr_pointer_read(log, s, &index, &ndrPtr))
 		return ERROR_INVALID_DATA;
 
-	if (ndrPtr && ret->cReaders > 0)
+	if ((cReaders > 0) && !ndrPtr)
+	{
+		WLog_Print(log, WLOG_WARN,
+		           "GetStatusChange_Return rgReaderStatesNdrPtr (0x%08" PRIX32
+		           ") and cReaders (0x%08" PRIX32 ") inconsistency",
+		           ndrPtr, cReaders);
+		return SCARD_E_INVALID_VALUE;
+	}
+
+	if (ndrPtr)
 	{
 		LONG status =
 		    smartcard_ndr_read_state(log, s, &ret->rgReaderStates, ret->cReaders, NDR_PTR_SIMPLE);
 		if (status != SCARD_S_SUCCESS)
 			return status;
+		ret->cReaders = cReaders;
 	}
-	else
-		ret->rgReaderStates = nullptr;
 
 	smartcard_trace_get_status_change_return(log, ret, unicode);
 	return SCARD_S_SUCCESS;

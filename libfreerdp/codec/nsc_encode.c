@@ -64,7 +64,11 @@ static BOOL nsc_context_initialize_encode(NSC_CONTEXT* WINPR_RESTRICT context)
 	const UINT32 tempWidth = ROUND_UP_TO(context->width, 8);
 	const UINT32 tempHeight = ROUND_UP_TO(context->height, 2);
 	/* The maximum length a decoded plane can reach in all cases */
-	const UINT32 length = tempWidth * tempHeight + 16;
+	const UINT64 size = 1ull * tempWidth * tempHeight + 16;
+	if (size > UINT32_MAX)
+		return FALSE;
+
+	const UINT32 length = (UINT32)size;
 
 	if (length > context->priv->PlaneBuffersLength)
 	{
@@ -120,6 +124,17 @@ static BOOL nsc_encode_argb_to_aycocg(NSC_CONTEXT* WINPR_RESTRICT context,
 	UINT16 tempWidth = ROUND_UP_TO(context->width, 8);
 	const UINT16 rw = (context->ChromaSubsamplingLevel ? tempWidth : context->width);
 	const BYTE ccl = WINPR_ASSERTING_INT_CAST(BYTE, context->ColorLossLevel);
+
+	switch (context->format)
+	{
+		case PIXEL_FORMAT_A4:
+		case PIXEL_FORMAT_RGB8:
+			if (!context->palette)
+				return FALSE;
+			break;
+		default:
+			break;
+	}
 
 	for (; y < context->height; y++)
 	{

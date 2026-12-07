@@ -412,12 +412,11 @@ int shadow_server_parse_command_line(rdpShadowServer* server, int argc, char** a
 
 		CommandLineSwitchStart(arg) CommandLineSwitchCase(arg, "port")
 		{
-			long val = strtol(arg->Value, nullptr, 0);
-
-			if ((errno != 0) || (val <= 0) || (val > UINT16_MAX))
+			UINT32 val = 0;
+			if (!shadow_server_parse_u32(arg->Value, 1, UINT16_MAX, &val))
 				return fail_at(arg, COMMAND_LINE_ERROR);
 
-			server->port = (DWORD)val;
+			server->port = val;
 		}
 		CommandLineSwitchCase(arg, "ipc-socket")
 		{
@@ -470,21 +469,24 @@ int shadow_server_parse_command_line(rdpShadowServer* server, int argc, char** a
 		}
 		CommandLineSwitchCase(arg, "max-connections")
 		{
-			errno = 0;
-			unsigned long val = strtoul(arg->Value, nullptr, 0);
-
-			if ((errno != 0) || (val > UINT32_MAX))
+			UINT32 val = 0;
+			if (!shadow_server_parse_u32(arg->Value, 0, UINT32_MAX, &val))
 				return fail_at(arg, COMMAND_LINE_ERROR);
 			server->maxClientsConnected = val;
+		}
+		CommandLineSwitchCase(arg, "max-frame-rate")
+		{
+			if (!shadow_server_parse_u32(arg->Value, 1, 240, &server->maxFrameRate))
+				return fail_at(arg, COMMAND_LINE_ERROR);
 		}
 		CommandLineSwitchCase(arg, "rect")
 		{
 			char* p = nullptr;
 			char* tok[4];
-			long x = -1;
-			long y = -1;
-			long w = -1;
-			long h = -1;
+			UINT32 x = 0;
+			UINT32 y = 0;
+			UINT32 w = 0;
+			UINT32 h = 0;
 			char* str = _strdup(arg->Value);
 
 			if (!str)
@@ -521,34 +523,13 @@ int shadow_server_parse_command_line(rdpShadowServer* server, int argc, char** a
 
 			*p++ = '\0';
 			tok[3] = p;
-			x = strtol(tok[0], nullptr, 0);
-
-			if (errno != 0)
-				goto fail;
-
-			y = strtol(tok[1], nullptr, 0);
-
-			if (errno != 0)
-				goto fail;
-
-			w = strtol(tok[2], nullptr, 0);
-
-			if (errno != 0)
-				goto fail;
-
-			h = strtol(tok[3], nullptr, 0);
-
-			if (errno != 0)
-				goto fail;
-
-		fail:
+			const BOOL valid = shadow_server_parse_u32(tok[0], 0, UINT16_MAX, &x) &&
+			                   shadow_server_parse_u32(tok[1], 0, UINT16_MAX, &y) &&
+			                   shadow_server_parse_u32(tok[2], 1, UINT16_MAX, &w) &&
+			                   shadow_server_parse_u32(tok[3], 1, UINT16_MAX, &h);
 			free(str);
 
-			if ((x < 0) || (y < 0) || (w < 1) || (h < 1) || (errno != 0))
-				return fail_at(arg, COMMAND_LINE_ERROR);
-
-			if ((x > UINT16_MAX) || (y > UINT16_MAX) || (x + w > UINT16_MAX) ||
-			    (y + h > UINT16_MAX))
+			if (!valid || (x + w > UINT16_MAX) || (y + h > UINT16_MAX))
 				return fail_at(arg, COMMAND_LINE_ERROR);
 			server->subRect.left = (UINT16)x;
 			server->subRect.top = (UINT16)y;
@@ -1316,8 +1297,9 @@ static BOOL shadow_server_read_pem(rdpShadowServer* server)
 	rc = TRUE;
 
 out_fail:
-	WLog_ERR(TAG, "Certificate PEM %s valid, but some properties failed to be extracted",
-	         server->CertificateFile);
+	if (!rc)
+		WLog_ERR(TAG, "Certificate PEM %s valid, but some properties failed to be extracted",
+		         server->CertificateFile);
 	return rc;
 }
 
@@ -1492,6 +1474,7 @@ rdpShadowServer* shadow_server_new(void)
 	server->h264FrameRate = 30;
 	server->h264QP = 0;
 	server->h264HwAccel = FALSE;
+	server->maxFrameRate = 32;
 	server->authentication = TRUE;
 #if defined(WITH_GFX_AV1)
 	server->AV1BitRate = 3000; /* kbit/s */

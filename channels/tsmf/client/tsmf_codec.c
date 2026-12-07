@@ -410,6 +410,8 @@ static BOOL tsmf_read_format_type(TS_AM_MEDIA_TYPE* mediatype, wStream* s, UINT3
 			Stream_Read_UINT32(s, mediatype->SamplesPerSecond.Numerator);
 			mediatype->SamplesPerSecond.Denominator = 1;
 			Stream_Read_UINT32(s, mediatype->BitRate);
+			if (mediatype->BitRate > INT32_MAX / 8)
+				return FALSE;
 			mediatype->BitRate *= 8;
 			Stream_Read_UINT16(s, mediatype->BlockAlign);
 			Stream_Read_UINT16(s, mediatype->BitsPerSample);
@@ -565,6 +567,15 @@ BOOL tsmf_codec_parse_media_type(TS_AM_MEDIA_TYPE* mediatype, wStream* s)
 #endif
 
 	const BOOL ret = tsmf_read_format_type(mediatype, s, cbFormat);
+
+	/* The decoders and audio devices use these values as (signed) int */
+	if ((mediatype->Width > INT32_MAX) || (mediatype->Height > INT32_MAX) ||
+	    (mediatype->BitRate > INT32_MAX) || (mediatype->SamplesPerSecond.Numerator > INT32_MAX) ||
+	    (mediatype->SamplesPerSecond.Denominator > INT32_MAX))
+	{
+		WLog_ERR(TAG, "media type value out of range");
+		return FALSE;
+	}
 
 	if (mediatype->SamplesPerSecond.Numerator == 0)
 		mediatype->SamplesPerSecond.Numerator = 1;

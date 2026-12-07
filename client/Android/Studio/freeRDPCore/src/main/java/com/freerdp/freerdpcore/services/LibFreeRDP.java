@@ -22,6 +22,8 @@ import com.freerdp.freerdpcore.application.SessionState;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.presentation.ApplicationSettingsActivity;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -184,6 +186,9 @@ public class LibFreeRDP
 	private static native boolean freerdp_is_unicode_input_supported(long inst);
 
 	private static native boolean freerdp_send_clipboard_data(long inst, String data);
+
+	private static native boolean freerdp_send_clipboard_html_data(long inst, String text,
+	                                                               String html);
 
 	private static native boolean freerdp_send_clipboard_image_data(long inst, byte[] data,
 	                                                                String mimeType);
@@ -444,7 +449,7 @@ public class LibFreeRDP
 		{
 			args.add("/load-balance-info:" + info);
 		}
-		args.add("/clipboard");
+		args.add(addFlag("clipboard", advanced.getRedirectClipboard()));
 		args.add("/disp");
 
 		if (advanced.getRedirectPrinter())
@@ -502,7 +507,10 @@ public class LibFreeRDP
 		}
 
 		args.add("/kbd:unicode:on");
-		args.add("/cert:ignore");
+		if (ApplicationSettingsActivity.getAcceptAllCertificates(context))
+		{
+			args.add("/cert:ignore");
+		}
 		args.add("/log-level:" + debug.getDebugLevel());
 		String[] arrayArgs = args.toArray(new String[0]);
 		return freerdp_parse_arguments(inst, arrayArgs);
@@ -563,8 +571,24 @@ public class LibFreeRDP
 				if (key.equals("drive") && value.equals("sdcard"))
 				{
 					// Special for sdcard redirect
-					String path = android.os.Environment.getExternalStorageDirectory().getPath();
+					final String path =
+					    android.os.Environment.getExternalStorageDirectory().getPath();
 					value = "sdcard," + path;
+				}
+				else if (key.equals("drive"))
+				{
+					final File fpath = android.os.Environment.getDataDirectory();
+					final File val = new File(value);
+					try
+					{
+						if ((val.compareTo(fpath) == 0) ||
+						    val.getCanonicalPath().contains(fpath.getCanonicalPath()))
+							return false;
+					}
+					catch (IOException e)
+					{
+						return false;
+					}
 				}
 
 				args.add("/" + key + ":" + value);
@@ -616,6 +640,11 @@ public class LibFreeRDP
 	public static boolean sendClipboardData(long inst, String data)
 	{
 		return freerdp_send_clipboard_data(inst, data);
+	}
+
+	public static boolean sendClipboardHtmlData(long inst, String text, String html)
+	{
+		return freerdp_send_clipboard_html_data(inst, text, html);
 	}
 
 	public static boolean sendClipboardImageData(long inst, byte[] data, String mimeType)
@@ -779,6 +808,16 @@ public class LibFreeRDP
 			uiEventListener.OnRemoteClipboardChanged(data);
 	}
 
+	private static void OnRemoteClipboardHtmlChanged(long inst, String text, String html)
+	{
+		SessionState s = GlobalApp.getSession(inst);
+		if (s == null)
+			return;
+		UIEventListener uiEventListener = s.getUIEventListener();
+		if (uiEventListener != null)
+			uiEventListener.OnRemoteClipboardHtmlChanged(text, html);
+	}
+
 	private static void OnRemoteClipboardImageChanged(long inst, byte[] data)
 	{
 		SessionState s = GlobalApp.getSession(inst);
@@ -935,6 +974,8 @@ public class LibFreeRDP
 		void OnGraphicsResize(int width, int height, int bpp);
 
 		void OnRemoteClipboardChanged(String data);
+
+		void OnRemoteClipboardHtmlChanged(String text, String html);
 
 		void OnRemoteClipboardImageChanged(byte[] data);
 

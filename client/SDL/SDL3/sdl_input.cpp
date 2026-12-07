@@ -347,7 +347,12 @@ bool sdlInput::keyboard_focus_in()
 	SDL_GetMouseState(&fx, &fy);
 
 	auto w = SDL_GetMouseFocus();
-	const auto& pos = _sdl->screenToPixel(SDL_GetWindowID(w), SDL_FPoint{ fx, fy });
+	if (!w)
+		return true;
+	const auto id = SDL_GetWindowID(w);
+	SDL_FPoint pos{};
+	if (!_sdl->screenToRdp(id, { fx, fy }, pos))
+		return true;
 
 	return sdl::utils::inputSent(
 	    _sdl->context(), _sdl->getWLog(),
@@ -630,6 +635,14 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 				std::ignore = _sdl->abortConnect();
 				return true;
 			}
+			if (ev.scancode == _hotkeyInfo)
+			{
+				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, toggling the overlay",
+				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyInfo));
+				if (!keyboard_sync_state())
+					return false;
+				return _sdl->toggleOverlay();
+			}
 			if (ev.scancode == _hotkeyMinimize)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, minimizing client",
@@ -704,22 +717,28 @@ bool sdlInput::mouse_focus(Uint32 windowID)
 	{
 		_lastWindowID = windowID;
 		auto window = _sdl->getWindowForId(windowID);
-		if (window)
-			window->raise();
-		else
+		if (!window)
 			return _sdl->getRailChannelContext().ownsWindow(windowID);
+		if (!mouse_grab(windowID, true))
+			return false;
+		window->raise();
 	}
 	return true;
 }
 
 bool sdlInput::mouse_grab(Uint32 windowID, bool enable)
 {
+	auto cfg_enabled = freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_GrabMouse);
+	auto status = enable && cfg_enabled;
+
 	auto window = _sdl->getWindowForId(windowID);
 	if (!window)
+	{
+		WLog_Print(_sdl->getWLog(), WLOG_WARN, "Failed to grab mouse for window %" PRIu32,
+		           windowID);
 		return false;
-	if (!_sdl->setGrabMouse(enable))
-		WLog_Print(_sdl->getWLog(), WLOG_WARN, "Failed to ungrab mouse");
-	return window->grabMouse(enable);
+	}
+	return _sdl->setGrabMouse(status);
 }
 
 sdlInput::sdlInput(SdlContext* sdl)
@@ -731,6 +750,7 @@ sdlInput::sdlInput(SdlContext* sdl)
 	_hotkeyGrab = prefKeyValue("SDL_Grab", SDL_SCANCODE_G);
 	_hotkeyDisconnect = prefKeyValue("SDL_Disconnect", SDL_SCANCODE_D);
 	_hotkeyMinimize = prefKeyValue("SDL_Minimize", SDL_SCANCODE_M);
+	_hotkeyInfo = prefKeyValue("SDL_Info", SDL_SCANCODE_I);
 }
 
 sdlInput::~sdlInput()

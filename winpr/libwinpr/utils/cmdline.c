@@ -583,7 +583,7 @@ WINPR_ATTR_NODISCARD static size_t get_element_count(const char* list, size_t li
 			case '"':
 				if (!fullquoted)
 				{
-					int now = is_quoted(cur) && !escaped;
+					int now = is_quoted(cur);
 					if (now == quoted)
 						quoted = 0;
 					else if (quoted == 0)

@@ -25,6 +25,7 @@
 
 #include <winpr/crt.h>
 #include <winpr/synch.h>
+#include <winpr/sysinfo.h>
 #include <winpr/print.h>
 #include <winpr/stream.h>
 #include <winpr/winsock.h>
@@ -75,6 +76,7 @@ struct rdp_transport
 	rdpTls* tls;
 	rdpContext* context;
 	rdpNla* nla;
+	rdpTsssp* tsssp;
 	void* ReceiveExtra;
 	wStream* ReceiveBuffer;
 	TransportRecv ReceiveCallback;
@@ -519,6 +521,45 @@ BOOL transport_connect_aad(rdpTransport* transport)
 	}
 
 	return rdp_client_transition_to_state(rdp, CONNECTION_STATE_AAD);
+}
+
+BOOL transport_connect_tsssp(rdpTransport* transport)
+{
+	WINPR_ASSERT(transport);
+
+	rdpContext* context = transport_get_context(transport);
+	WINPR_ASSERT(context);
+
+	rdpRdp* rdp = context->rdp;
+	WINPR_ASSERT(rdp);
+
+	/* FreeRDP's TLS layer does the handshake and owns TLS for the whole session.
+	 * The TSSSP tokens are sent inside it as TSRequest PDUs, as with NLA. */
+	if (!transport_connect_tls(transport))
+		return FALSE;
+
+	rdpTsssp* tsssp = tsssp_new(context, transport);
+	if (!tsssp)
+		return FALSE;
+
+	/* The transport owns the context; the RDPEAR channel uses it later. */
+	if (!transport_set_tsssp(transport, tsssp))
+		return FALSE;
+
+	transport_set_nla_mode(transport, TRUE);
+
+	if (tsssp_client_begin(tsssp) < 0)
+	{
+		WLog_Print(transport->log, WLOG_ERROR, "TSSSP begin failed");
+
+		freerdp_set_last_error_if_not(context, FREERDP_ERROR_AUTHENTICATION_FAILED);
+
+		transport_set_nla_mode(transport, FALSE);
+		(void)transport_set_tsssp(transport, nullptr);
+		return FALSE;
+	}
+
+	return rdp_client_transition_to_state(rdp, CONNECTION_STATE_NLA);
 }
 
 static BOOL transport_can_retry(const rdpContext* context, BOOL status)
@@ -1126,9 +1167,21 @@ static int transport_default_read_pdu(rdpTransport* transport, wStream* s)
 	 * reading in one byte at a time until we encounter the terminating null byte */
 	if (transport->AadMode)
 	{
+		/* The only PDUs received in this mode (server nonce and authentication result) are
+		 * small JSON objects. As there is no length indicator, limit the size ourselves just
+		 * like the length checks do for all other PDU types. */
+		const size_t maxPduLength = 64ull * 1024ull * 1024ull;
 		BYTE c = '\0';
 		do
 		{
+			if (Stream_GetPosition(s) >= maxPduLength)
+			{
+				WLog_Print(transport->log, WLOG_ERROR,
+				           "RDS AAD - invalid pduLength: no terminator within %" PRIuz " bytes",
+				           maxPduLength);
+				return -1;
+			}
+
 			const SSIZE_T rc = transport_read_layer(transport, &c, 1);
 			if (rc != 1)
 				return (rc == 0) ? 0 : -1;
@@ -1222,6 +1275,10 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 	if (!rdp)
 		goto fail;
 
+	WINPR_ASSERT(context->settings);
+	const UINT32 writeTimeout =
+	    freerdp_settings_get_uint32(context->settings, FreeRDP_TcpAckTimeout);
+
 	EnterCriticalSection(&(transport->WriteLock));
 	if (!transport->frontBio)
 		goto out_cleanup;
@@ -1236,6 +1293,11 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 			rdp->outBytes += length;
 			WLog_Packet(transport->log, WLOG_TRACE, Stream_Buffer(s), length, WLOG_PACKET_OUTBOUND);
 		}
+
+		/* Half-dead connections (no RST, peer receive window stuck at zero)
+		 * make blocking writes retry forever in the loop below. Use the TCP ACK
+		 * timeout as the no-progress deadline so the connection can be torn down. */
+		UINT64 writeLastProgress = GetTickCount64();
 
 		while (length > 0)
 		{
@@ -1263,9 +1325,38 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 					goto out_cleanup;
 				}
 
-				if (BIO_wait_write(transport->frontBio, 100) < 0)
+				/* blocking must not outlive the connection: the peer may never let us continue */
+				if (freerdp_shall_disconnect_context(context))
+				{
+					status = -1;
+					goto out_cleanup;
+				}
+
+				/* Wait for what the BIO asked for: a TLS BIO that has to read first (e.g. a
+				 * renegotiation) only makes progress once the peer has sent something, and
+				 * the socket stays writable all that time. */
+				if (BIO_should_read(transport->frontBio) && !BIO_should_write(transport->frontBio))
+				{
+					if (BIO_wait_read(transport->frontBio, 100) < 0)
+					{
+						WLog_ERR_BIO(transport, "BIO_wait_read", transport->frontBio);
+						status = -1;
+						goto out_cleanup;
+					}
+				}
+				else if (BIO_wait_write(transport->frontBio, 100) < 0)
 				{
 					WLog_ERR_BIO(transport, "BIO_wait_write", transport->frontBio);
+					status = -1;
+					goto out_cleanup;
+				}
+
+				if ((GetTickCount64() - writeLastProgress) > writeTimeout)
+				{
+					WLog_Print(transport->log, WLOG_ERROR,
+					           "write stalled for over %" PRIu32
+					           " ms without progress, treating connection as broken",
+					           writeTimeout);
 					status = -1;
 					goto out_cleanup;
 				}
@@ -1273,14 +1364,32 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 				continue;
 			}
 
+			writeLastProgress = GetTickCount64();
+
 			WINPR_ASSERT(context->settings);
 			if (transport->blocking || context->settings->WaitForOutputBufferFlush)
 			{
 				while (BIO_write_blocked(transport->frontBio))
 				{
+					if (freerdp_shall_disconnect_context(context))
+					{
+						status = -1;
+						goto out_cleanup;
+					}
+
 					if (BIO_wait_write(transport->frontBio, 100) < 0)
 					{
 						WLog_Print(transport->log, WLOG_ERROR, "error when selecting for write");
+						status = -1;
+						goto out_cleanup;
+					}
+
+					if ((GetTickCount64() - writeLastProgress) > writeTimeout)
+					{
+						WLog_Print(transport->log, WLOG_ERROR,
+						           "write flush stalled for over %" PRIu32
+						           " ms, treating connection as broken",
+						           writeTimeout);
 						status = -1;
 						goto out_cleanup;
 					}
@@ -1775,6 +1884,9 @@ static BOOL transport_default_disconnect(rdpTransport* transport)
 	transport->frontBio = nullptr;
 	transport->layer = TRANSPORT_LAYER_TCP;
 	transport->earlyUserAuth = FALSE;
+	/* The TSSSP context is bound to the TLS session that just went away. */
+	tsssp_free(transport->tsssp);
+	transport->tsssp = nullptr;
 	LeaveCriticalSection(&(transport->WriteLock));
 	LeaveCriticalSection(&(transport->ReadLock));
 	return status;
@@ -1879,6 +1991,7 @@ void transport_free(rdpTransport* transport)
 		EnterCriticalSection(&(transport->WriteLock));
 
 	nla_free(transport->nla);
+	tsssp_free(transport->tsssp);
 	StreamPool_Free(transport->ReceivePool);
 	(void)CloseHandle(transport->connectedEvent);
 	(void)CloseHandle(transport->rereadEvent);
@@ -1950,6 +2063,37 @@ rdpTls* transport_get_tls(rdpTransport* transport)
 {
 	WINPR_ASSERT(transport);
 	return transport->tls;
+}
+
+BOOL transport_set_tsssp(rdpTransport* transport, rdpTsssp* tsssp)
+{
+	WINPR_ASSERT(transport);
+	tsssp_free(transport->tsssp);
+	transport->tsssp = tsssp;
+	return TRUE;
+}
+
+rdpTsssp* transport_get_tsssp(rdpTransport* transport)
+{
+	WINPR_ASSERT(transport);
+	return transport->tsssp;
+}
+
+BOOL freerdp_tsssp_get_context(rdpContext* context, UINT64* pTsPkgContext)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(pTsPkgContext);
+
+	rdpTransport* transport = freerdp_get_transport(context);
+	if (!transport)
+		return FALSE;
+
+	/* Channels call this from their own thread, and transport_disconnect frees
+	 * the context with both locks held. */
+	EnterCriticalSection(&(transport->ReadLock));
+	const BOOL rc = tsssp_get_package_context(transport->tsssp, pTsPkgContext);
+	LeaveCriticalSection(&(transport->ReadLock));
+	return rc;
 }
 
 BOOL transport_set_tsg(rdpTransport* transport, rdpTsg* tsg)

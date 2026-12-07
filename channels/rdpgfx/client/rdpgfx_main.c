@@ -309,13 +309,28 @@ static BOOL delete_surface(const void* key, void* value, void* arg)
 
 static void free_surfaces(RdpgfxClientContext* context, wHashTable* SurfaceTable)
 {
+	ULONG_PTR* pKeys = nullptr;
+
 	WINPR_ASSERT(context);
-	if (!HashTable_Foreach(SurfaceTable, delete_surface, context))
+
+	/* Do not use HashTable_Foreach here: it keeps the (synchronized) table locked while
+	 * context->DeleteSurface is called, which acquires context->mux. All other users
+	 * (GetSurfaceData, GetSurfaceIds, SetSurfaceData) take context->mux first and the
+	 * table lock second, so iterate over a snapshot of the keys instead. */
+	const size_t count = HashTable_GetKeys(SurfaceTable, &pKeys);
+
+	for (size_t index = 0; index < count; index++)
 	{
-		RDPGFX_PLUGIN* gfx = (RDPGFX_PLUGIN*)context->handle;
-		WINPR_ASSERT(gfx);
-		WLog_Print(gfx->base.log, WLOG_WARN, "delete_surface failed");
+		if (!delete_surface((const void*)pKeys[index], nullptr, context))
+		{
+			RDPGFX_PLUGIN* gfx = (RDPGFX_PLUGIN*)context->handle;
+			WINPR_ASSERT(gfx);
+			WLog_Print(gfx->base.log, WLOG_WARN, "delete_surface failed");
+			break;
+		}
 	}
+
+	free(pKeys);
 }
 
 static UINT evict_cache_slots(RdpgfxClientContext* context, UINT16 MaxCacheSlots, void** CacheSlots)
@@ -547,15 +562,24 @@ static UINT rdpgfx_send_supported_caps(GENERIC_CHANNEL_CALLBACK* callback)
 		if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxH264) &&
 		    freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AVC420, FALSE))
 			capsSet->flags |= RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+
+		/* [MS-RDPEGFX] 2.2.3.2 RDPGFX_CAPSET_VERSION81 does not allow both flags if no AVC420 is
+		 * enabled. prefer RDPGFX_CAPS_FLAG_THINCLIENT in that case. */
+		if ((capsSet->flags & RDPGFX_CAPS_FLAG_AVC420_ENABLED) == 0)
+		{
+			const UINT32 mask = RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_THINCLIENT;
+			if ((capsSet->flags & mask) == mask)
+				capsSet->flags &= ~RDPGFX_CAPS_FLAG_SMALL_CACHE;
+		}
 	}
 
 	UINT32 caps10Flags = 0;
+	if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache))
+		caps10Flags |= RDPGFX_CAPS_FLAG_SMALL_CACHE;
+
 	if (!freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxH264) ||
 	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxAVC444))
 	{
-		if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache))
-			caps10Flags |= RDPGFX_CAPS_FLAG_SMALL_CACHE;
-
 		if (!freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxAVC444) ||
 		    !freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AVC444, FALSE))
 			caps10Flags |= RDPGFX_CAPS_FLAG_AVC_DISABLED;
@@ -816,6 +840,26 @@ static UINT rdpgfx_recv_caps_confirm_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
 		           rdpgfx_caps_version_str(capsSet.version), capsSet.version,
 		           rdpgfx_caps_flags_str(capsSet.flags, buffer, sizeof(buffer)));
 	}
+
+	const BOOL smallcache =
+	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache);
+	const BOOL thinclient =
+	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxThinClient);
+	if (smallcache || thinclient)
+	{
+		if ((capsSet.flags & (RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_AVC_THINCLIENT)) == 0)
+		{
+			char buffer[128] = WINPR_C_ARRAY_INIT;
+			WLog_Print(gfx->base.log, WLOG_ERROR,
+			           "local flags SmallCache=%s, ThinClient=%s but remote does not confirm them, "
+			           "got version: %s [0x%08" PRIX32 "] flags: %s. aborting.",
+			           smallcache ? "true" : "false", thinclient ? "true" : "false",
+			           rdpgfx_caps_version_str(capsSet.version), capsSet.version,
+			           rdpgfx_caps_flags_str(capsSet.flags, buffer, sizeof(buffer)));
+			return ERROR_INVALID_DATA;
+		}
+	}
+
 	memset(gfx->allowedCodecs, TRUE, sizeof(gfx->allowedCodecs));
 
 	gfx->allowedCodecs[RDPGFX_CODECID_AVC420] = FALSE;
@@ -1181,7 +1225,9 @@ static UINT rdpgfx_save_persistent_cache(RDPGFX_PLUGIN* gfx)
 	{
 		if (gfx->CacheSlots[idx])
 		{
-			const UINT16 cacheSlot = idx;
+			/* Microsoft uses 1-based indexing for the egfx bitmap cache:
+			 * array index idx holds the entry of wire cache slot idx + 1 */
+			const UINT16 cacheSlot = idx + 1;
 			PERSISTENT_CACHE_ENTRY cacheEntry = WINPR_C_ARRAY_INIT;
 
 			if (context->ExportCacheEntry(context, cacheSlot, &cacheEntry) != CHANNEL_RC_OK)

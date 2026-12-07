@@ -337,6 +337,11 @@ static PfChannelResult DynvcTrackerPeekHandleByMode(ChannelStateTracker* tracker
 			break;
 	}
 
+	/* The remaining fragments of this PDU are not seen here once the tracker left peek
+	 * mode, so the data received can not be checked against the announced length */
+	if (!lastPacket && (channelTracker_getMode(tracker) != CHANNEL_TRACKER_PEEK))
+		trackerState->ExpectedTotalDataLength = 0;
+
 	if ((trackerState->ExpectedTotalDataLength == 0) ||
 	    (trackerState->CurrentDataReceived >= trackerState->ExpectedTotalDataLength))
 	{

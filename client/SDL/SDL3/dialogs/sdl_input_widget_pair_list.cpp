@@ -275,8 +275,6 @@ int SdlInputWidgetPairList::run(std::vector<std::string>& result)
 						res = INPUT_BUTTON_CANCEL;
 						running = false;
 						break;
-					case SDL_EVENT_WINDOW_OCCLUDED:
-					case SDL_EVENT_WINDOW_MINIMIZED:
 					case SDL_EVENT_WINDOW_DESTROYED:
 						/* Only events of our own window cancel the dialog. Hiding the
 						 * connection dialog for this prompt destroys its window, and that

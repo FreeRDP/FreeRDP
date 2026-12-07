@@ -20,6 +20,7 @@
 #include <winuser.h>
 
 #include <winpr/crt.h>
+#include <winpr/string.h>
 #include <winpr/synch.h>
 #include <winpr/sysinfo.h>
 
@@ -31,6 +32,7 @@
 #include "win_shadow.h"
 #include "win_sas.h"
 #include "win_audio.h"
+#include "../shadow_input.h"
 
 #if defined(CHANNEL_CLIPRDR_SERVER)
 #include "win_shadow_cliprdr.h"
@@ -195,10 +197,78 @@ static void win_shadow_send_sas(void)
 	(void)CloseHandle(event);
 }
 
+typedef struct
+{
+	UINT32 flag;
+	UINT16 vk;
+} WIN_SHADOW_TOGGLE_KEY;
+
+static const WIN_SHADOW_TOGGLE_KEY win_shadow_toggle_keys[] = {
+	{ KBD_SYNC_SCROLL_LOCK, VK_SCROLL },
+	{ KBD_SYNC_NUM_LOCK, VK_NUMLOCK },
+	{ KBD_SYNC_CAPS_LOCK, VK_CAPITAL },
+	{ KBD_SYNC_KANA_LOCK, VK_KANA },
+};
+
+/* Toggle keys change state on a key press: inject one full press, never a
+ * plain key-down (which would leave the key pressed on the desktop). */
+static void win_shadow_input_tap_toggle_key(UINT16 vk)
+{
+	INPUT events[2] = WINPR_C_ARRAY_INIT;
+	const UINT count = (UINT)ARRAYSIZE(events);
+
+	for (UINT x = 0; x < count; x++)
+	{
+		KEYBDINPUT* ki =
+#if defined(NONAMELESSUNION)
+		    &events[x].u.ki;
+#else
+		    &events[x].ki;
+#endif
+
+		events[x].type = INPUT_KEYBOARD;
+		ki->wVk = vk;
+		ki->dwFlags = (x == 0) ? 0 : KEYEVENTF_KEYUP;
+	}
+
+	const UINT sent = SendInput(count, events, sizeof(INPUT));
+	if (sent != count)
+		WLog_WARN(TAG,
+		          "keyboard synchronize: SendInput inserted %u of %u events (0x%08lX), "
+		          "the rest are dropped",
+		          sent, count, GetLastError());
+}
+
 static BOOL win_shadow_input_synchronize_event(rdpShadowSubsystem* subsystem,
                                                rdpShadowClient* client, UINT32 flags)
 {
-	WLog_WARN(TAG, "TODO: Implement!");
+	UINT32 localState = 0;
+
+	(void)subsystem;
+	(void)client;
+	(void)win_shadow_follow_input_desktop();
+
+	for (size_t x = 0; x < ARRAYSIZE(win_shadow_toggle_keys); x++)
+	{
+		const WIN_SHADOW_TOGGLE_KEY* key = &win_shadow_toggle_keys[x];
+		if ((GetKeyState(key->vk) & 1) != 0)
+			localState |= key->flag;
+	}
+
+	const UINT32 diff = shadow_input_toggle_key_diff(flags, localState);
+	if (diff == 0)
+		return TRUE;
+
+	WLog_DBG(TAG,
+	         "synchronize toggle keys: client 0x%08" PRIx32 ", local 0x%08" PRIx32
+	         ", changing 0x%08" PRIx32,
+	         flags, localState, diff);
+	for (size_t x = 0; x < ARRAYSIZE(win_shadow_toggle_keys); x++)
+	{
+		const WIN_SHADOW_TOGGLE_KEY* key = &win_shadow_toggle_keys[x];
+		if ((diff & key->flag) != 0)
+			win_shadow_input_tap_toggle_key(key->vk);
+	}
 	return TRUE;
 }
 
@@ -490,7 +560,6 @@ static int win_shadow_surface_copy(winShadowSubsystem* subsystem)
 		WINPR_ASSERT(context);
 
 		gdi = context->gdi;
-		WINPR_ASSERT(gdi);
 
 		/* The inner framebuffer is owned by the WDS attendee client. It can be
 		 * absent before its first frame, or smaller than the surface while a
@@ -567,15 +636,20 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 	HANDLE events[32];
 	HANDLE StopEvent;
 	StopEvent = subsystem->base.server->StopEvent;
+	wMessagePipe* MsgPipe = subsystem->base.MsgPipe;
+	WINPR_ASSERT(MsgPipe);
 	nCount = 0;
 	events[nCount++] = StopEvent;
+	events[nCount++] = subsystem->captureStopEvent;
 	events[nCount++] = subsystem->RdpUpdateEnterEvent;
+	events[nCount++] = MessageQueue_Event(MsgPipe->In);
 
 	while (1)
 	{
 		status = WaitForMultipleObjects(nCount, events, FALSE, INFINITE);
 
-		if (WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0)
+		if ((WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0) ||
+		    (WaitForSingleObject(subsystem->captureStopEvent, 0) == WAIT_OBJECT_0))
 		{
 			break;
 		}
@@ -585,9 +659,42 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 			/* the shared desktop can be resized between two updates: keep the
 			 * shadow screen in step before the copy, as the DXGI variant does */
 			(void)win_shadow_check_resize(subsystem);
+			EnterCriticalSection(&subsystem->wdsProducerLock);
 			win_shadow_surface_copy(subsystem);
+			LeaveCriticalSection(&subsystem->wdsProducerLock);
 			(void)ResetEvent(subsystem->RdpUpdateEnterEvent);
 			(void)SetEvent(subsystem->RdpUpdateLeaveEvent);
+		}
+
+		/* Answer full-frame refresh requests in the WDS backend too.
+		 * The embedded rdpencom client only raises EndPaint for desktop
+		 * changes; on a static desktop its primary_buffer is still the
+		 * authoritative composited frame, so republishing the full
+		 * surface implements the refresh semantics of the other
+		 * subsystems. Coalesce bursts into one copy. */
+		{
+			wMessage message = WINPR_C_ARRAY_INIT;
+			BOOL quit = FALSE;
+			BOOL refresh = FALSE;
+			while (!quit && MessageQueue_Peek(MsgPipe->In, &message, TRUE))
+			{
+				quit = (message.id == WMQ_QUIT);
+				if (message.id == SHADOW_MSG_IN_REFRESH_REQUEST_ID)
+					refresh = TRUE;
+				if (message.Free)
+					message.Free(&message);
+			}
+			if (quit)
+				break;
+			if (refresh)
+			{
+				(void)win_shadow_check_resize(subsystem);
+				EnterCriticalSection(&subsystem->wdsProducerLock);
+				(void)win_shadow_invalidate_region(subsystem, 0, 0, subsystem->width,
+				                                   subsystem->height);
+				(void)win_shadow_surface_copy(subsystem);
+				LeaveCriticalSection(&subsystem->wdsProducerLock);
+			}
 		}
 	}
 
@@ -613,6 +720,7 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 	WINPR_ASSERT(MsgPipe);
 	nCount = 0;
 	events[nCount++] = StopEvent;
+	events[nCount++] = subsystem->captureStopEvent;
 	events[nCount++] = MessageQueue_Event(MsgPipe->In);
 	subsystem->base.captureFrameRate = 120;
 	dwInterval = 1000 / subsystem->base.captureFrameRate;
@@ -626,7 +734,8 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 		dwTimeout = (DWORD)((cTime > frameTime) ? 0 : frameTime - cTime);
 		status = WaitForMultipleObjects(nCount, events, FALSE, dwTimeout);
 
-		if (WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0)
+		if ((WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0) ||
+		    (WaitForSingleObject(subsystem->captureStopEvent, 0) == WAIT_OBJECT_0))
 		{
 			break;
 		}
@@ -968,6 +1077,25 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 	return 1;
 }
 
+static void win_shadow_capture_thread_stop(winShadowSubsystem* subsystem)
+{
+	if (subsystem->captureStopEvent)
+		(void)SetEvent(subsystem->captureStopEvent);
+
+	if (subsystem->captureThread)
+	{
+		(void)WaitForSingleObject(subsystem->captureThread, INFINITE);
+		(void)CloseHandle(subsystem->captureThread);
+		subsystem->captureThread = nullptr;
+	}
+
+	if (subsystem->captureStopEvent)
+	{
+		(void)CloseHandle(subsystem->captureStopEvent);
+		subsystem->captureStopEvent = nullptr;
+	}
+}
+
 static int win_shadow_subsystem_uninit(rdpShadowSubsystem* arg)
 {
 	winShadowSubsystem* subsystem = (winShadowSubsystem*)arg;
@@ -976,6 +1104,10 @@ static int win_shadow_subsystem_uninit(rdpShadowSubsystem* arg)
 		return -1;
 
 	win_shadow_audio_uninit(subsystem);
+	/* Normally the capture thread is joined in Stop, before the server core
+	 * releases screen and capture state. Keep this idempotent fallback for
+	 * partial init/error lifetimes that never reached Stop. */
+	win_shadow_capture_thread_stop(subsystem);
 #if defined(WITH_WDS_API)
 	win_shadow_wds_uninit(subsystem);
 #elif defined(WITH_DXGI_1_2)
@@ -992,12 +1124,19 @@ static int win_shadow_subsystem_start(rdpShadowSubsystem* arg)
 	if (!subsystem)
 		return -1;
 
-	if (!(thread =
-	          CreateThread(nullptr, 0, win_shadow_subsystem_thread, (void*)subsystem, 0, nullptr)))
+	subsystem->captureStopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	if (!subsystem->captureStopEvent)
+		return -1;
+
+	thread = CreateThread(nullptr, 0, win_shadow_subsystem_thread, (void*)subsystem, 0, nullptr);
+	if (!thread)
 	{
 		WLog_ERR(TAG, "Failed to create thread");
+		(void)CloseHandle(subsystem->captureStopEvent);
+		subsystem->captureStopEvent = nullptr;
 		return -1;
 	}
+	subsystem->captureThread = thread;
 
 	/* the picture works without the sound */
 	if (!win_shadow_audio_start(subsystem))
@@ -1013,6 +1152,7 @@ static int win_shadow_subsystem_stop(rdpShadowSubsystem* arg)
 		return -1;
 
 	win_shadow_audio_stop(subsystem);
+	win_shadow_capture_thread_stop(subsystem);
 	return 1;
 }
 
@@ -1027,6 +1167,68 @@ static void win_shadow_subsystem_free(rdpShadowSubsystem* arg)
 	free(subsystem);
 }
 
+/* Validates the client credentials against the Windows account database,
+ * the role the PAM conversation plays for the X11, Mac and Mutter backends:
+ * without an Authenticate callback the server core treats every non-NLA
+ * client as failed (authStatus stays at its -1 initializer), so a Windows
+ * shadow with authentication on (the default) could not be connected to at
+ * all over RDP standard security or TLS.
+ * LogonUserW with LOGON32_LOGON_NETWORK is credential validation only: no
+ * interactive logon right is required of the account, no SE_TCB_NAME
+ * privilege is required of the caller (not since Windows XP) and the token
+ * is closed right away, nothing is impersonated. Failed attempts are subject
+ * to the machine's account lockout policy and security audit log, like any
+ * other Windows network logon surface. */
+WINPR_ATTR_NODISCARD
+static int win_shadow_authenticate(WINPR_ATTR_UNUSED rdpShadowSubsystem* subsystem,
+                                   WINPR_ATTR_UNUSED rdpShadowClient* client, const char* user,
+                                   const char* domain, const char* password)
+{
+	if (!user || (*user == '\0') || !password)
+		return -1;
+
+	size_t userLen = 0;
+	size_t passwordLen = 0;
+	WCHAR* userW = ConvertUtf8ToWCharAlloc(user, &userLen);
+	WCHAR* passwordW = ConvertUtf8ToWCharAlloc(password, &passwordLen);
+	WCHAR* domainW = nullptr;
+	size_t domainLen = 0;
+
+	/* A user@domain UPN forbids the domain parameter; without any domain the
+	 * local machine database (".") is consulted. */
+	if (!strchr(user, '@') && domain && (*domain != '\0'))
+		domainW = ConvertUtf8ToWCharAlloc(domain, &domainLen);
+	const WCHAR* domainArg = nullptr;
+	if (domainW)
+		domainArg = domainW;
+	else if (!strchr(user, '@'))
+		domainArg = L".";
+
+	int rc = -1;
+	if (userW && passwordW)
+	{
+		HANDLE token = nullptr;
+		if (LogonUserW(userW, domainArg, passwordW, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT,
+		               &token))
+		{
+			(void)CloseHandle(token);
+			rc = 1;
+		}
+		else
+		{
+			WLog_WARN(TAG, "LogonUserW validation failed: 0x%08lX", GetLastError());
+		}
+	}
+
+	if (passwordW)
+		winpr_znfree(passwordW, (passwordLen + 1) * sizeof(WCHAR));
+	if (userW)
+		winpr_znfree(userW, (userLen + 1) * sizeof(WCHAR));
+	if (domainW)
+		winpr_znfree(domainW, (domainLen + 1) * sizeof(WCHAR));
+	return rc;
+}
+
 static rdpShadowSubsystem* win_shadow_subsystem_new(void)
 {
 	winShadowSubsystem* subsystem;
@@ -1035,6 +1237,7 @@ static rdpShadowSubsystem* win_shadow_subsystem_new(void)
 	if (!subsystem)
 		return nullptr;
 
+	subsystem->base.Authenticate = win_shadow_authenticate;
 	subsystem->base.SynchronizeEvent = win_shadow_input_synchronize_event;
 	subsystem->base.KeyboardEvent = win_shadow_input_keyboard_event;
 	subsystem->base.UnicodeKeyboardEvent = win_shadow_input_unicode_keyboard_event;

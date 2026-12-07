@@ -194,15 +194,26 @@ static BOOL android_process_event(ANDROID_EVENT_QUEUE* queue, freerdp* inst)
 			{
 				ANDROID_EVENT_CLIPBOARD* clipboard_event = (ANDROID_EVENT_CLIPBOARD*)event;
 				const char* mimeType = clipboard_event->mimeType;
-				UINT32 formatId = ClipboardRegisterFormat(afc->clipboard, mimeType);
 				UINT32 size = clipboard_event->data_length;
 
+				rc = TRUE;
+				if (!afc->cliprdr || !afc->clipboard)
+					break;
+
+				ClipboardLock(afc->clipboard);
+				UINT32 formatId = ClipboardRegisterFormat(afc->clipboard, mimeType);
 				if (size)
 					ClipboardSetData(afc->clipboard, formatId, clipboard_event->data, size);
 				else
 					ClipboardEmpty(afc->clipboard);
+				free(afc->localHtml);
+				afc->localHtml = clipboard_event->html;
+				afc->localHtmlLength = clipboard_event->html_length;
+				clipboard_event->html = nullptr;
+				ClipboardUnlock(afc->clipboard);
 
-				rc = (android_cliprdr_send_client_format_list(afc->cliprdr) == CHANNEL_RC_OK);
+				if (afc->clipboardSync)
+					rc = (android_cliprdr_send_client_format_list(afc->cliprdr) == CHANNEL_RC_OK);
 			}
 			break;
 
@@ -362,7 +373,8 @@ static void android_event_disconnect_free(ANDROID_EVENT* event)
 }
 
 ANDROID_EVENT_CLIPBOARD* android_event_clipboard_new(const void* data, size_t data_length,
-                                                     const char* mimeType)
+                                                     const char* mimeType, const char* html,
+                                                     size_t html_length)
 {
 	ANDROID_EVENT_CLIPBOARD* event;
 	event = (ANDROID_EVENT_CLIPBOARD*)calloc(1, sizeof(ANDROID_EVENT_CLIPBOARD));
@@ -396,6 +408,20 @@ ANDROID_EVENT_CLIPBOARD* android_event_clipboard_new(const void* data, size_t da
 		event->data_length = isText ? data_length + 1 : data_length;
 	}
 
+	if (html && html_length > 0)
+	{
+		event->html = calloc(html_length + 1, sizeof(char));
+		if (!event->html)
+		{
+			free(event->data);
+			free(event->mimeType);
+			free(event);
+			return nullptr;
+		}
+		memcpy(event->html, html, html_length);
+		event->html_length = html_length;
+	}
+
 	return event;
 }
 
@@ -405,6 +431,7 @@ static void android_event_clipboard_free(ANDROID_EVENT_CLIPBOARD* event)
 	{
 		free(event->data);
 		free(event->mimeType);
+		free(event->html);
 		free(event);
 	}
 }

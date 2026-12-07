@@ -13,9 +13,12 @@
 package com.freerdp.freerdpcore.utils;
 
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.net.Uri;
+import android.text.Spanned;
+import android.text.style.CharacterStyle;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -30,6 +33,8 @@ public abstract class ClipboardManagerProxy
 
 	public abstract void setClipboardData(String data);
 
+	public abstract void setClipboardHtml(String text, String html);
+
 	public abstract void setClipboardImage(byte[] pngData);
 
 	public abstract void addClipboardChangedListener(OnClipboardChangedListener listener);
@@ -42,6 +47,8 @@ public abstract class ClipboardManagerProxy
 	{
 		void onClipboardChanged(String data);
 
+		void onClipboardHtmlChanged(String text, String html);
+
 		void onClipboardImageChanged(byte[] data, String mimeType);
 	}
 
@@ -51,6 +58,7 @@ public abstract class ClipboardManagerProxy
 		private final Context mContext;
 		private final ClipboardManager mClipboardManager;
 		private OnClipboardChangedListener mListener;
+		private final String mLabel = "rdp-clipboard-" + System.identityHashCode(this);
 
 		public HCClipboardManager(Context ctx)
 		{
@@ -61,13 +69,19 @@ public abstract class ClipboardManagerProxy
 		@Override public void setClipboardData(String data)
 		{
 			mClipboardManager.setPrimaryClip(
-			    ClipData.newPlainText("rdp-clipboard", data == null ? "" : data));
+			    ClipData.newPlainText(mLabel, data == null ? "" : data));
+		}
+
+		@Override public void setClipboardHtml(String text, String html)
+		{
+			mClipboardManager.setPrimaryClip(
+			    ClipData.newHtmlText(mLabel, text == null ? "" : text, html));
 		}
 
 		@Override public void setClipboardImage(byte[] pngData)
 		{
 			ClipboardImageProvider.setImageData(pngData);
-			ClipData clip = new ClipData("rdp-clipboard", new String[] { "image/png" },
+			ClipData clip = new ClipData(mLabel, new String[] { "image/png" },
 			                             new ClipData.Item(ClipboardImageProvider.CONTENT_URI));
 			mClipboardManager.setPrimaryClip(clip);
 		}
@@ -78,12 +92,20 @@ public abstract class ClipboardManagerProxy
 			if (clip == null || clip.getItemCount() == 0)
 				return;
 
+			// a clip this session wrote came from the server, do not announce it back
+			final ClipDescription description = clip.getDescription();
+			if (description != null && mLabel.contentEquals(String.valueOf(description.getLabel())))
+				return;
+
 			ClipData.Item item = clip.getItemAt(0);
 
 			CharSequence cs = item.getText();
 			if (cs != null)
 			{
-				if (mListener != null)
+				final String html = getHtml(item, cs);
+				if (mListener != null && html != null)
+					mListener.onClipboardHtmlChanged(cs.toString(), html);
+				else if (mListener != null)
 					mListener.onClipboardChanged(cs.toString());
 				return;
 			}
@@ -113,6 +135,18 @@ public abstract class ClipboardManagerProxy
 					}
 				}
 			}
+		}
+
+		// styled text without an HTML part keeps its formatting as HTML
+		private String getHtml(ClipData.Item item, CharSequence text)
+		{
+			final String html = item.getHtmlText();
+			if (html != null || !(text instanceof Spanned))
+				return html;
+			final Spanned spanned = (Spanned)text;
+			if (spanned.getSpans(0, spanned.length(), CharacterStyle.class).length == 0)
+				return null;
+			return item.coerceToHtmlText(mContext);
 		}
 
 		@Override public void addClipboardChangedListener(OnClipboardChangedListener listener)

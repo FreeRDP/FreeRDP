@@ -58,6 +58,8 @@ typedef struct
 	void* data;
 	int data_length;
 	char* mimeType;
+	char* html;
+	size_t html_length;
 } ANDROID_EVENT_CLIPBOARD;
 
 typedef struct
@@ -82,7 +84,8 @@ android_event_key_as_unicode_new(UINT16 flags, UINT32 scancode, const WCHAR* wst
 FREERDP_LOCAL ANDROID_EVENT_CURSOR* android_event_cursor_new(UINT16 flags, UINT16 x, UINT16 y);
 FREERDP_LOCAL ANDROID_EVENT* android_event_disconnect_new(void);
 FREERDP_LOCAL ANDROID_EVENT_CLIPBOARD*
-android_event_clipboard_new(const void* data, size_t data_length, const char* mimeType);
+android_event_clipboard_new(const void* data, size_t data_length, const char* mimeType,
+                            const char* html, size_t html_length);
 
 FREERDP_LOCAL void android_event_free(ANDROID_EVENT* event);
 

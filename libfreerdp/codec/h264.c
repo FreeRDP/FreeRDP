@@ -99,6 +99,11 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 			if (!tmp1 || !tmp2)
 				return FALSE;
 		}
+		/* An encoder takes the frame size from its caller, so the YUV context must follow it:
+		 * AVC444v2 converts whole rows of that width (yuv444_context_encode) and would read the
+		 * source beside the frame with a stale, wider one. A decoder keeps its surface size. */
+		if (h264->Compressor && !yuv_context_reset(h264->yuv, width, height))
+			return FALSE;
 		/* Only update the strides after the buffers were successfully allocated */
 		memcpy(h264->iStride, iStride, sizeof(h264->iStride));
 		h264->width = width;
@@ -423,24 +428,21 @@ BOOL detect_changes(BOOL firstFrameDone, UINT32 QP, const RECTANGLE_16* regionRe
 	rectangles = calloc(wc * hc, sizeof(RECTANGLE_16));
 	if (!rectangles)
 		return FALSE;
-	if (!firstFrameDone)
-	{
-		rectangles[0] = *regionRect;
-		count = 1;
-	}
-	else
+
+	if (firstFrameDone)
 	{
 		for (size_t y = 0; y < regionRect->bottom - regionRect->top; y += 64)
 		{
 			for (size_t x = 0; x < regionRect->right - regionRect->left; x += 64)
 			{
-				RECTANGLE_16 rect;
-				rect.left = (UINT16)MIN(UINT16_MAX, regionRect->left + x);
-				rect.top = (UINT16)MIN(UINT16_MAX, regionRect->top + y);
-				rect.right =
-				    (UINT16)MIN(UINT16_MAX, MIN(regionRect->left + x + 64, regionRect->right));
-				rect.bottom =
-				    (UINT16)MIN(UINT16_MAX, MIN(regionRect->top + y + 64, regionRect->bottom));
+				RECTANGLE_16 rect = {
+					.left = (UINT16)MIN(UINT16_MAX, regionRect->left + x),
+					.top = (UINT16)MIN(UINT16_MAX, regionRect->top + y),
+					.right =
+					    (UINT16)MIN(UINT16_MAX, MIN(regionRect->left + x + 64, regionRect->right)),
+					.bottom =
+					    (UINT16)MIN(UINT16_MAX, MIN(regionRect->top + y + 64, regionRect->bottom))
+				};
 				const BOOL changed =
 				    v2AuxWidth
 				        ? diff_tile_avc444v2_aux(&rect, v2AuxWidth, pYUVData, pOldYUVData, iStride)
@@ -449,6 +451,11 @@ BOOL detect_changes(BOOL firstFrameDone, UINT32 QP, const RECTANGLE_16* regionRe
 					rectangles[count++] = rect;
 			}
 		}
+	}
+	if (!firstFrameDone || (count > 1080))
+	{
+		rectangles[0] = *regionRect;
+		count = 1;
 	}
 	if (!allocate_h264_metablock(QP, rectangles, meta, count))
 		return FALSE;
@@ -587,7 +594,15 @@ INT32 avc420_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		pcYUVData[x] = pYUVData[x];
 
 	rc = h264->subsystem->Compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
-	if (rc >= 0)
+	if ((rc == 0) && h264->compressDropped)
+	{
+		/* A rate-control drop must not advance the input-reference buffers: the
+		 * encoder reference is still the last frame it actually received. Return 2
+		 * so callers can requeue the damage instead of mistaking it for no change. */
+		h264->encodingBuffer = !h264->encodingBuffer;
+		rc = 2;
+	}
+	else if (rc >= 0)
 		h264->firstLumaFrameDone = TRUE;
 
 fail:
@@ -679,12 +694,21 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		goto fail;
 	}
 
+	/* AVC444 compresses luma and chroma as two inputs through the same encoder.
+	 * Dropping only one of them would advance one reference sequence but not the
+	 * other. Keep the MF frame-drop backstop scoped to AVC420 until AVC444 can
+	 * make an all-or-nothing decision for the pair; adaptive QP still applies. */
+	h264->compressDropDisabled = TRUE;
+
 	if ((*op == 0) || (*op == 1))
 	{
 		const BYTE* pcYUV444Data[3] = { pYUV444Data[0], pYUV444Data[1], pYUV444Data[2] };
 
 		if (h264->subsystem->Compress(h264, pcYUV444Data, h264->iStride, &coded, &codedSize) < 0)
+		{
+			h264->compressDropDisabled = FALSE;
 			goto fail;
+		}
 		h264->firstLumaFrameDone = TRUE;
 		memcpy(h264->lumaData, coded, codedSize);
 		*ppDstData = h264->lumaData;
@@ -696,12 +720,16 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		const BYTE* pcYUVData[3] = { pYUVData[0], pYUVData[1], pYUVData[2] };
 
 		if (h264->subsystem->Compress(h264, pcYUVData, h264->iStride, &coded, &codedSize) < 0)
+		{
+			h264->compressDropDisabled = FALSE;
 			goto fail;
+		}
 		h264->firstChromaFrameDone = TRUE;
 		*ppAuxDstData = coded;
 		*pAuxDstSize = codedSize;
 	}
 
+	h264->compressDropDisabled = FALSE;
 	rc = 1;
 fail:
 	if (rc < 0)
@@ -1388,7 +1416,7 @@ BOOL freerdp_codec_supported(WINPR_ATTR_UNUSED rdpContext* context, FreeRDP_Code
                              BOOL encoder)
 {
 	if (!InitOnceExecuteOnce(&codecSupportStatusOnce, codec_support_status_init, nullptr, nullptr))
-		FALSE;
+		return FALSE;
 	size_t index = encoder ? 1 : 0;
 	return codecSupportStatus[codecFlagToIndex(codec)][index];
 }

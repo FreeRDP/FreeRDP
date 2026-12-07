@@ -770,6 +770,8 @@ BOOL freerdp_client_print_command_line_help_ex(int argc, char** argv,
 	printf("\n");
 #if defined(CHANNEL_RDPECAM_CLIENT)
 	printf("Camera Redirection: /dvc:rdpecam[,sys:<sys>]\n");
+	printf("Camera Redirection, selected cameras only (* for all, a leading - excludes):\n");
+	printf("    /dvc:rdpecam,device:*|[-]<camera id or name>[,device:...]\n");
 	printf("Camera Redirection, playing a movie file as camera (requires FFmpeg):\n");
 	printf("    /dvc:rdpecam,sys:movie,file:<path>[,name:<camera name>]\n");
 	printf("Camera Redirection, GStreamer pipeline as camera (requires GStreamer):\n");
@@ -3144,6 +3146,70 @@ static int parse_size_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL parse_monitor_scale_factor(const char* value, UINT32* result)
+{
+	WINPR_ASSERT(result);
+
+	if (!value || (*value < '0') || (*value > '9'))
+		return FALSE;
+
+	char* end = nullptr;
+	errno = 0;
+	const unsigned long long rc = strtoull(value, &end, 10);
+	if ((errno != 0) || !end || (*end != '\0') || (rc > UINT32_MAX))
+		return FALSE;
+
+	*result = (UINT32)rc;
+	return TRUE;
+}
+
+/* Parse one /monitors entry: <id>[:<desktop>[:<device>]]. Omitted factors are 0 and keep the
+ * detected value; an omitted device factor defaults to 100 if a desktop factor is given. */
+WINPR_ATTR_NODISCARD
+static BOOL parse_monitor_entry(char* value, UINT32* id, rdpMonitorScale* scale)
+{
+	WINPR_ASSERT(value);
+	WINPR_ASSERT(id);
+	WINPR_ASSERT(scale);
+
+	char* desktop = strchr(value, ':');
+	char* device = nullptr;
+	if (desktop)
+	{
+		*desktop++ = '\0';
+		device = strchr(desktop, ':');
+		if (device)
+			*device++ = '\0';
+	}
+
+	LONGLONG val = 0;
+	if (!value_to_int(value, &val, 0, UINT16_MAX))
+		return FALSE;
+	*id = (UINT32)val;
+
+	*scale = (rdpMonitorScale){ 0 };
+	if (!desktop)
+		return TRUE;
+
+	if (!parse_monitor_scale_factor(desktop, &scale->desktopScaleFactor) ||
+	    (scale->desktopScaleFactor < 100) || (scale->desktopScaleFactor > 500))
+	{
+		WLog_ERR(TAG, "/monitors: desktop scale must be 100..500, got '%s'", desktop);
+		return FALSE;
+	}
+
+	scale->deviceScaleFactor = 100;
+	if (device && (!parse_monitor_scale_factor(device, &scale->deviceScaleFactor) ||
+	               ((scale->deviceScaleFactor != 100) && (scale->deviceScaleFactor != 140) &&
+	                (scale->deviceScaleFactor != 180))))
+	{
+		WLog_ERR(TAG, "/monitors: device scale must be 100, 140 or 180, got '%s'", device);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
 static int parse_monitors_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT_A* arg)
 {
 	WINPR_ASSERT(settings);
@@ -3151,8 +3217,8 @@ static int parse_monitors_options(rdpSettings* settings, const COMMAND_LINE_ARGU
 
 	if (arg->Flags & COMMAND_LINE_VALUE_PRESENT)
 	{
+		int rc = COMMAND_LINE_ERROR;
 		size_t count = 0;
-		UINT32* MonitorIds = nullptr;
 		char** ptr = CommandLineParseCommaSeparatedValues(arg->Value, &count);
 
 		if (!ptr)
@@ -3162,23 +3228,36 @@ static int parse_monitors_options(rdpSettings* settings, const COMMAND_LINE_ARGU
 			count = 16;
 
 		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_MonitorIds, nullptr, count))
-		{
-			CommandLineParserFree(ptr);
-			return COMMAND_LINE_ERROR;
-		}
+			goto fail;
 
-		MonitorIds = freerdp_settings_get_pointer_array_writable(settings, FreeRDP_MonitorIds, 0);
+		BOOL scaled = FALSE;
 		for (UINT32 i = 0; i < count; i++)
 		{
-			LONGLONG val = 0;
+			UINT32 id = 0;
+			rdpMonitorScale scale = { 0 };
 
-			if (!value_to_int(ptr[i], &val, 0, UINT16_MAX))
-				return COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
+			if (!parse_monitor_entry(ptr[i], &id, &scale))
+			{
+				rc = COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
+				goto fail;
+			}
 
-			MonitorIds[i] = (UINT32)val;
+			if (!freerdp_settings_set_pointer_array(settings, FreeRDP_MonitorIds, i, &id) ||
+			    !freerdp_settings_set_pointer_array(settings, FreeRDP_MonitorScales, i, &scale))
+				goto fail;
+			if ((scale.desktopScaleFactor != 0) || (scale.deviceScaleFactor != 0))
+				scaled = TRUE;
 		}
 
+		/* The per-monitor scale factors travel in the monitor attributes (CS_MONITOR_EX), which
+		 * are only sent when this is set. */
+		if (scaled && !freerdp_settings_set_bool(settings, FreeRDP_HasMonitorAttributes, TRUE))
+			goto fail;
+
+		rc = 0;
+	fail:
 		CommandLineParserFree(ptr);
+		return rc;
 	}
 
 	return 0;
@@ -3282,6 +3361,51 @@ int parse_bpp_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT_A* arg)
 	}
 	return 0;
 }
+
+#if defined(WITH_LIBSMB2)
+WINPR_ATTR_NODISCARD
+static int parse_shadow_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT_A* arg)
+{
+	WINPR_ASSERT(settings);
+	WINPR_ASSERT(arg);
+
+	int rc = CHANNEL_RC_OK;
+	size_t count = 0;
+	char** ptr = CommandLineParseCommaSeparatedValues(arg->Value, &count);
+	if (!ptr || (count == 0))
+		rc = COMMAND_LINE_ERROR;
+	else
+	{
+		/* decimal digits only: "1x", "-1" or "010" (octal) must not pick another user's session */
+		const size_t digits = strspn(ptr[0], "0123456789");
+		errno = 0;
+		const unsigned long long id = strtoull(ptr[0], nullptr, 10);
+		if ((digits == 0) || (ptr[0][digits] != '\0') || (errno != 0) || (id > UINT32_MAX) ||
+		    !freerdp_settings_set_uint32(settings, FreeRDP_RemoteShadowSessionId, (UINT32)id) ||
+		    !freerdp_settings_set_bool(settings, FreeRDP_RemoteShadowMode, TRUE))
+			rc = COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
+
+		for (size_t x = 1; (rc == CHANNEL_RC_OK) && (x < count); x++)
+		{
+			const char* val = ptr[x];
+			FreeRDP_Settings_Keys_Bool key = FreeRDP_RemoteShadowControl;
+			if (option_equals(val, "control"))
+				key = FreeRDP_RemoteShadowControl;
+			else if (option_equals(val, "noconsent"))
+				key = FreeRDP_RemoteShadowNoConsentPrompt;
+			else
+			{
+				rc = COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
+				break;
+			}
+			if (!freerdp_settings_set_bool(settings, key, TRUE))
+				rc = COMMAND_LINE_ERROR;
+		}
+	}
+	CommandLineParserFree(ptr);
+	return rc;
+}
+#endif
 
 WINPR_ATTR_NODISCARD
 static int parse_kbd_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT_A* arg)
@@ -4253,6 +4377,25 @@ static int parse_aad_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT_
 					else
 					{
 						if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayAvdUseTenantid,
+						                               bval != PARSE_OFF))
+						{
+							rc = COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
+							break;
+						}
+					}
+					continue;
+				}
+				else if (option_starts_with("use-login-hint", val))
+				{
+					PARSE_ON_OFF_RESULT bval = parse_on_off_option(val);
+					if (bval == PARSE_FAIL)
+					{
+						rc = COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
+						break;
+					}
+					else
+					{
+						if (!freerdp_settings_set_bool(settings, FreeRDP_AadUseLoginHint,
 						                               bval != PARSE_OFF))
 						{
 							rc = COMMAND_LINE_ERROR_UNEXPECTED_VALUE;
@@ -5566,6 +5709,14 @@ static int parse_command_line(rdpSettings* settings, const COMMAND_LINE_ARGUMENT
 			if (!freerdp_settings_set_string(settings, FreeRDP_UserSpecifiedServerName, arg->Value))
 				return fail_at(arg, COMMAND_LINE_ERROR_MEMORY);
 		}
+#if defined(WITH_LIBSMB2)
+		CommandLineSwitchCase(arg, "shadow")
+		{
+			const int rc = parse_shadow_options(settings, arg);
+			if (rc != 0)
+				return fail_at(arg, rc);
+		}
+#endif
 		CommandLineSwitchCase(arg, "shell")
 		{
 			if (!freerdp_settings_set_string(settings, FreeRDP_AlternateShell, arg->Value))
@@ -5881,6 +6032,12 @@ static int parse_command_line(rdpSettings* settings, const COMMAND_LINE_ARGUMENT
 				return fail_at(arg, COMMAND_LINE_ERROR_UNEXPECTED_VALUE);
 
 			if (!freerdp_settings_set_uint64(settings, FreeRDP_ParentWindowId, (UINT64)val))
+				return fail_at(arg, COMMAND_LINE_ERROR);
+		}
+		CommandLineSwitchCase(arg, "client-address")
+		{
+			if (!freerdp_settings_set_string(settings, FreeRDP_UserSpecifiedClientAddress,
+			                                 arg->Value))
 				return fail_at(arg, COMMAND_LINE_ERROR);
 		}
 		CommandLineSwitchCase(arg, "client-build-number")
@@ -6838,13 +6995,23 @@ BOOL freerdp_client_load_addins(rdpChannels* channels, rdpSettings* settings)
 			return FALSE;
 	}
 
-	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteAssistanceMode))
+	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteAssistanceMode) &&
+	    !freerdp_settings_get_bool(settings, FreeRDP_RemoteShadowMode))
 	{
 		if (!freerdp_settings_set_bool(settings, FreeRDP_EncomspVirtualChannel, TRUE))
 			return FALSE;
 		if (!freerdp_settings_set_bool(settings, FreeRDP_RemdeskVirtualChannel, TRUE))
 			return FALSE;
 		if (!freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE))
+			return FALSE;
+	}
+
+	/* a shadow connection is a remote assistance connection authenticated with NLA */
+	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteShadowMode))
+	{
+		if (!freerdp_settings_set_bool(settings, FreeRDP_EncomspVirtualChannel, TRUE))
+			return FALSE;
+		if (!freerdp_settings_set_bool(settings, FreeRDP_RemdeskVirtualChannel, TRUE))
 			return FALSE;
 	}
 

@@ -72,7 +72,8 @@ struct rdp_shadow_encoder
 	UINT32 queueDepth;
 
 	/* GFX flow control (shadow_client.c): no new frame while maxInFlight frames are not
-	 * acknowledged (0: no limit). gfxHeld: a round's damage waits in the client's region. */
+	 * acknowledged (0: no limit). gfxHeld: a round's damage waits in the client's region, for
+	 * an acknowledgement or, with any client, for its output to drain. */
 	UINT32 maxInFlight;
 	UINT64 lastAckTick;
 	BOOL gfxHeld;

@@ -48,6 +48,14 @@ static wStream* rdpsnd_server_get_buffer(RdpsndServerContext* context)
 	return s;
 }
 
+WINPR_ATTR_NODISCARD
+static UINT8 getBlockNumber(RdpsndServerContext* context)
+{
+	context->block_no++;
+	context->block_no %= 256;
+	return context->block_no;
+}
+
 /**
  * Send Server Audio Formats and Version PDU (2.2.2.1)
  *
@@ -71,9 +79,9 @@ static UINT rdpsnd_server_send_formats(RdpsndServerContext* context)
 	Stream_Write_UINT16(s, 0); /* wDGramPort */
 	Stream_Write_UINT16(
 	    s, WINPR_ASSERTING_INT_CAST(uint16_t, context->num_server_formats)); /* wNumberOfFormats */
-	Stream_Write_UINT8(s, context->block_no);        /* cLastBlockConfirmed */
-	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX); /* wVersion */
-	Stream_Write_UINT8(s, 0);                        /* bPad */
+	Stream_Write_UINT8(s, (UINT8)(context->block_no & 0xff)); /* cLastBlockConfirmed */
+	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX);          /* wVersion */
+	Stream_Write_UINT8(s, 0);                                 /* bPad */
 
 	for (size_t i = 0; i < context->num_server_formats; i++)
 	{
@@ -184,9 +192,11 @@ static UINT rdpsnd_server_recv_quality_mode(RdpsndServerContext* context, wStrea
 static void rdpsnd_server_client_format_free(RdpsndServerContext* context)
 {
 	WINPR_ASSERT(context);
+	EnterCriticalSection(&context->priv->lock);
 	audio_formats_free(context->client_formats, context->num_client_formats);
 	context->client_formats = nullptr;
 	context->num_client_formats = 0;
+	LeaveCriticalSection(&context->priv->lock);
 }
 
 /**
@@ -196,7 +206,7 @@ static void rdpsnd_server_client_format_free(RdpsndServerContext* context)
  */
 static UINT rdpsnd_server_recv_formats(RdpsndServerContext* context, wStream* s)
 {
-	UINT error = CHANNEL_RC_OK;
+	UINT error = ERROR_INTERNAL_ERROR;
 
 	WINPR_ASSERT(context);
 
@@ -224,12 +234,14 @@ static UINT rdpsnd_server_recv_formats(RdpsndServerContext* context, wStream* s)
 		return CHANNEL_RC_OK;
 	}
 
+	EnterCriticalSection(&context->priv->lock);
 	context->client_formats = audio_formats_new(wNumberOfFormats);
 
 	if (!context->client_formats)
 	{
 		WLog_ERR(TAG, "calloc failed!");
-		return CHANNEL_RC_NO_MEMORY;
+		error = CHANNEL_RC_NO_MEMORY;
+		goto out_free;
 	}
 
 	context->num_client_formats = wNumberOfFormats;
@@ -289,9 +301,11 @@ static UINT rdpsnd_server_recv_formats(RdpsndServerContext* context, wStream* s)
 		WLog_ERR(TAG, "client doesn't support any known format!");
 		goto out_free;
 	}
+	LeaveCriticalSection(&context->priv->lock);
 
 	return CHANNEL_RC_OK;
 out_free:
+	LeaveCriticalSection(&context->priv->lock);
 	rdpsnd_server_client_format_free(context);
 	return error;
 }
@@ -375,13 +389,13 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(context->priv);
 
+	EnterCriticalSection(&context->priv->lock);
 	if ((client_format_index >= context->num_client_formats) || (!context->src_format))
 	{
 		WLog_ERR(TAG, "index %" PRIu16 " is not correct.", client_format_index);
-		return ERROR_INVALID_DATA;
+		goto out;
 	}
 
-	EnterCriticalSection(&context->priv->lock);
 	// Invalidate currently selected format. Should anything fail no function will touch the
 	// buffers.
 	context->selected_client_format = UINT16_MAX;
@@ -395,6 +409,7 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 	if (format->nSamplesPerSec == 0)
 	{
 		WLog_ERR(TAG, "invalid Client Sound Format!");
+		error = ERROR_INVALID_DATA;
 		goto out;
 	}
 
@@ -412,9 +427,22 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 		{
 			error = ERROR_INVALID_DATA;
 			if (format->nBlockAlign / 4ull < format->nChannels)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 			if (format->nChannels == 0)
+			{
+				WLog_ERR(TAG, "Invalid format [%s]: nChannels==0",
+				         audio_format_get_tag_string(format->wFormatTag));
 				goto out;
+			}
+
+			error = CHANNEL_RC_OK;
 
 			/* maximum:
 			 * 1: nBlockAlign=0xFFFF - 4 * nChannels=1 == 0xFFFB
@@ -422,7 +450,14 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 			 */
 			const size_t bs = 4ULL * (format->nBlockAlign - 4ULL * format->nChannels);
 			if (bs == 0)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 
 			context->priv->out_frames -= context->priv->out_frames % bs;
 
@@ -433,10 +468,24 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 		case WAVE_FORMAT_ADPCM:
 		{
+			error = ERROR_INVALID_DATA;
 			if (format->nBlockAlign / 7 < format->nChannels)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 			if (format->nChannels == 0)
+			{
+				WLog_ERR(TAG, "Invalid format [%s]: nChannels==0",
+				         audio_format_get_tag_string(format->wFormatTag));
 				goto out;
+			}
+
+			error = CHANNEL_RC_OK;
 
 			/* maximum:
 			 * 1: nBlockAlign=0xFFFF - 7 * nChannels=1 == 0xFFF8
@@ -458,7 +507,10 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 	context->priv->out_pending_frames = 0;
 	if (context->priv->out_frames > UINT32_MAX / context->priv->src_bytes_per_frame)
+	{
+		WLog_ERR(TAG, "out_frames=%" PRIuz " exceedint limits", context->priv->out_frames);
 		goto out;
+	}
 
 	const size_t out_buffer_size = context->priv->out_frames * context->priv->src_bytes_per_frame;
 	if (context->priv->out_buffer_size < out_buffer_size)
@@ -478,6 +530,8 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 	if (!freerdp_dsp_context_reset(context->priv->dsp_context, format, 0u))
 	{
+		WLog_ERR(TAG, "Invalid format [%s]: reset failed",
+		         audio_format_get_tag_string(format->wFormatTag));
 		error = ERROR_INTERNAL_ERROR;
 		goto out;
 	}
@@ -541,11 +595,14 @@ static UINT rdpsnd_server_training(RdpsndServerContext* context, UINT16 timestam
  * Not an Opus packet: it has no frame sync, every byte after it is taken as
  * part of it, and with zeros there it no longer decodes (the client echoes
  * back the alignment the server offered, which may well be more than 1). */
-static BOOL rdpsnd_server_align_wave_pdu(wStream* s, const AUDIO_FORMAT* format)
+static BOOL rdpsnd_server_align_wave_pdu(wStream* s, size_t payloadOffset,
+                                         const AUDIO_FORMAT* format)
 {
-	size_t size = 0;
 	Stream_SealLength(s);
-	size = Stream_Length(s);
+	const size_t end = Stream_Length(s);
+	if (end < payloadOffset)
+		return FALSE;
+	const size_t size = end - payloadOffset;
 
 	WINPR_ASSERT(format);
 	const UINT32 alignment = format->nBlockAlign;
@@ -569,7 +626,7 @@ static BOOL rdpsnd_server_align_wave_pdu(wStream* s, const AUDIO_FORMAT* format)
  *
  * @return 0 on success, otherwise a Win32 error code
  */
-static UINT rdpsnd_server_send_wave_pdu(RdpsndServerContext* context, UINT16 wTimestamp)
+static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16 wTimestamp)
 {
 	ULONG written = 0;
 	UINT error = CHANNEL_RC_OK;
@@ -592,7 +649,8 @@ static UINT rdpsnd_server_send_wave_pdu(RdpsndServerContext* context, UINT16 wTi
 	Stream_Write_UINT16(s, 0);                               /* BodySize */
 	Stream_Write_UINT16(s, wTimestamp);                      /* wTimeStamp */
 	Stream_Write_UINT16(s, context->selected_client_format); /* wFormatNo */
-	Stream_Write_UINT8(s, context->block_no);                /* cBlockNo */
+	const UINT8 block = getBlockNumber(context);
+	Stream_Write_UINT8(s, block);                            /* cBlockNo */
 	Stream_Seek(s, 3);                                       /* bPad */
 	const size_t start = Stream_GetPosition(s);
 	const BYTE* src = context->priv->out_buffer;
@@ -603,7 +661,7 @@ static UINT rdpsnd_server_send_wave_pdu(RdpsndServerContext* context, UINT16 wTi
 		return ERROR_INTERNAL_ERROR;
 
 	/* Set stream size */
-	if (!rdpsnd_server_align_wave_pdu(s, format))
+	if (!rdpsnd_server_align_wave_pdu(s, start, format))
 		return ERROR_INTERNAL_ERROR;
 
 	const size_t end = Stream_GetPosition(s);
@@ -650,14 +708,20 @@ static UINT rdpsnd_server_send_wave_pdu(RdpsndServerContext* context, UINT16 wTi
 		error = ERROR_INTERNAL_ERROR;
 	}
 
-	context->block_no = (context->block_no + 1) % 256;
-
 out:
 	Stream_ResetPosition(s);
 	context->priv->out_pending_frames = 0;
 	return error;
 }
 
+static UINT rdpsnd_server_send_wave_pdu(RdpsndServerContext* context, UINT16 wTimestamp)
+{
+	WINPR_ASSERT(context);
+	EnterCriticalSection(&context->priv->lock);
+	const UINT rc = rdpsnd_server_send_wave_pdu_int(context, wTimestamp);
+	LeaveCriticalSection(&context->priv->lock);
+	return rc;
+}
 /**
  * Function description
  * context->priv->lock should be obtained before calling this function
@@ -684,11 +748,13 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 	Stream_Write_UINT16(s, 0);                /* BodySize */
 	Stream_Write_UINT16(s, timestamp);        /* wTimeStamp */
 	Stream_Write_UINT16(s, formatNo);         /* wFormatNo */
-	Stream_Write_UINT8(s, context->block_no); /* cBlockNo */
+	const UINT8 block = getBlockNumber(context);
+	Stream_Write_UINT8(s, block);             /* cBlockNo */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT32(s, audioTimeStamp);   /* dwAudioTimeStamp */
+	const size_t start = Stream_GetPosition(s);
 
 	if (encoded)
 	{
@@ -708,8 +774,11 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 			goto out;
 		}
 
+		EnterCriticalSection(&context->priv->lock);
 		const AUDIO_FORMAT* format = &context->client_formats[formatNo];
-		if (!rdpsnd_server_align_wave_pdu(s, format))
+		const BOOL rc = rdpsnd_server_align_wave_pdu(s, start, format);
+		LeaveCriticalSection(&context->priv->lock);
+		if (!rc)
 		{
 			error = ERROR_INTERNAL_ERROR;
 			goto out;
@@ -742,8 +811,6 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 			error = ERROR_INTERNAL_ERROR;
 		}
 	}
-
-	context->block_no = (context->block_no + 1) % 256;
 
 out:
 	Stream_ResetPosition(s);
@@ -1024,16 +1091,10 @@ static UINT rdpsnd_server_start(RdpsndServerContext* context)
 		goto out_close;
 	}
 
-	if (!InitializeCriticalSectionEx(&context->priv->lock, 0, 0))
-	{
-		WLog_ERR(TAG, "InitializeCriticalSectionEx failed!");
-		goto out_pdu;
-	}
-
 	if ((error = rdpsnd_server_send_formats(context)))
 	{
 		WLog_ERR(TAG, "rdpsnd_server_send_formats failed with error %" PRIu32 "", error);
-		goto out_lock;
+		goto out_pdu;
 	}
 
 	if (priv->ownThread)
@@ -1043,7 +1104,7 @@ static UINT rdpsnd_server_start(RdpsndServerContext* context)
 		if (!context->priv->StopEvent)
 		{
 			WLog_ERR(TAG, "CreateEvent failed!");
-			goto out_lock;
+			goto out_pdu;
 		}
 
 		context->priv->Thread =
@@ -1060,8 +1121,6 @@ static UINT rdpsnd_server_start(RdpsndServerContext* context)
 out_stopEvent:
 	(void)CloseHandle(context->priv->StopEvent);
 	context->priv->StopEvent = nullptr;
-out_lock:
-	DeleteCriticalSection(&context->priv->lock);
 out_pdu:
 	Stream_Free(context->priv->rdpsnd_pdu, TRUE);
 	context->priv->rdpsnd_pdu = nullptr;
@@ -1105,8 +1164,6 @@ static UINT rdpsnd_server_stop(RdpsndServerContext* context)
 			context->priv->StopEvent = nullptr;
 		}
 	}
-
-	DeleteCriticalSection(&context->priv->lock);
 
 	if (context->priv->rdpsnd_pdu)
 	{
@@ -1167,6 +1224,12 @@ RdpsndServerContext* rdpsnd_server_context_new(HANDLE vcm)
 		goto fail;
 	}
 
+	if (!InitializeCriticalSectionEx(&priv->lock, 0, 0))
+	{
+		WLog_ERR(TAG, "InitializeCriticalSectionEx failed!");
+		goto fail;
+	}
+
 	priv->expectedBytes = 4;
 	priv->waitingHeader = TRUE;
 	priv->ownThread = TRUE;
@@ -1205,10 +1268,12 @@ void rdpsnd_server_context_free(RdpsndServerContext* context)
 
 		if (context->priv->input_stream)
 			Stream_Free(context->priv->input_stream, TRUE);
+
+		rdpsnd_server_client_format_free(context);
+		DeleteCriticalSection(&context->priv->lock);
 	}
 
 	free(context->server_formats);
-	rdpsnd_server_client_format_free(context);
 	free(context->priv);
 	free(context);
 }
@@ -1295,6 +1360,7 @@ UINT rdpsnd_server_handle_messages(RdpsndServerContext* context)
 	priv->expectedBytes = 4;
 	priv->waitingHeader = TRUE;
 
+	EnterCriticalSection(&priv->lock);
 	switch (priv->msgType)
 	{
 		case SNDC_WAVECONFIRM:
@@ -1326,7 +1392,20 @@ UINT rdpsnd_server_handle_messages(RdpsndServerContext* context)
 			ret = ERROR_INVALID_DATA;
 			break;
 	}
-
+	LeaveCriticalSection(&priv->lock);
 	Stream_ResetPosition(s);
 	return ret;
+}
+
+void rdpsnd_server_context_lock(RdpsndServerContext* context)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->priv);
+	EnterCriticalSection(&context->priv->lock);
+}
+void rdpsnd_server_context_unlock(RdpsndServerContext* context)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->priv);
+	LeaveCriticalSection(&context->priv->lock);
 }

@@ -42,6 +42,8 @@
 #include <freerdp/channels/log.h>
 #define TAG CHANNELS_TAG("addin")
 
+const static size_t MESSAGE_QUEUE_LIMIT = 1024;
+
 extern const STATIC_ENTRY_TABLE CLIENT_STATIC_ENTRY_TABLES[];
 
 static void* freerdp_channels_find_static_entry_in_table(const STATIC_ENTRY_TABLE* table,
@@ -728,10 +730,22 @@ UINT channel_client_post_message(void* MsgsHandle, LPVOID pData, UINT32 dataLeng
 				return ERROR_INTERNAL_ERROR;
 			}
 		}
-		else if (!MessageQueue_Post(internals->queue, nullptr, 0, (void*)data_in, nullptr))
+		else
 		{
-			WLog_ERR(TAG, "MessageQueue_Post failed!");
-			return ERROR_INTERNAL_ERROR;
+			while (MessageQueue_Size(internals->queue) > MESSAGE_QUEUE_LIMIT)
+			{
+				if (freerdp_shall_disconnect_context(internals->ctx) ||
+				    !MessageQueue_Wait(internals->queue))
+				{
+					Stream_Free(data_in, TRUE);
+					return ERROR_INVALID_HANDLE;
+				}
+			}
+			if (!MessageQueue_Post(internals->queue, nullptr, 0, (void*)data_in, nullptr))
+			{
+				WLog_ERR(TAG, "MessageQueue_Post failed!");
+				return ERROR_INTERNAL_ERROR;
+			}
 		}
 	}
 	return CHANNEL_RC_OK;

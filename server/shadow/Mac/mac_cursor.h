@@ -37,10 +37,17 @@ extern "C"
 {
 #endif
 
-	/* The cursor shown now, if it is no larger than maxSize in either
-	 * direction. Free the pixels with mac_cursor_image_free. */
+	/* The cursor shown now, scale times its size, made smaller where it would
+	 * be larger than maxSize in either direction. Free the pixels with
+	 * mac_cursor_image_free. */
 	WINPR_ATTR_NODISCARD
-	BOOL mac_cursor_get(macCursorImage* image, UINT32 maxSize);
+	BOOL mac_cursor_get(macCursorImage* image, double scale, UINT32 maxSize);
+
+	/* The pointer size set in System Settings > Accessibility > Display:
+	 * WindowServer draws the cursor that many times larger than its image,
+	 * from 1 to 4. 1 when it is not set. */
+	WINPR_ATTR_NODISCARD
+	double mac_cursor_scale(void);
 
 	void mac_cursor_image_free(macCursorImage* image);
 

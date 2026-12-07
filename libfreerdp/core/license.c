@@ -504,8 +504,6 @@ static void license_print_scope_list(wLog* log, const SCOPE_LIST* scopeList)
 }
 #endif
 
-static const char licenseStore[] = "licenses";
-
 WINPR_ATTR_NODISCARD
 static BOOL license_ensure_state(rdpLicense* license, LICENSE_STATE state, UINT32 msg)
 {
@@ -578,7 +576,7 @@ static BOOL computeCalHash(wLog* log, const char* hostname, char* hashStr, size_
 {
 	WINPR_DIGEST_CTX* sha1 = nullptr;
 	BOOL ret = FALSE;
-	BYTE hash[20] = WINPR_C_ARRAY_INIT;
+	BYTE hash[WINPR_SHA1_DIGEST_LENGTH] = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(hostname);
 	WINPR_ASSERT(hashStr);
@@ -590,13 +588,12 @@ static BOOL computeCalHash(wLog* log, const char* hostname, char* hashStr, size_
 		goto out;
 	if (!winpr_Digest_Init(sha1, WINPR_MD_SHA1))
 		goto out;
-	if (!winpr_Digest_Update(sha1, (const BYTE*)hostname, strlen(hostname)))
+	if (!winpr_Digest_Update(sha1, hostname, strlen(hostname)))
 		goto out;
 	if (!winpr_Digest_Final(sha1, hash, sizeof(hash)))
 		goto out;
 
-	for (size_t i = 0; i < sizeof(hash); i++, hashStr += 2)
-		(void)sprintf_s(hashStr, 3, "%.2x", hash[i]);
+	winpr_BinToHexStringBuffer(hash, sizeof(hash), hashStr, len, FALSE);
 
 	ret = TRUE;
 out:
@@ -606,69 +603,65 @@ out:
 	return ret;
 }
 
-WINPR_ATTR_NODISCARD
-static BOOL saveCal(wLog* log, const rdpSettings* settings, const BYTE* data, size_t length,
-                    const char* hostname)
+WINPR_ATTR_MALLOC(winpr_zfree, 1)
+static char* licenseCanonicalFilePath(wLog* log, const rdpSettings* settings, const char* hostname,
+                                      char* extension)
 {
-	char hash[41] = WINPR_C_ARRAY_INIT;
-	FILE* fp = nullptr;
-	char* licenseStorePath = nullptr;
-	char filename[MAX_PATH] = WINPR_C_ARRAY_INIT;
-	char filenameNew[MAX_PATH] = WINPR_C_ARRAY_INIT;
-	char* filepath = nullptr;
-	char* filepathNew = nullptr;
-
-	size_t written = 0;
-	BOOL ret = FALSE;
-	const char* path = freerdp_settings_get_string(settings, FreeRDP_ConfigPath);
-
-	WINPR_ASSERT(path);
-	WINPR_ASSERT(data || (length == 0));
+	WINPR_ASSERT(log);
+	WINPR_ASSERT(settings);
 	WINPR_ASSERT(hostname);
+	WINPR_ASSERT(extension);
+
+	char hash[MAX_PATH] = WINPR_C_ARRAY_INIT;
+
+	if (!computeCalHash(log, hostname, hash, sizeof(hash)))
+	{
+		WLog_Print(log, WLOG_ERROR, "unable to compute hostname hash");
+		return nullptr;
+	}
+
+	const char* path = freerdp_settings_get_string(settings, FreeRDP_LicenseStorePath);
+	if (!path)
+	{
+		WLog_Print(log, WLOG_ERROR, "No LicenseStorePath available");
+		return nullptr;
+	}
 
 	if (!winpr_PathFileExists(path))
 	{
 		if (!winpr_PathMakePath(path, nullptr))
 		{
 			WLog_Print(log, WLOG_ERROR, "error creating directory '%s'", path);
-			goto out;
+			return nullptr;
 		}
 		WLog_Print(log, WLOG_INFO, "creating directory %s", path);
 	}
+	return GetCombinedPathV(path, "%s.%s", hash, extension);
+}
 
-	if (!(licenseStorePath = GetCombinedPath(path, licenseStore)))
+WINPR_ATTR_NODISCARD
+static BOOL saveCal(wLog* log, const rdpSettings* settings, const BYTE* data, size_t length,
+                    const char* hostname)
+{
+	FILE* fp = nullptr;
+
+	size_t written = 0;
+	BOOL ret = FALSE;
+
+	WINPR_ASSERT(data || (length == 0));
+	WINPR_ASSERT(hostname);
+
+	char* filepath = licenseCanonicalFilePath(log, settings, hostname, "cal");
+	char* filepathNew = licenseCanonicalFilePath(log, settings, hostname, "cal.new");
+	if (!filepath)
 	{
-		WLog_Print(log, WLOG_ERROR, "Failed to get license store path from '%s' + '%s'", path,
-		           licenseStore);
+		WLog_Print(log, WLOG_ERROR, "Failed to get license file path");
 		goto out;
 	}
 
-	if (!winpr_PathFileExists(licenseStorePath))
+	if (!filepathNew)
 	{
-		if (!winpr_PathMakePath(licenseStorePath, nullptr))
-		{
-			WLog_Print(log, WLOG_ERROR, "error creating directory '%s'", licenseStorePath);
-			goto out;
-		}
-		WLog_Print(log, WLOG_INFO, "creating directory %s", licenseStorePath);
-	}
-
-	if (!computeCalHash(log, hostname, hash, sizeof(hash)))
-		goto out;
-	(void)sprintf_s(filename, sizeof(filename) - 1, "%s.cal", hash);
-	(void)sprintf_s(filenameNew, sizeof(filenameNew) - 1, "%s.cal.new", hash);
-
-	if (!(filepath = GetCombinedPath(licenseStorePath, filename)))
-	{
-		WLog_Print(log, WLOG_ERROR, "Failed to get license file path from '%s' + '%s'", path,
-		           filename);
-		goto out;
-	}
-
-	if (!(filepathNew = GetCombinedPath(licenseStorePath, filenameNew)))
-	{
-		WLog_Print(log, WLOG_ERROR, "Failed to get license new file path from '%s' + '%s'", path,
-		           filenameNew);
+		WLog_Print(log, WLOG_ERROR, "Failed to get license new file path");
 		goto out;
 	}
 
@@ -697,7 +690,6 @@ static BOOL saveCal(wLog* log, const rdpSettings* settings, const BYTE* data, si
 out:
 	winpr_zfree(filepathNew);
 	winpr_zfree(filepath);
-	winpr_zfree(licenseStorePath);
 	return ret;
 }
 
@@ -705,9 +697,6 @@ WINPR_ATTR_MALLOC(free, 1)
 static BYTE* loadCalFile(wLog* log, const rdpSettings* settings, const char* hostname,
                          size_t* dataLen)
 {
-	char* licenseStorePath = nullptr;
-	char calFilename[MAX_PATH] = WINPR_C_ARRAY_INIT;
-	char hash[41] = WINPR_C_ARRAY_INIT;
 	INT64 length = 0;
 	size_t status = 0;
 	FILE* fp = nullptr;
@@ -717,19 +706,7 @@ static BYTE* loadCalFile(wLog* log, const rdpSettings* settings, const char* hos
 	WINPR_ASSERT(hostname);
 	WINPR_ASSERT(dataLen);
 
-	if (!computeCalHash(log, hostname, hash, sizeof(hash)))
-	{
-		WLog_Print(log, WLOG_ERROR, "%s: unable to compute hostname hash", __func__);
-		return nullptr;
-	}
-
-	(void)sprintf_s(calFilename, sizeof(calFilename) - 1, "%s.cal", hash);
-
-	if (!(licenseStorePath = GetCombinedPath(
-	          freerdp_settings_get_string(settings, FreeRDP_ConfigPath), licenseStore)))
-		return nullptr;
-
-	char* calPath = GetCombinedPath(licenseStorePath, calFilename);
+	char* calPath = licenseCanonicalFilePath(log, settings, hostname, "cal");
 	if (!calPath)
 		goto fail;
 
@@ -765,7 +742,6 @@ static BYTE* loadCalFile(wLog* log, const rdpSettings* settings, const char* hos
 
 	(void)fclose(fp);
 	winpr_zfree(calPath);
-	winpr_zfree(licenseStorePath);
 	return ret;
 
 fail:
@@ -774,7 +750,6 @@ fail:
 	if (fp)
 		(void)fclose(fp);
 	winpr_zfree(calPath);
-	winpr_zfree(licenseStorePath);
 	return nullptr;
 }
 
@@ -899,13 +874,13 @@ static BOOL license_send(rdpLicense* license, wStream* s, BYTE type, UINT16 sec_
 	DEBUG_LICENSE("Sending %s Packet", license_request_type_string(type));
 	const size_t length = Stream_GetPosition(s);
 	if (length < license->PacketHeaderLength)
-		return FALSE;
+		goto fail;
 	if (length > UINT16_MAX + license->PacketHeaderLength)
-		return FALSE;
+		goto fail;
 
 	const UINT16 wMsgSize = (UINT16)(length - license->PacketHeaderLength);
 	if (!Stream_SetPosition(s, license->PacketHeaderLength))
-		return FALSE;
+		goto fail;
 	BYTE flags = PREAMBLE_VERSION_3_0;
 
 	/**
@@ -917,10 +892,7 @@ static BOOL license_send(rdpLicense* license, wStream* s, BYTE type, UINT16 sec_
 		flags |= EXTENDED_ERROR_MSG_SUPPORTED;
 
 	if (!license_write_preamble(s, type, flags, wMsgSize))
-	{
-		Stream_Release(s);
-		return FALSE;
-	}
+		goto fail;
 
 #ifdef WITH_DEBUG_LICENSE
 	WLog_Print(license->log, WLOG_DEBUG, "Sending %s Packet, length %" PRIu16 "",
@@ -929,9 +901,13 @@ static BOOL license_send(rdpLicense* license, wStream* s, BYTE type, UINT16 sec_
 	                 wMsgSize);
 #endif
 	if (!Stream_SetPosition(s, length))
-		return FALSE;
+		goto fail;
 	const BOOL ret = rdp_send(rdp, s, MCS_GLOBAL_CHANNEL_ID, sec_flags);
 	return ret;
+
+fail:
+	Stream_Release(s);
+	return FALSE;
 }
 
 BOOL license_write_server_upgrade_license(const rdpLicense* license, wStream* s)
@@ -1339,8 +1315,7 @@ BOOL license_encrypt_premaster_secret(rdpLicense* license)
 		return FALSE;
 	}
 
-	license->EncryptedPremasterSecret->type = BB_RANDOM_BLOB;
-	license->EncryptedPremasterSecret->length = sizeof(license->PremasterSecret);
+	UINT16 EncryptedPremasterSecretLength = sizeof(license->PremasterSecret);
 #ifndef LICENSE_NULL_PREMASTER_SECRET
 	{
 		const SSIZE_T length =
@@ -1353,9 +1328,15 @@ BOOL license_encrypt_premaster_secret(rdpLicense* license)
 			winpr_znfree(EncryptedPremasterSecret, info->ModulusLength);
 			return FALSE;
 		}
-		license->EncryptedPremasterSecret->length = (UINT16)length;
+		EncryptedPremasterSecretLength = (UINT16)length;
 	}
 #endif
+
+	/* only replace the old blob after encryption succeeded, data and length must always match */
+	winpr_znfree(license->EncryptedPremasterSecret->data,
+	             license->EncryptedPremasterSecret->length);
+	license->EncryptedPremasterSecret->type = BB_RANDOM_BLOB;
+	license->EncryptedPremasterSecret->length = EncryptedPremasterSecretLength;
 	license->EncryptedPremasterSecret->data = EncryptedPremasterSecret;
 	return TRUE;
 }
@@ -1737,12 +1718,37 @@ static BOOL license_write_encrypted_premaster_secret_blob(wLog* log, wStream* s,
 
 WINPR_ATTR_NODISCARD
 static BOOL license_read_encrypted_premaster_secret_blob(wLog* log, wStream* s, LICENSE_BLOB* blob,
-                                                         UINT32* ModulusLength)
+                                                         UINT32* BlobLength)
 {
 	if (!license_read_binary_blob(log, s, blob))
 		return FALSE;
-	WINPR_ASSERT(ModulusLength);
-	*ModulusLength = blob->length;
+	WINPR_ASSERT(BlobLength);
+	*BlobLength = blob->length;
+	return TRUE;
+}
+
+/* Validate the wire length of an EncryptedPremasterSecret blob.
+ *
+ * [MS-RDPELE] 5.1.1.1 references [MS-RDPBCGR] 5.3.4 for the RSA encryption of the
+ * premaster secret. [MS-RDPBCGR] 5.3.4.1 requires the encryption result to be copied
+ * into a zeroed-out buffer of size (bitlen / 8) + 8, so a conformant client sends
+ * ModulusLength + 8 bytes. Implementations skipping the zero padding send the raw
+ * RSA encryption result of ModulusLength bytes. Accept both, reject everything else.
+ */
+WINPR_ATTR_NODISCARD
+static BOOL license_check_encrypted_premaster_secret_length(wLog* log, UINT32 BlobLength,
+                                                            UINT32 ModulusLength)
+{
+	/* Compare by subtraction: the first clause guarantees no wraparound, unlike
+	 * ModulusLength + 8 which overflows for ModulusLength close to UINT32_MAX. */
+	if ((BlobLength < ModulusLength) || (BlobLength - ModulusLength > 8))
+	{
+		WLog_Print(log, WLOG_WARN,
+		           "EncryptedPremasterSecret blob length %" PRIu32 " outside valid range [%" PRIu32
+		           ", %" PRIu32 "]",
+		           BlobLength, ModulusLength, ModulusLength + 8);
+		return FALSE;
+	}
 	return TRUE;
 }
 
@@ -2008,19 +2014,14 @@ BOOL license_read_license_info(rdpLicense* license, wStream* s)
 
 	/* Licensing Binary Blob with EncryptedPreMasterSecret: */
 	{
-		UINT32 ModulusLength = 0;
+		UINT32 BlobLength = 0;
 		if (!license_read_encrypted_premaster_secret_blob(
-		        license->log, s, license->EncryptedPremasterSecret, &ModulusLength))
+		        license->log, s, license->EncryptedPremasterSecret, &BlobLength))
 			goto error;
 
-		if (ModulusLength != info->ModulusLength)
-		{
-			WLog_Print(license->log, WLOG_WARN,
-			           "EncryptedPremasterSecret,::ModulusLength[%" PRIu32
-			           "] != rdpCertInfo::ModulusLength[%" PRIu32 "]",
-			           ModulusLength, info->ModulusLength);
+		if (!license_check_encrypted_premaster_secret_length(license->log, BlobLength,
+		                                                     info->ModulusLength))
 			goto error;
-		}
 	}
 
 	/* Licensing Binary Blob with LicenseInfo: */
@@ -2562,23 +2563,18 @@ BOOL license_read_new_license_request_packet(rdpLicense* license, wStream* s)
 	            sizeof(license->ClientRandom)); /* ClientRandom (32 bytes) */
 
 	/* EncryptedPremasterSecret */
-	UINT32 ModulusLength = 0;
+	UINT32 BlobLength = 0;
 	if (!license_read_encrypted_premaster_secret_blob(
-	        license->log, s, license->EncryptedPremasterSecret, &ModulusLength))
+	        license->log, s, license->EncryptedPremasterSecret, &BlobLength))
 		return FALSE;
 
 	const rdpCertInfo* info = freerdp_certificate_get_info(license->certificate);
 	if (!info)
 		WLog_Print(license->log, WLOG_WARN,
 		           "Missing license certificate, skipping ModulusLength checks");
-	else if (ModulusLength != info->ModulusLength)
-	{
-		WLog_Print(license->log, WLOG_WARN,
-		           "EncryptedPremasterSecret expected to be %" PRIu32 " bytes, but read %" PRIu32
-		           " bytes",
-		           info->ModulusLength, ModulusLength);
+	else if (!license_check_encrypted_premaster_secret_length(license->log, BlobLength,
+	                                                          info->ModulusLength))
 		return FALSE;
-	}
 
 	/* ClientUserName */
 	if (!license_read_binary_blob(license->log, s, license->ClientUserName))
@@ -2658,7 +2654,12 @@ BOOL license_answer_license_request(rdpLicense* license)
 	{
 		WINPR_ASSERT(license->ClientUserName);
 		const size_t len = strlen(username) + 1;
-		WINPR_ASSERT(len <= UINT16_MAX);
+		if (len > UINT16_MAX)
+		{
+			WLog_Print(license->log, WLOG_ERROR, "ClientUserName length %" PRIuz " > UINT16_MAX",
+			           len);
+			goto fail;
+		}
 
 		license->ClientUserName->data = (BYTE*)username;
 		license->ClientUserName->length = (UINT16)len;
@@ -2667,13 +2668,19 @@ BOOL license_answer_license_request(rdpLicense* license)
 	{
 		WINPR_ASSERT(license->ClientMachineName);
 		const size_t len = strlen(license->rdp->settings->ClientHostname) + 1;
-		WINPR_ASSERT(len <= UINT16_MAX);
+		if (len > UINT16_MAX)
+		{
+			WLog_Print(license->log, WLOG_ERROR, "ClientMachineName length %" PRIuz " > UINT16_MAX",
+			           len);
+			goto fail;
+		}
 
 		license->ClientMachineName->data = (BYTE*)license->rdp->settings->ClientHostname;
 		license->ClientMachineName->length = (UINT16)len;
 	}
 	status = license_write_new_license_request_packet(license, s);
 
+fail:
 	WINPR_ASSERT(license->ClientUserName);
 	license->ClientUserName->data = nullptr;
 	license->ClientUserName->length = 0;
@@ -3075,13 +3082,19 @@ static BOOL license_set_string(wLog* log, const char* what, const char* value, B
 
 	size_t len = 0;
 	*cnv.w = ConvertUtf8ToWCharAlloc(value, &len);
-	if (!*cnv.w || (len > UINT32_MAX / sizeof(WCHAR)))
+	if (!*cnv.w || (len >= UINT32_MAX / sizeof(WCHAR)))
 	{
-		WLog_Print(log, WLOG_ERROR, "license->ProductInfo: %s == %p || %" PRIuz " > UINT32_MAX",
+		WLog_Print(log, WLOG_ERROR,
+		           "license->ProductInfo: %s == %p || (%" PRIuz
+		           " + 1) * sizeof(WCHAR) > UINT32_MAX",
 		           what, (void*)(*cnv.w), len);
 		return FALSE;
 	}
-	*dstLen = (UINT32)(len * sizeof(WCHAR));
+
+	/* [MS-RDPELE] 2.2.2.1.1: cbCompanyName and cbProductId are byte counts
+	 * including the terminating NUL. ConvertUtf8ToWCharAlloc() returns the
+	 * character count without the terminator. */
+	*dstLen = (UINT32)((len + 1) * sizeof(WCHAR));
 	return TRUE;
 }
 

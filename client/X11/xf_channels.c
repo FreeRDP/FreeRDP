@@ -47,6 +47,11 @@ void xf_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEven
 	settings = xfc->common.context.settings;
 	WINPR_ASSERT(settings);
 
+	if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
+		xf_rail_init(xfc, (RailClientContext*)e->pInterface);
+
+	freerdp_client_OnChannelConnectedEventHandler(context, e);
+
 	if (FALSE)
 	{
 	}
@@ -60,10 +65,6 @@ void xf_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEven
 	{
 		xf_graphics_pipeline_init(xfc, (RdpgfxClientContext*)e->pInterface);
 	}
-	else if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
-	{
-		xf_rail_init(xfc, (RailClientContext*)e->pInterface);
-	}
 	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
 		xf_cliprdr_init(xfc, (CliprdrClientContext*)e->pInterface);
@@ -74,13 +75,9 @@ void xf_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEven
 	}
 	else if (strcmp(e->name, VIDEO_CONTROL_DVC_CHANNEL_NAME) == 0)
 	{
-		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
-			gdi_video_control_init(xfc->common.context.gdi, (VideoClientContext*)e->pInterface);
-		else
+		if (!freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 			xf_video_control_init(xfc, (VideoClientContext*)e->pInterface);
 	}
-
-	freerdp_client_OnChannelConnectedEventHandler(context, e);
 }
 
 void xf_OnChannelDisconnectedEventHandler(void* context, const ChannelDisconnectedEventArgs* e)
@@ -122,9 +119,7 @@ void xf_OnChannelDisconnectedEventHandler(void* context, const ChannelDisconnect
 	}
 	else if (strcmp(e->name, VIDEO_CONTROL_DVC_CHANNEL_NAME) == 0)
 	{
-		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
-			gdi_video_control_uninit(xfc->common.context.gdi, (VideoClientContext*)e->pInterface);
-		else
+		if (!freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 			xf_video_control_uninit(xfc, (VideoClientContext*)e->pInterface);
 	}
 

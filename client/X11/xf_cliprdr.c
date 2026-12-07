@@ -122,6 +122,7 @@ struct xf_clipboard
 
 	Window owner;
 	BOOL sync;
+	BOOL local_files_via_uri;
 
 	/* INCR mechanism */
 	Atom incr_atom;
@@ -279,9 +280,6 @@ static BOOL xf_cliprdr_update_owner(xfClipboard* clipboard)
 	xfContext* xfc = clipboard->xfc;
 	WINPR_ASSERT(xfc);
 
-	if (!clipboard->sync)
-		return FALSE;
-
 	Window owner =
 	    LogDynAndXGetSelectionOwner(clipboard->log, xfc->display, clipboard->clipboard_atom);
 	if (clipboard->owner == owner)
@@ -293,7 +291,8 @@ static BOOL xf_cliprdr_update_owner(xfClipboard* clipboard)
 
 static void xf_cliprdr_check_owner(xfClipboard* clipboard)
 {
-	if (xf_cliprdr_update_owner(clipboard))
+	/* Track the owner before Monitor Ready too: Monitor Ready announces it. */
+	if (xf_cliprdr_update_owner(clipboard) && clipboard->sync)
 		xf_cliprdr_send_client_format_list(clipboard);
 }
 
@@ -364,15 +363,30 @@ static BOOL xf_cliprdr_is_raw_transfer_available(xfClipboard* clipboard)
 	return is_enabled != 0;
 }
 
-static BOOL xf_cliprdr_formats_equal(const CLIPRDR_FORMAT* server, const xfCliprdrFormat* client)
+static BOOL xf_cliprdr_formats_equal(const xfClipboard* clipboard, const CLIPRDR_FORMAT* server,
+                                     const xfCliprdrFormat* client)
 {
+	WINPR_ASSERT(clipboard);
 	WINPR_ASSERT(server);
 	WINPR_ASSERT(client);
 
 	if (server->formatName && client->formatName)
 	{
 		/* The server may be using short format names while we store them in full form. */
-		return (0 == strncmp(server->formatName, client->formatName, strlen(server->formatName)));
+		if (strncmp(server->formatName, client->formatName, strlen(server->formatName)) != 0)
+			return FALSE;
+
+		/* The channel filters file formats by their full name only, so a shortened name
+		 * accepted as file list here must respect the clipboard file policy as well. */
+		if (strcmp(client->formatName, type_FileGroupDescriptorW) == 0)
+		{
+			WINPR_ASSERT(clipboard->xfc);
+			const UINT32 mask = freerdp_settings_get_uint32(clipboard->xfc->common.context.settings,
+			                                                FreeRDP_ClipboardFeatureMask);
+			if ((mask & CLIPRDR_FLAG_REMOTE_TO_LOCAL_FILES) == 0)
+				return FALSE;
+		}
+		return TRUE;
 	}
 
 	if (!server->formatName && !client->formatName)
@@ -463,7 +477,7 @@ static const CLIPRDR_FORMAT* xf_cliprdr_get_server_format_by_atom(xfClipboard* c
 			{
 				const CLIPRDR_FORMAT* server_format = &(clipboard->serverFormats[j]);
 
-				if (xf_cliprdr_formats_equal(server_format, client_format))
+				if (xf_cliprdr_formats_equal(clipboard, server_format, client_format))
 					return server_format;
 			}
 		}
@@ -590,6 +604,18 @@ error:
 	return nullptr;
 }
 
+static void xf_cliprdr_free_formats(CLIPRDR_FORMAT* formats, UINT32 numFormats)
+{
+	WINPR_ASSERT(formats || (numFormats == 0));
+
+	for (UINT32 i = 0; i < numFormats; i++)
+	{
+		free(formats[i].formatName);
+	}
+
+	free(formats);
+}
+
 static CLIPRDR_FORMAT* xf_cliprdr_parse_server_format_list(wLog* log, BYTE* data, size_t length,
                                                            UINT32* numFormats)
 {
@@ -653,21 +679,11 @@ static CLIPRDR_FORMAT* xf_cliprdr_parse_server_format_list(wLog* log, BYTE* data
 	return formats;
 error:
 	Stream_Free(s, FALSE);
-	free(formats);
+	/* formats is zero initialized, names not yet read are nullptr */
+	if (formats)
+		xf_cliprdr_free_formats(formats, *numFormats);
 	*numFormats = 0;
 	return nullptr;
-}
-
-static void xf_cliprdr_free_formats(CLIPRDR_FORMAT* formats, UINT32 numFormats)
-{
-	WINPR_ASSERT(formats || (numFormats == 0));
-
-	for (UINT32 i = 0; i < numFormats; i++)
-	{
-		free(formats[i].formatName);
-	}
-
-	free(formats);
 }
 
 static CLIPRDR_FORMAT* xf_cliprdr_get_raw_server_formats(xfClipboard* clipboard, UINT32* numFormats)
@@ -861,8 +877,24 @@ static CLIPRDR_FORMAT* xf_cliprdr_get_client_formats(xfClipboard* clipboard, UIN
 		*atoms = nullptr;
 	}
 
+	clipboard->local_files_via_uri = FALSE;
 	if (xf_cliprdr_is_raw_transfer_available(clipboard))
+	{
 		formats = xf_cliprdr_get_raw_server_formats(clipboard, numFormats);
+		/* Raw file descriptors alone cannot relay the source client's file contents. */
+		for (UINT32 i = 0; i < *numFormats; i++)
+		{
+			if (formats[i].formatName &&
+			    strcmp(formats[i].formatName, type_FileGroupDescriptorW) == 0)
+			{
+				clipboard->local_files_via_uri = TRUE;
+				xf_cliprdr_free_formats(formats, *numFormats);
+				formats = nullptr;
+				*numFormats = 0;
+				break;
+			}
+		}
+	}
 
 	if (*numFormats == 0)
 	{
@@ -1377,9 +1409,15 @@ static BOOL xf_cliprdr_process_selection_notify(xfClipboard* clipboard,
 			 * xf_cliprdr_send_client_format_list would issue a new TARGETS request,
 			 * and an owner that keeps refusing (Xwayland can) turns that into a
 			 * busy loop that also sends the server a format list on every turn,
-			 * built from the stale TARGETS of the previous owner. Drop what was
-			 * cached and wait for the next owner change. */
-			xf_cliprdr_send_format_list(clipboard, nullptr, 0, nullptr, 0);
+			 * built from the stale TARGETS of the previous owner. Wait for the
+			 * next owner change.
+			 *
+			 * Do not announce an empty format list here: Xwayland refuses while
+			 * it is still handing the selection over (e.g. on focus change), so
+			 * the server would get "empty" squeezed between two real lists, and
+			 * Windows rdpclip then stops requesting data on paste. */
+			WLog_Print(clipboard->log, WLOG_DEBUG,
+			           "TARGETS refused by owner, waiting for next owner change");
 		}
 		else
 		{
@@ -1698,8 +1736,8 @@ static BOOL xf_cliprdr_process_selection_request(xfClipboard* clipboard,
 				                                      &nullTerminated);
 
 				HashTable_Lock(clipboard->cachedRawData);
-				cached_raw_data =
-				    HashTable_GetItemValue(clipboard->cachedRawData, (void*)(UINT_PTR)srcFormatId);
+				cached_raw_data = HashTable_GetItemValue(clipboard->cachedRawData,
+				                                         format_to_cache_slot(srcFormatId));
 				HashTable_Unlock(clipboard->cachedRawData);
 
 				DEBUG_CLIPRDR("hasCachedRawData: %u, rawDataLength: %u", cached_raw_data ? 1u : 0u,
@@ -1977,21 +2015,29 @@ static UINT xf_cliprdr_send_client_format_list(xfClipboard* clipboard)
 	xfContext* xfc = clipboard->xfc;
 	WINPR_ASSERT(xfc);
 
-	UINT32 numFormats = 0;
-	Atom* atoms = nullptr;
-	size_t atomsCount = 0;
-	CLIPRDR_FORMAT* formats =
-	    xf_cliprdr_get_client_formats(clipboard, &numFormats, &atoms, &atomsCount);
-
-	const UINT ret = xf_cliprdr_send_format_list(clipboard, formats, numFormats, atoms, atomsCount);
-
 	if (clipboard->owner && clipboard->owner != xfc->drawable)
 	{
-		/* Request the owner for TARGETS, and wait for SelectionNotify event */
+		/* Request the owner for TARGETS, and wait for SelectionNotify event.
+		 * The format list is sent from there: what is in property_atom now are
+		 * the TARGETS of the previous owner, announcing them would be stale. */
+		LogDynAndXDeleteProperty(clipboard->log, xfc->display, xfc->drawable,
+		                         clipboard->property_atom);
 		LogDynAndXConvertSelection(clipboard->log, xfc->display, clipboard->clipboard_atom,
 		                           clipboard->targets[1], clipboard->property_atom, xfc->drawable,
 		                           CurrentTime);
+		return CHANNEL_RC_OK;
 	}
+
+	UINT32 numFormats = 0;
+	Atom* atoms = nullptr;
+	size_t atomsCount = 0;
+	CLIPRDR_FORMAT* formats = nullptr;
+
+	/* No owner: the clipboard is empty, whatever property_atom still holds. */
+	if (clipboard->owner)
+		formats = xf_cliprdr_get_client_formats(clipboard, &numFormats, &atoms, &atomsCount);
+
+	const UINT ret = xf_cliprdr_send_format_list(clipboard, formats, numFormats, atoms, atomsCount);
 
 	xf_cliprdr_free_formats(formats, numFormats);
 
@@ -2034,16 +2080,35 @@ static UINT xf_cliprdr_monitor_ready(CliprdrClientContext* context,
 
 	WINPR_UNUSED(monitorReady);
 
+	xfContext* xfc = clipboard->xfc;
+	WINPR_ASSERT(xfc);
+
+	UINT res = ERROR_INTERNAL_ERROR;
+
+	xf_lock_x11(xfc);
 	const UINT ret = xf_cliprdr_send_client_capabilities(clipboard);
 	if (ret != CHANNEL_RC_OK)
-		return ret;
+	{
+		res = ret;
+		goto out;
+	}
+
+	/* The owner may have taken the selection before we subscribed to XFixes:
+	 * no event announces such an owner, so read it before the format list. */
+	xf_cliprdr_update_owner(clipboard);
 
 	const UINT ret2 = xf_cliprdr_send_client_format_list(clipboard);
 	if (ret2 != CHANNEL_RC_OK)
-		return ret2;
+	{
+		res = ret2;
+		goto out;
+	}
 
 	clipboard->sync = TRUE;
-	return CHANNEL_RC_OK;
+	res = CHANNEL_RC_OK;
+out:
+	xf_unlock_x11(xfc);
+	return res;
 }
 
 /**
@@ -2219,7 +2284,7 @@ static UINT xf_cliprdr_server_format_list(CliprdrClientContext* context,
 		for (size_t j = 0; j < clipboard->numClientFormats; j++)
 		{
 			const xfCliprdrFormat* clientFormat = &clipboard->clientFormats[j];
-			if (xf_cliprdr_formats_equal(format, clientFormat))
+			if (xf_cliprdr_formats_equal(clipboard, format, clientFormat))
 			{
 				if ((clientFormat->formatName != nullptr) &&
 				    (strcmp(type_FileGroupDescriptorW, clientFormat->formatName) == 0))
@@ -2281,20 +2346,30 @@ xf_cliprdr_server_format_data_request(CliprdrClientContext* context,
 
 	const uint32_t formatId = formatDataRequest->requestedFormatId;
 
+	UINT ret = ERROR_INTERNAL_ERROR;
 	const UINT32 mask =
 	    freerdp_settings_get_uint32(context->rdpcontext->settings, FreeRDP_ClipboardFeatureMask);
+
+	xf_lock_x11(xfc);
 	const UINT32 fileId = ClipboardRegisterFormat(clipboard->system, type_FileGroupDescriptorW);
 	if (fileId == formatDataRequest->requestedFormatId)
 	{
 		if ((mask & CLIPRDR_FLAG_LOCAL_TO_REMOTE_FILES) == 0)
-			return xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+		{
+			ret = xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+			goto out;
+		}
 	}
 	else
 	{
 		if ((mask & CLIPRDR_FLAG_LOCAL_TO_REMOTE) == 0)
-			return xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+		{
+			ret = xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+			goto out;
+		}
 	}
-	const BOOL rawTransfer = xf_cliprdr_is_raw_transfer_available(clipboard);
+	const BOOL rawTransfer =
+	    !clipboard->local_files_via_uri && xf_cliprdr_is_raw_transfer_available(clipboard);
 
 	if (rawTransfer)
 	{
@@ -2308,7 +2383,10 @@ xf_cliprdr_server_format_data_request(CliprdrClientContext* context,
 
 	clipboard->requestedFormatId = rawTransfer ? CF_RAW : formatId;
 	if (!format)
-		return xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+	{
+		ret = xf_cliprdr_send_data_response(clipboard, format, nullptr, 0);
+		goto out;
+	}
 
 	DEBUG_CLIPRDR("requested format 0x%08" PRIx32 " [%s] {local 0x%08" PRIx32 " [%s]} [%s]",
 	              format->formatToRequest, ClipboardGetFormatIdString(format->formatToRequest),
@@ -2319,7 +2397,11 @@ xf_cliprdr_server_format_data_request(CliprdrClientContext* context,
 	                           format->atom, clipboard->property_atom, xfc->drawable, CurrentTime);
 	LogDynAndXFlush(clipboard->log, xfc->display);
 	/* After this point, we expect a SelectionNotify event from the clipboard owner. */
-	return CHANNEL_RC_OK;
+	ret = CHANNEL_RC_OK;
+
+out:
+	xf_unlock_x11(xfc);
+	return ret;
 }
 
 /**
@@ -2485,7 +2567,7 @@ xf_cliprdr_server_format_data_response(CliprdrClientContext* context,
 				{
 					if (!(bRawCached =
 					          HashTable_Insert(clipboard->cachedRawData,
-					                           (void*)(UINT_PTR)srcFormatId, cached_raw_data)))
+					                           format_to_cache_slot(srcFormatId), cached_raw_data)))
 					{
 						WLog_Print(clipboard->log, WLOG_WARN, "Failed to cache clipboard data");
 						xf_cached_data_free(cached_raw_data);
@@ -2981,5 +3063,8 @@ void xf_cliprdr_uninit(xfContext* xfc, CliprdrClientContext* cliprdr)
 		cliprdr_file_context_uninit(xfc->clipboard->file, cliprdr);
 		ClipboardUnlock(xfc->clipboard->system);
 		xfc->clipboard->context = nullptr;
+		/* The clipboard outlives the channel: after a reconnect or redirect the new channel must
+		 * see its Monitor Ready before we announce the local clipboard ([MS-RDPECLIP] 1.3.2.1). */
+		xfc->clipboard->sync = FALSE;
 	}
 }

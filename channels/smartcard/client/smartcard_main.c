@@ -319,9 +319,9 @@ static UINT smartcard_free_(SMARTCARD_DEVICE* smartcard)
 	}
 
 	Stream_Free(smartcard->device.data, TRUE);
-	ListDictionary_Free(smartcard->rgOutstandingMessages);
 
 	smartcard_call_context_free(smartcard->callctx);
+	ListDictionary_Free(smartcard->rgOutstandingMessages);
 	DeleteCriticalSection(&smartcard->lock);
 
 	free(smartcard);
@@ -348,7 +348,7 @@ static UINT smartcard_free(DEVICE* device)
 
 	/* Stopping all threads and cancelling all IRPs */
 
-	if (smartcard->IrpQueue)
+	if (smartcard->IrpQueue && smartcard->thread)
 	{
 		if (MessageQueue_PostQuit(smartcard->IrpQueue, 0) &&
 		    (WaitForSingleObject(smartcard->thread, INFINITE) == WAIT_FAILED))
@@ -417,7 +417,6 @@ static UINT smartcard_process_irp(SMARTCARD_DEVICE* smartcard, IRP* irp, BOOL* h
 {
 	LONG status = 0;
 	BOOL asyncIrp = FALSE;
-	SMARTCARD_CONTEXT* pContext = nullptr;
 
 	WINPR_ASSERT(smartcard);
 	WINPR_ASSERT(handled);
@@ -521,7 +520,8 @@ static UINT smartcard_process_irp(SMARTCARD_DEVICE* smartcard, IRP* irp, BOOL* h
 				break;
 		}
 
-		pContext = smartcard_call_get_context(smartcard->callctx, element->operation.hContext);
+		SMARTCARD_CONTEXT* pContext =
+		    smartcard_call_get_context(smartcard->callctx, element->operation.hContext);
 
 		if (!pContext)
 			asyncIrp = FALSE;
@@ -530,6 +530,7 @@ static UINT smartcard_process_irp(SMARTCARD_DEVICE* smartcard, IRP* irp, BOOL* h
 		{
 			UINT error = 0;
 
+			smartcard_call_return_context(smartcard->callctx, pContext);
 			status =
 			    smartcard_irp_device_control_call(smartcard->callctx, element->irp->output,
 			                                      &element->irp->IoStatus, &element->operation);
@@ -567,7 +568,10 @@ static UINT smartcard_process_irp(SMARTCARD_DEVICE* smartcard, IRP* irp, BOOL* h
 						break;
 				}
 
-				if (!MessageQueue_Post(queue, nullptr, 0, (void*)element, nullptr))
+				const BOOL rc = MessageQueue_Post(queue, nullptr, 0, (void*)element, nullptr);
+				smartcard_call_return_context(smartcard->callctx, pContext);
+
+				if (!rc)
 				{
 					smartcard_operation_free(&element->operation, TRUE);
 					WLog_ERR(TAG, "MessageQueue_Post failed!");
@@ -791,7 +795,10 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE DeviceServiceEntry(PDEVICE_SERVICE_ENTRY_POIN
 	if (pEntryPoints->device->Name)
 	{
 		if (!smartcard_call_context_add(smartcard->callctx, pEntryPoints->device->Name))
+		{
+			error = CHANNEL_RC_NO_MEMORY;
 			goto fail;
+		}
 	}
 
 	return CHANNEL_RC_OK;

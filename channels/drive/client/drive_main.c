@@ -48,6 +48,12 @@
 
 #include "drive_file.h"
 
+/* Upper limit of files and directories a server may keep open per redirected drive.
+ * Every regular file holds a file descriptor of the client process and every request
+ * looks up its FileId in the list of open files, so the server must not be able to
+ * grow that list without bounds. */
+#define DRIVE_MAX_OPEN_FILES 512
+
 typedef struct
 {
 	DEVICE device;
@@ -177,6 +183,16 @@ static UINT drive_process_irp_create(DRIVE_DEVICE* drive, IRP* irp)
 
 	if (!Stream_CheckAndLogRequiredLength(TAG, irp->input, PathLength))
 		return ERROR_INVALID_DATA;
+
+	if (ListDictionary_Count(drive->files) >= DRIVE_MAX_OPEN_FILES)
+	{
+		WLog_WARN(TAG, "Too many open files (limit %d), rejecting IRP_MJ_CREATE",
+		          DRIVE_MAX_OPEN_FILES);
+		irp->IoStatus = STATUS_TOO_MANY_OPENED_FILES;
+		Stream_Write_UINT32(irp->output, 0); /* FileId */
+		Stream_Write_UINT8(irp->output, 0);  /* Information */
+		return CHANNEL_RC_OK;
+	}
 
 	const WCHAR* path = Stream_ConstPointer(irp->input);
 	UINT32 FileId = irp->devman->id_sequence++;

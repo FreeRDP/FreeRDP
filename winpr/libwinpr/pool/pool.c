@@ -159,14 +159,24 @@ fail:
 	return rc;
 }
 
+static INIT_ONCE init_once_default_pool = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK init_default_pool(WINPR_ATTR_UNUSED PINIT_ONCE once,
+                                       WINPR_ATTR_UNUSED PVOID param,
+                                       WINPR_ATTR_UNUSED PVOID* context)
+{
+	return InitializeThreadpool(&DEFAULT_POOL);
+}
+
 PTP_POOL GetDefaultThreadpool(void)
 {
-	PTP_POOL pool = &DEFAULT_POOL;
-
-	if (!InitializeThreadpool(pool))
+	/* The default pool is shared by every caller that passes no callback environment
+	 * (rfx, progressive, yuv, proxy smartcard). Initialize it exactly once, otherwise
+	 * concurrent first users each create queues and threads and overwrite each other. */
+	if (!InitOnceExecuteOnce(&init_once_default_pool, init_default_pool, nullptr, nullptr))
 		return nullptr;
 
-	return pool;
+	return &DEFAULT_POOL;
 }
 
 PTP_POOL winpr_CreateThreadpool(PVOID reserved)

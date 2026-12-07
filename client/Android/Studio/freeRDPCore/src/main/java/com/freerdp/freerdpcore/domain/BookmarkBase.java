@@ -53,6 +53,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 	private static final String keyMicrophone = "bookmark.redirect_microphone";
 	private static final String keyCamera = "bookmark.redirect_camera";
 	private static final String keyPrinter = "bookmark.redirect_printer";
+	private static final String keyClipboard = "bookmark.redirect_clipboard";
 	private static final String keySecurity = "bookmark.security";
 	private static final String keyRemoteApp = "bookmark.remote_program";
 	private static final String keyAlternateShell = "bookmark.alternate_shell";
@@ -344,6 +345,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 		editor.putBoolean(keyMicrophone, advancedSettings.getRedirectMicrophone());
 		editor.putBoolean(keyCamera, advancedSettings.getRedirectCamera());
 		editor.putBoolean(keyPrinter, advancedSettings.getRedirectPrinter());
+		editor.putBoolean(keyClipboard, advancedSettings.getRedirectClipboard());
 		editor.putInt(keySecurity, advancedSettings.getSecurity());
 		editor.putString(keyRemoteApp, advancedSettings.getRemoteProgram());
 		editor.putString(keyAlternateShell, advancedSettings.getAlternateShell());
@@ -403,6 +405,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 		advancedSettings.setRedirectMicrophone(sharedPrefs.getBoolean(keyMicrophone, false));
 		advancedSettings.setRedirectCamera(sharedPrefs.getBoolean(keyCamera, false));
 		advancedSettings.setRedirectPrinter(sharedPrefs.getBoolean(keyPrinter, false));
+		advancedSettings.setRedirectClipboard(sharedPrefs.getBoolean(keyClipboard, true));
 		advancedSettings.setSecurity(sharedPrefs.getInt(keySecurity, 0));
 		advancedSettings.setRemoteProgram(sharedPrefs.getString(keyRemoteApp, ""));
 		advancedSettings.setAlternateShell(sharedPrefs.getString(keyAlternateShell, ""));
@@ -937,6 +940,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 		private boolean redirectMicrophone = false;
 		private boolean redirectCamera = false;
 		private boolean redirectPrinter = false;
+		private boolean redirectClipboard = true;
 		private int security = 0;
 		private boolean consoleMode = false;
 		private boolean vmConnectMode = false;
@@ -962,6 +966,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 			redirectMicrophone = ParcelCompat.readBoolean(parcel);
 			redirectCamera = ParcelCompat.readBoolean(parcel);
 			redirectPrinter = ParcelCompat.readBoolean(parcel);
+			redirectClipboard = ParcelCompat.readBoolean(parcel);
 			security = parcel.readInt();
 			consoleMode = ParcelCompat.readBoolean(parcel);
 			vmConnectMode = ParcelCompat.readBoolean(parcel);
@@ -1046,6 +1051,16 @@ public class BookmarkBase implements Parcelable, Cloneable
 		public void setRedirectPrinter(boolean redirectPrinter)
 		{
 			this.redirectPrinter = redirectPrinter;
+		}
+
+		public boolean getRedirectClipboard()
+		{
+			return redirectClipboard;
+		}
+
+		public void setRedirectClipboard(boolean redirectClipboard)
+		{
+			this.redirectClipboard = redirectClipboard;
 		}
 
 		public int getRedirectSound()
@@ -1163,6 +1178,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 			ParcelCompat.writeBoolean(out, redirectMicrophone);
 			ParcelCompat.writeBoolean(out, redirectCamera);
 			ParcelCompat.writeBoolean(out, redirectPrinter);
+			ParcelCompat.writeBoolean(out, redirectClipboard);
 			out.writeInt(security);
 			ParcelCompat.writeBoolean(out, consoleMode);
 			ParcelCompat.writeBoolean(out, vmConnectMode);

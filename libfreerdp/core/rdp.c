@@ -2008,6 +2008,29 @@ static state_run_t rdp_client_exchange_monitor_layout(rdpRdp* rdp, wStream* s)
 }
 
 WINPR_ATTR_NODISCARD
+static state_run_t rdp_recv_tsssp(rdpRdp* rdp, wStream* s)
+{
+	WINPR_ASSERT(rdp);
+
+	rdpTsssp* tsssp = transport_get_tsssp(rdp->transport);
+	WINPR_ASSERT(tsssp);
+
+	if (tsssp_recv(tsssp, s) < 1)
+	{
+		WLog_Print(rdp->log, WLOG_ERROR, "%s - tsssp_recv() fail", rdp_get_state_string(rdp));
+		return STATE_RUN_FAILED;
+	}
+
+	if (tsssp_get_state(tsssp) != TSSSP_STATE_FINAL)
+		return STATE_RUN_SUCCESS;
+
+	if (!rdp_client_transition_to_state(rdp, CONNECTION_STATE_MCS_CREATE_REQUEST))
+		return STATE_RUN_FAILED;
+
+	return STATE_RUN_CONTINUE;
+}
+
+WINPR_ATTR_NODISCARD
 static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transport, wStream* s,
                                          void* extra)
 {
@@ -2027,6 +2050,13 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 				status = STATE_RUN_CONTINUE;
 			break;
 		case CONNECTION_STATE_NLA:
+			/* Remote Credential Guard over TSSSP also uses this state, but has no
+			 * rdpNla. */
+			if (transport_get_tsssp(rdp->transport))
+			{
+				status = rdp_recv_tsssp(rdp, s);
+				break;
+			}
 			if (nla_get_state(rdp->nla) < NLA_STATE_AUTH_INFO)
 			{
 				if (nla_recv_pdu(rdp->nla, s) < 1)
@@ -2381,7 +2411,11 @@ int rdp_check_fds(rdpRdp* rdp)
 			return -1;
 		}
 
-		if (tsg_get_state(tsg) != TSG_STATE_PIPE_CREATED)
+		/* Only skip the transport once the tunnel is closing. A re-authentication requested
+		 * by the gateway takes a running tunnel through the states before
+		 * TSG_STATE_PIPE_CREATED again: the receive pipe stays in use and its event, like the
+		 * reread, timer and multitransport events, is only reset by the checks below. */
+		if (tsg_get_state(tsg) > TSG_STATE_PIPE_CREATED)
 			return 1;
 	}
 
@@ -2924,11 +2958,12 @@ BOOL rdp_reset_runtime_settings(rdpRdp* rdp)
 {
 	WINPR_ASSERT(rdp);
 	WINPR_ASSERT(rdp->context);
+	WINPR_ASSERT(rdp->settings);
 
-	freerdp_settings_free(rdp->settings);
-	rdp->context->settings = rdp->settings = freerdp_settings_clone(rdp->originalSettings);
-
-	if (!rdp->settings)
+	/* rdpContext::settings is public and may be in use by other threads of the application
+	 * (e.g. the UI) at any time. Restore the original values in place instead of freeing and
+	 * replacing the object, so the pointer never dangles. */
+	if (!freerdp_settings_copy(rdp->settings, rdp->originalSettings))
 		return FALSE;
 	return rdp_reset_remote_settings(rdp);
 }
