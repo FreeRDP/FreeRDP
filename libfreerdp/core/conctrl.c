@@ -62,6 +62,8 @@ enum
 	CONCTRL_PDU_CAPS_RESPONSE = 0x02,
 	CONCTRL_PDU_HEARTBEAT = 0x06,
 	CONCTRL_PDU_SET_ERROR_INFO = 0x0b,
+	CONCTRL_PDU_LOGON_INFO = 0x10,
+	CONCTRL_PDU_AUTO_RECONNECT_COOKIE = 0x12,
 	CONCTRL_PDU_ICE_CANDIDATES = 0x15,
 	CONCTRL_PDU_MT_REQUEST = 0x17,
 	CONCTRL_PDU_MT_RESPONSE = 0x18
@@ -366,6 +368,36 @@ static BOOL conctrl_recv_error_info(rdpConctrl* conctrl, wStream* s)
 	return rdp_set_error_info(conctrl->rdp, errorInfo);
 }
 
+/* ARC_SC_PRIVATE_PACKET ([MS-RDPBCGR] 2.2.4.2), which the main channel carries in the Save Session
+ * Info PDU before the switch to UDP. Kept where an auto-reconnect looks for it, so a reconnect
+ * resumes the session instead of signing in again. Its random bits are never logged. */
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_recv_auto_reconnect_cookie(rdpConctrl* conctrl, wStream* s)
+{
+	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(conctrl->rdp);
+
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 28))
+		return FALSE;
+	const UINT32 cbLen = Stream_Get_UINT32(s);
+	if (cbLen != 28)
+	{
+		WLog_WARN(TAG, "auto-reconnect cookie of %" PRIu32 " bytes, ignored", cbLen);
+		return TRUE;
+	}
+
+	ARC_SC_PRIVATE_PACKET* cookie = freerdp_settings_get_pointer_writable(
+	    conctrl->rdp->settings, FreeRDP_ServerAutoReconnectCookie);
+	if (!cookie)
+		return FALSE;
+	cookie->cbLen = cbLen;
+	cookie->version = Stream_Get_UINT32(s);
+	cookie->logonId = Stream_Get_UINT32(s);
+	Stream_Read(s, cookie->arcRandomBits, sizeof(cookie->arcRandomBits));
+	WLog_INFO(TAG, "auto-reconnect cookie for logon id %" PRIu32 " kept", cookie->logonId);
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 {
@@ -387,6 +419,12 @@ static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 			return TRUE;
 		case CONCTRL_PDU_SET_ERROR_INFO:
 			return conctrl_recv_error_info(conctrl, s);
+		case CONCTRL_PDU_AUTO_RECONNECT_COOKIE:
+			return conctrl_recv_auto_reconnect_cookie(conctrl, s);
+		case CONCTRL_PDU_LOGON_INFO:
+			/* holds the user and domain names: not dumped */
+			WLog_INFO(TAG, "logon info, %" PRIuz " bytes", length);
+			return TRUE;
 		case CONCTRL_PDU_ICE_CANDIDATES:
 			return conctrl_recv_candidates(conctrl, s);
 		case CONCTRL_PDU_MT_REQUEST:
