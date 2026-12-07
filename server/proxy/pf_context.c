@@ -39,6 +39,12 @@
 
 #define TAG PROXY_TAG("server")
 
+typedef struct
+{
+	proxyData pdata;
+	pClientContext* pc;
+} proxyDataInternal;
+
 WINPR_ATTR_NODISCARD
 static UINT32 ChannelId_Hash(const void* key)
 {
@@ -334,10 +340,11 @@ error:
 proxyData* proxy_data_new(void)
 {
 	BYTE temp[16] = WINPR_C_ARRAY_INIT;
-	proxyData* pdata = calloc(1, sizeof(proxyData));
-	if (!pdata)
+	proxyDataInternal* pintdata = calloc(1, sizeof(proxyDataInternal));
+	if (!pintdata)
 		return nullptr;
 
+	proxyData* pdata = &pintdata->pdata;
 	if (!(pdata->abort_event = CreateEvent(nullptr, TRUE, FALSE, nullptr)))
 		goto error;
 
@@ -422,7 +429,9 @@ void proxy_data_free(proxyData* pdata)
 
 	/* The client context is owned by the client thread and released when the
 	 * thread terminates, so it must not be freed here. */
-
+	proxyDataInternal* pintdata = (proxyDataInternal*)pdata;
+	if (pintdata->pc)
+		freerdp_client_context_free(&pintdata->pc->cctx.context);
 	free(pdata);
 }
 
