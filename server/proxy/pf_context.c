@@ -392,7 +392,21 @@ void proxy_data_set_client_context(proxyData* pdata, pClientContext* context)
 pClientContext* proxy_data_get_client_context(proxyData* pdata)
 {
 	WINPR_ASSERT(pdata);
+	HashTable_Lock(pdata->modules_info);
+	if (!pdata->pc)
+	{
+		HashTable_Unlock(pdata->modules_info);
+		return nullptr;
+	}
 	return (pClientContext*)pdata->pc;
+}
+
+void proxy_data_return_client_context(proxyData* pdata, pClientContext* pc)
+{
+	WINPR_ASSERT(pdata);
+	if (!pc)
+		return;
+	HashTable_Unlock(pdata->modules_info);
 }
 
 /* updates circular pointers between proxyData and pServerContext instances */
@@ -400,8 +414,10 @@ void proxy_data_set_server_context(proxyData* pdata, pServerContext* context)
 {
 	WINPR_ASSERT(pdata);
 	WINPR_ASSERT(context);
+	HashTable_Lock(pdata->modules_info);
 	pdata->ps = (rdpContext*)context;
 	context->pdata = pdata;
+	HashTable_Unlock(pdata->modules_info);
 }
 
 pServerContext* proxy_data_get_server_context(proxyData* pdata)
@@ -444,6 +460,7 @@ void proxy_data_abort_connect(proxyData* pdata)
 	pClientContext* pc = proxy_data_get_client_context(pdata);
 	if (pc)
 		freerdp_abort_connect_context(&pc->cctx.context);
+	proxy_data_return_client_context(pdata, pc);
 }
 
 BOOL proxy_data_shall_disconnect(proxyData* pdata)

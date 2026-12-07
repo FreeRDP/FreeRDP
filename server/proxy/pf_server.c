@@ -463,16 +463,6 @@ static BOOL pf_server_receive_channel_data_hook(freerdp_peer* peer, UINT16 chann
 	proxyData* pdata = ps->pdata;
 	WINPR_ASSERT(pdata);
 
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
-
-	/*
-	 * client side is not initialized yet, call original callback.
-	 * this is probably a drdynvc message between peer and proxy server,
-	 * which doesn't need to be proxied.
-	 */
-	if (!pc)
-		goto original_cb;
-
 	{
 		const pServerStaticChannelContext* channel =
 		    HashTable_GetItemValue(ps->channelsByFrontId, &channelId64);
@@ -496,7 +486,20 @@ static BOOL pf_server_receive_channel_data_hook(freerdp_peer* peer, UINT16 chann
 				ev.data_len = size;
 				ev.flags = flags;
 				ev.total_size = totalSize;
-				return IFCALLRESULT(TRUE, pc->sendChannelData, pc, &ev);
+
+				pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+
+				/*
+				 * client side is not initialized yet, call original callback.
+				 * this is probably a drdynvc message between peer and proxy server,
+				 * which doesn't need to be proxied.
+				 */
+				if (!pc)
+					goto original_cb;
+
+				const BOOL rc = IFCALLRESULT(TRUE, pc->sendChannelData, pc, &ev);
+				proxy_data_return_client_context(pc->pdata, pc);
+				return rc;
 			}
 			case PF_CHANNEL_RESULT_DROP:
 				return TRUE;
