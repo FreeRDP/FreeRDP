@@ -226,7 +226,12 @@ static void mt_event_free(void* obj)
 	if (!ev)
 		return;
 	if (ev->s)
+	{
+		/* our candidates hold our ICE password */
+		if (ev->type == MT_EVENT_CANDIDATES)
+			memset(Stream_Buffer(ev->s), 0, Stream_Capacity(ev->s));
 		Stream_Release(ev->s);
+	}
 	free(ev);
 }
 

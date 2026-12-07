@@ -69,12 +69,15 @@
 
 #define CONCTRL_SVC_CHANNEL_NAME "conctrl"
 #define CONCTRL_COOKIE_LENGTH 16
+#define CONCTRL_MAX_PDU (64 * 1024)
 
 enum
 {
 	CONCTRL_PDU_CAPS_REQUEST = 0x01,
 	CONCTRL_PDU_CAPS_RESPONSE = 0x02,
 	CONCTRL_PDU_HEARTBEAT = 0x06,
+	CONCTRL_PDU_LOGON_INFO = 0x10,
+	CONCTRL_PDU_AUTO_RECONNECT_COOKIE = 0x12,
 	CONCTRL_PDU_ICE_CANDIDATES = 0x15,
 	CONCTRL_PDU_MT_REQUEST = 0x17,
 	CONCTRL_PDU_MT_RESPONSE = 0x18
@@ -339,11 +342,16 @@ static UINT conctrl_process(conctrlPlugin* conctrl, wStream* s)
 		case CONCTRL_PDU_MT_REQUEST:
 			return conctrl_recv_mt_request(conctrl, s);
 
+		case CONCTRL_PDU_LOGON_INFO:
+		case CONCTRL_PDU_AUTO_RECONNECT_COOKIE:
+			/* the user name, the reconnect cookie's random bits: never dumped */
+			WLog_INFO(TAG, "PDU type 0x%04" PRIx16 ", %" PRIuz " bytes", type, length);
+			return CHANNEL_RC_OK;
+
 		default:
-			/* may carry the user name (0x10): bytes only at DEBUG */
 			WLog_INFO(TAG, "PDU type 0x%04" PRIx16 " (0x%08" PRIx32 "), %" PRIuz " bytes", type,
 			          rawType, length);
-			winpr_HexLogDump(log, WLOG_DEBUG, Stream_Buffer(s), length);
+			winpr_HexLogDump(log, WLOG_TRACE, Stream_Buffer(s), length);
 			return CHANNEL_RC_OK;
 	}
 }
@@ -360,6 +368,12 @@ static UINT conctrl_event_data_received(conctrlPlugin* conctrl, const void* pDat
 	if (dataFlags & CHANNEL_FLAG_FIRST)
 	{
 		Stream_Free(conctrl->data_in, TRUE);
+		conctrl->data_in = nullptr;
+		if ((totalLength == 0) || (totalLength > CONCTRL_MAX_PDU))
+		{
+			WLog_WARN(TAG, "skipping a %" PRIu32 " byte PDU", totalLength);
+			return CHANNEL_RC_OK;
+		}
 		conctrl->data_in = Stream_New(nullptr, totalLength);
 		if (!conctrl->data_in)
 			return CHANNEL_RC_NO_MEMORY;
@@ -367,7 +381,7 @@ static UINT conctrl_event_data_received(conctrlPlugin* conctrl, const void* pDat
 
 	wStream* data_in = conctrl->data_in;
 	if (!data_in)
-		return ERROR_INVALID_DATA;
+		return CHANNEL_RC_OK; /* the rest of a skipped PDU */
 
 	if (!Stream_EnsureRemainingCapacity(data_in, dataLength))
 		return CHANNEL_RC_NO_MEMORY;
