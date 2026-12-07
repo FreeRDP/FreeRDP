@@ -142,6 +142,22 @@ static void tls_print_new_certificate_warn(rdpCertificateStore* store, const cha
 static void tls_print_certificate_error(rdpCertificateStore* store, rdpCertificateData* stored_data,
                                         const char* hostname, UINT16 port, const char* fingerprint);
 
+WINPR_ATTR_NODISCARD
+static const char* tls_cert_policy_type(const rdpSettings* settings)
+{
+	WINPR_ASSERT(settings);
+	const char* type = "";
+	if (freerdp_settings_get_bool(settings, FreeRDP_AutoAcceptCertificate))
+		type = "tofu (auto-accept)";
+
+	if (freerdp_settings_get_bool(settings, FreeRDP_AutoDenyCertificate))
+		type = "strict (auto-deny)";
+
+	if (freerdp_settings_get_bool(settings, FreeRDP_IgnoreCertificate))
+		type = "ignore (no check)";
+	return type;
+}
+
 static void free_tls_public_key(rdpTls* tls)
 {
 	WINPR_ASSERT(tls);
@@ -1954,19 +1970,9 @@ int tls_verify_certificate(rdpTls* tls, const rdpCertificate* cert, const char* 
 					tls_print_certificate_name_mismatch_error(cert, hostname, port);
 
 				{
-					const char* type = "";
-					if (freerdp_settings_get_bool(settings, FreeRDP_AutoAcceptCertificate))
-						type = "tofo (auto-accept)";
-
-					if (freerdp_settings_get_bool(settings, FreeRDP_AutoDenyCertificate))
-						type = "strict (auto-deny)";
-
-					if (freerdp_settings_get_bool(settings, FreeRDP_IgnoreCertificate))
-						type = "ignore (no check)";
-
 					char* efp = freerdp_certificate_get_fingerprint(cert);
-					tls_print_new_certificate_warn(tls->certificate_store, hostname, port, type,
-					                               efp);
+					tls_print_certificate_error(tls->certificate_store, certificate_data, hostname,
+					                            port, efp);
 					free(efp);
 				}
 
@@ -2037,8 +2043,9 @@ int tls_verify_certificate(rdpTls* tls, const rdpCertificate* cert, const char* 
 				 * to use it */
 				{
 					char* efp = freerdp_certificate_get_fingerprint(cert);
-					tls_print_certificate_error(tls->certificate_store, stored_data, hostname, port,
-					                            efp);
+					const char* type = tls_cert_policy_type(settings);
+					tls_print_new_certificate_warn(tls->certificate_store, hostname, port, type,
+					                               efp);
 					free(efp);
 				}
 
