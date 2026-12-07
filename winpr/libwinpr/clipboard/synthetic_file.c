@@ -1262,8 +1262,6 @@ static UINT file_get_range(struct synthetic_file* file, UINT64 offset, UINT32 si
                            BYTE** actual_data, UINT32* actual_size)
 {
 	UINT error = NO_ERROR;
-	DWORD dwLow = 0;
-	DWORD dwHigh = 0;
 
 	WINPR_ASSERT(file);
 	WINPR_ASSERT(actual_data);
@@ -1328,11 +1326,9 @@ static UINT file_get_range(struct synthetic_file* file, UINT64 offset, UINT32 si
 			WLog_DBG(TAG, "file %p force seeking to %" PRIu64 ", current %" PRId64, file->fd,
 			         offset, file->offset);
 
-			dwHigh = offset >> 32;
-			dwLow = offset & 0xFFFFFFFF;
-			if (INVALID_SET_FILE_POINTER == SetFilePointer(file->fd,
-			                                               WINPR_ASSERTING_INT_CAST(LONG, dwLow),
-			                                               (PLONG)&dwHigh, FILE_BEGIN))
+			LARGE_INTEGER distance = WINPR_C_ARRAY_INIT;
+			distance.QuadPart = (LONGLONG)offset;
+			if (!SetFilePointerEx(file->fd, distance, nullptr, FILE_BEGIN))
 			{
 				error = GetLastError();
 				break;
