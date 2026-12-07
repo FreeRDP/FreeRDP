@@ -834,12 +834,17 @@ static BOOL http_response_parse_header_field(HttpResponse* response, const char*
 
 		if (*CookieValue == '"')
 		{
-			char* p = CookieValue;
+			/* Quoted value: skip the opening quote and scan for the
+			 * closing one, honoring '\\' escapes. The value inserted
+			 * below excludes both quotes. If the closing quote is
+			 * missing the scan terminates at the end of the string. */
+			char* p = CookieValue + 1;
+			CookieValue++;
 			while (*p != '"' && *p != '\0')
 			{
-				p++;
-				if (*p == '\\')
+				if (*p == '\\' && p[1] != '\0')
 					p++;
+				p++;
 			}
 			*p = '\0';
 		}

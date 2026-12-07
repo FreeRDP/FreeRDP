@@ -241,7 +241,7 @@ extern "C"
 	                                    DWORD dwMilliseconds, BOOL bAlertable);
 
 	/* Waitable Timer */
-
+#if !defined(WITHOUT_WINPR_3x_DEPRECATED)
 #define CREATE_WAITABLE_TIMER_MANUAL_RESET 0x00000001
 
 	typedef struct
@@ -266,45 +266,47 @@ extern "C"
 	typedef VOID (*PTIMERAPCROUTINE)(LPVOID lpArgToCompletionRoutine, DWORD dwTimerLowValue,
 	                                 DWORD dwTimerHighValue);
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE CreateWaitableTimerA(LPSECURITY_ATTRIBUTES lpTimerAttributes,
-	                                      BOOL bManualReset, LPCSTR lpTimerName);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE
+	                         CreateWaitableTimerA(LPSECURITY_ATTRIBUTES lpTimerAttributes,
+	                                              BOOL bManualReset, LPCSTR lpTimerName));
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES lpTimerAttributes,
-	                                      BOOL bManualReset, LPCWSTR lpTimerName);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE
+	                         CreateWaitableTimerW(LPSECURITY_ATTRIBUTES lpTimerAttributes,
+	                                              BOOL bManualReset, LPCWSTR lpTimerName));
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE CreateWaitableTimerExA(LPSECURITY_ATTRIBUTES lpTimerAttributes,
-	                                        LPCSTR lpTimerName, DWORD dwFlags,
-	                                        DWORD dwDesiredAccess);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE CreateWaitableTimerExA(
+	                         LPSECURITY_ATTRIBUTES lpTimerAttributes, LPCSTR lpTimerName,
+	                         DWORD dwFlags, DWORD dwDesiredAccess));
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES lpTimerAttributes,
-	                                        LPCWSTR lpTimerName, DWORD dwFlags,
-	                                        DWORD dwDesiredAccess);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE CreateWaitableTimerExW(
+	                         LPSECURITY_ATTRIBUTES lpTimerAttributes, LPCWSTR lpTimerName,
+	                         DWORD dwFlags, DWORD dwDesiredAccess));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL SetWaitableTimer(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPeriod,
-	                                PTIMERAPCROUTINE pfnCompletionRoutine,
-	                                LPVOID lpArgToCompletionRoutine, BOOL fResume);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]", WINPR_ATTR_NODISCARD WINPR_API BOOL SetWaitableTimer(
+	                                           HANDLE hTimer, const LARGE_INTEGER* lpDueTime,
+	                                           LONG lPeriod, PTIMERAPCROUTINE pfnCompletionRoutine,
+	                                           LPVOID lpArgToCompletionRoutine, BOOL fResume));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL SetWaitableTimerEx(HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPeriod,
-	                                  PTIMERAPCROUTINE pfnCompletionRoutine,
-	                                  LPVOID lpArgToCompletionRoutine, PREASON_CONTEXT WakeContext,
-	                                  ULONG TolerableDelay);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL SetWaitableTimerEx(
+	                         HANDLE hTimer, const LARGE_INTEGER* lpDueTime, LONG lPeriod,
+	                         PTIMERAPCROUTINE pfnCompletionRoutine, LPVOID lpArgToCompletionRoutine,
+	                         PREASON_CONTEXT WakeContext, ULONG TolerableDelay));
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE OpenWaitableTimerA(DWORD dwDesiredAccess, BOOL bInheritHandle,
-	                                    LPCSTR lpTimerName);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE OpenWaitableTimerA(
+	                         DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpTimerName));
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE OpenWaitableTimerW(DWORD dwDesiredAccess, BOOL bInheritHandle,
-	                                    LPCWSTR lpTimerName);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE OpenWaitableTimerW(
+	                         DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpTimerName));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL CancelWaitableTimer(HANDLE hTimer);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL CancelWaitableTimer(HANDLE hTimer));
 
 #ifdef UNICODE
 #define CreateWaitableTimer CreateWaitableTimerW
@@ -316,9 +318,11 @@ extern "C"
 #define OpenWaitableTimer OpenWaitableTimerA
 #endif
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API int GetTimerFileDescriptor(HANDLE hTimer);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API int GetTimerFileDescriptor(HANDLE hTimer));
+#endif
 
+#if !defined(WITHOUT_WINPR_3x_DEPRECATED)
 	/**
 	 * Timer-Queue Timer
 	 */
@@ -336,27 +340,29 @@ extern "C"
 
 	typedef VOID (*WAITORTIMERCALLBACK)(PVOID lpParameter, BOOLEAN TimerOrWaitFired);
 
-	WINPR_ATTR_MALLOC(CloseHandle, 1)
-	WINPR_API HANDLE CreateTimerQueue(void);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_MALLOC(CloseHandle, 1) WINPR_API HANDLE CreateTimerQueue(void));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL DeleteTimerQueue(HANDLE TimerQueue);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL DeleteTimerQueue(HANDLE TimerQueue));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL DeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]", WINPR_ATTR_NODISCARD WINPR_API BOOL DeleteTimerQueueEx(
+	                                           HANDLE TimerQueue, HANDLE CompletionEvent));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE TimerQueue,
-	                                     WAITORTIMERCALLBACK Callback, void* Parameter,
-	                                     DWORD DueTime, DWORD Period, ULONG Flags);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL CreateTimerQueueTimer(
+	                         HANDLE* phNewTimer, HANDLE TimerQueue, WAITORTIMERCALLBACK Callback,
+	                         void* Parameter, DWORD DueTime, DWORD Period, ULONG Flags));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL ChangeTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer, ULONG DueTime,
-	                                     ULONG Period);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL ChangeTimerQueueTimer(
+	                         HANDLE TimerQueue, HANDLE Timer, ULONG DueTime, ULONG Period));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL DeleteTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer, HANDLE CompletionEvent);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL DeleteTimerQueueTimer(
+	                         HANDLE TimerQueue, HANDLE Timer, HANDLE CompletionEvent));
 
+#endif
 #endif
 
 #if (defined(_WIN32) && (_WIN32_WINNT < 0x0600))
@@ -425,6 +431,7 @@ extern "C"
 #define InitOnceInitialize winpr_InitOnceInitialize
 #endif
 
+#if !defined(WITHOUT_WINPR_3x_DEPRECATED)
 	/* Synchronization Barrier */
 
 #if (!defined(_WIN32)) || (defined(_WIN32) && (_WIN32_WINNT < 0x0602) && !defined(_SYNCHAPI_H_))
@@ -450,21 +457,25 @@ extern "C"
 #define SYNCHRONIZATION_BARRIER_FLAGS_BLOCK_ONLY 0x02
 #define SYNCHRONIZATION_BARRIER_FLAGS_NO_DELETE 0x04
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL WINAPI winpr_InitializeSynchronizationBarrier(
-	    LPSYNCHRONIZATION_BARRIER lpBarrier, LONG lTotalThreads, LONG lSpinCount);
+	WINPR_DEPRECATED_VAR(
+	    "[since 3.35.0]",
+	    WINPR_ATTR_NODISCARD WINPR_API BOOL WINAPI winpr_InitializeSynchronizationBarrier(
+	        LPSYNCHRONIZATION_BARRIER lpBarrier, LONG lTotalThreads, LONG lSpinCount));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL WINAPI winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier,
-	                                                        DWORD dwFlags);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]",
+	                     WINPR_ATTR_NODISCARD WINPR_API BOOL WINAPI
+	                         winpr_EnterSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier,
+	                                                           DWORD dwFlags));
 
-	WINPR_ATTR_NODISCARD
-	WINPR_API BOOL WINAPI winpr_DeleteSynchronizationBarrier(LPSYNCHRONIZATION_BARRIER lpBarrier);
+	WINPR_DEPRECATED_VAR("[since 3.35.0]", WINPR_ATTR_NODISCARD WINPR_API BOOL WINAPI
+	                                           winpr_DeleteSynchronizationBarrier(
+	                                               LPSYNCHRONIZATION_BARRIER lpBarrier));
 
 #define InitializeSynchronizationBarrier winpr_InitializeSynchronizationBarrier
 #define EnterSynchronizationBarrier winpr_EnterSynchronizationBarrier
 #define DeleteSynchronizationBarrier winpr_DeleteSynchronizationBarrier
 
+#endif
 #endif
 
 	/* Extended API */

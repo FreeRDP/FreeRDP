@@ -80,8 +80,10 @@ static BOOL check_decode(BITMAP_PLANAR_CONTEXT* context, UINT32 width, UINT32 he
 	const BOOL rgba = (caseFlags & CASE_RGBA) != 0;
 	const BOOL cropped = (caseFlags & CASE_CROPPED) != 0;
 	const UINT32 format = rgba ? PIXEL_FORMAT_RGBA32 : PIXEL_FORMAT_BGRA32;
-	const UINT32 dstWidth = cropped ? width - 1 : width;
-	const UINT32 dstHeight = cropped ? height - 1 : height;
+	const UINT32 dstWidth = cropped ? width - 1 : OUTPUT_WIDTH;
+	const UINT32 dstHeight = cropped ? height - 1 : OUTPUT_HEIGHT;
+	const UINT32 copyWidth = MIN(width, dstWidth - DST_X);
+	const UINT32 copyHeight = MIN(height, dstHeight - DST_Y);
 	BYTE packet[MAX_PACKET_SIZE] = WINPR_C_ARRAY_INIT;
 	BYTE output[OUTPUT_STRIDE * OUTPUT_HEIGHT] = WINPR_C_ARRAY_INIT;
 	size_t length = 0;
@@ -122,7 +124,7 @@ static BOOL check_decode(BITMAP_PLANAR_CONTEXT* context, UINT32 width, UINT32 he
 		for (UINT32 x = 0; x < OUTPUT_WIDTH; x++)
 		{
 			const BYTE* pixel = output + (1ull * y * OUTPUT_WIDTH + x) * BYTES_PER_PIXEL;
-			if (x < DST_X || x >= DST_X + dstWidth || y < DST_Y || y >= DST_Y + dstHeight)
+			if (x < DST_X || x >= DST_X + copyWidth || y < DST_Y || y >= DST_Y + copyHeight)
 			{
 				for (UINT32 i = 0; i < BYTES_PER_PIXEL; i++)
 				{
@@ -144,6 +146,62 @@ static BOOL check_decode(BITMAP_PLANAR_CONTEXT* context, UINT32 width, UINT32 he
 		}
 	}
 	return TRUE;
+}
+
+/* Decode at a nonzero offset into a tightly packed destination. The visible
+ * source rectangle must be clipped to the destination dimensions and bytes
+ * after the logical buffer must remain untouched. */
+static BOOL check_tight_offset_clip(BITMAP_PLANAR_CONTEXT* context, BOOL ycocg)
+{
+	enum
+	{
+		TIGHT_WIDTH = 4,
+		TIGHT_HEIGHT = 4,
+		TIGHT_STRIDE = TIGHT_WIDTH * BYTES_PER_PIXEL,
+		TIGHT_PACKET_SIZE = 1 + 3 * TIGHT_WIDTH * TIGHT_HEIGHT,
+		TIGHT_CANARY_SIZE = 64
+	};
+	const size_t logicalSize = 1ull * TIGHT_STRIDE * TIGHT_HEIGHT;
+	BOOL ok = FALSE;
+	BYTE packet[TIGHT_PACKET_SIZE] = WINPR_C_ARRAY_INIT;
+	BYTE* output = malloc(logicalSize + TIGHT_CANARY_SIZE);
+
+	if (!output)
+		return FALSE;
+
+	packet[0] = PLANAR_FORMAT_HEADER_NA | (ycocg ? YCOCG_COLOR_LOSS_LEVEL : 0);
+	memset(output, UNTOUCHED_BYTE, logicalSize + TIGHT_CANARY_SIZE);
+	if (!freerdp_bitmap_decompress_planar(context, packet, sizeof(packet), TIGHT_WIDTH,
+	                                      TIGHT_HEIGHT, output, PIXEL_FORMAT_BGRA32, TIGHT_STRIDE,
+	                                      1, 1, TIGHT_WIDTH, TIGHT_HEIGHT, FALSE))
+		goto out;
+
+	for (UINT32 y = 0; y < TIGHT_HEIGHT; y++)
+	{
+		for (UINT32 x = 0; x < TIGHT_WIDTH; x++)
+		{
+			const BYTE* pixel = &output[1ull * y * TIGHT_STRIDE + 1ull * x * BYTES_PER_PIXEL];
+			if ((x == 0) || (y == 0))
+			{
+				for (UINT32 i = 0; i < BYTES_PER_PIXEL; i++)
+				{
+					if (pixel[i] != UNTOUCHED_BYTE)
+						goto out;
+				}
+			}
+		}
+	}
+
+	for (size_t i = logicalSize; i < logicalSize + TIGHT_CANARY_SIZE; i++)
+	{
+		if (output[i] != UNTOUCHED_BYTE)
+			goto out;
+	}
+	ok = TRUE;
+
+out:
+	free(output);
+	return ok;
 }
 
 /* Empty source or destination rectangles are successful no-ops, without
@@ -251,6 +309,12 @@ int TestFreeRDPCodecPlanarBuffers(int argc, char* argv[])
 	{
 		freerdp_bitmap_planar_context_free(context);
 		return -4;
+	}
+	if (!check_tight_offset_clip(context, FALSE) || !check_tight_offset_clip(context, TRUE))
+	{
+		(void)fprintf(stderr, "Planar tight destination offset clipping failed\n");
+		freerdp_bitmap_planar_context_free(context);
+		return -6;
 	}
 	for (size_t pass = 0; pass < ARRAYSIZE(passes); pass++)
 	{

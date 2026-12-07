@@ -222,7 +222,8 @@ class SdlRail
 	 * adopt it locally. Both the X11 and Wayland completion paths funnel here. */
 	void reportAndAdopt(SdlRailWindow* appWindow, int x, int y, int w, int h);
 	/* Send ClientWindowMove to server. */
-	void sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect);
+	void sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& serverRect,
+	                          bool correction = false);
 	/* Caller holds _windowsLock. */
 	void followDisplay(SdlRailWindow* appWindow, bool now);
 	void moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display);

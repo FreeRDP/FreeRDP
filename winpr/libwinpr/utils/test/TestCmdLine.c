@@ -33,7 +33,10 @@ static const char* testListArgs[] = {
 	"\"a,b,',c\"",
 	"', a, ', b,c'",
 	"\"a,b,\",c\"",
-
+	"a,\"b'c\",d",
+	"a,'b\"c',d",
+	"a,\"\\\"\",b",
+	"a,'\\'',b",
 };
 
 static const char* testListArgs1[] = { testListAppName, "a", "b", "c", "d" };
@@ -51,6 +54,11 @@ static const char* testListArgs12[] = { testListAppName,    "g:some.gateway.serv
 	                                    "u:some\\\"user",   "p:some\\\"password",
 	                                    "d:some\\\"domain", "type:auto" };
 
+static const char* testListArgs13[] = { testListAppName, "a", "b'c", "d" };
+static const char* testListArgs14[] = { testListAppName, "a", "b\"c", "d" };
+static const char* testListArgs15[] = { testListAppName, "a", "\\\"", "b" };
+static const char* testListArgs16[] = { testListAppName, "a", "\\'", "b" };
+
 static const char** testListArgsResult[] = {
 	testListArgs12,
 	testListArgs1,
@@ -63,7 +71,11 @@ static const char** testListArgsResult[] = {
 	testListArgs8,
 	testListArgs9,
 	nullptr /* testListArgs10 */,
-	nullptr /* testListArgs11 */
+	nullptr /* testListArgs11 */,
+	testListArgs13,
+	testListArgs14,
+	testListArgs15,
+	testListArgs16,
 };
 static const size_t testListArgsCount[] = {
 	ARRAYSIZE(testListArgs12),         ARRAYSIZE(testListArgs1),
@@ -71,7 +83,9 @@ static const size_t testListArgsCount[] = {
 	0 /* ARRAYSIZE(testListArgs4) */,  ARRAYSIZE(testListArgs5),
 	ARRAYSIZE(testListArgs6),          ARRAYSIZE(testListArgs7),
 	ARRAYSIZE(testListArgs8),          ARRAYSIZE(testListArgs9),
-	0 /* ARRAYSIZE(testListArgs10) */, 0 /* ARRAYSIZE(testListArgs11) */
+	0 /* ARRAYSIZE(testListArgs10) */, 0 /* ARRAYSIZE(testListArgs11) */,
+	ARRAYSIZE(testListArgs13),         ARRAYSIZE(testListArgs14),
+	ARRAYSIZE(testListArgs15),         ARRAYSIZE(testListArgs16)
 
 };
 

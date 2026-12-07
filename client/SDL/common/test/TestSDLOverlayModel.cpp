@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -271,10 +273,62 @@ static int checkLayout()
 	return 0;
 }
 
+static bool whole(float v)
+{
+	return std::fabs(v - std::round(v)) < 0.001F;
+}
+
+static bool same(float a, float b)
+{
+	return std::fabs(a - b) < 0.001F;
+}
+
+static int checkNotification()
+{
+	/* no panels: in the middle, on whole pixels */
+	const sdl::overlay::Layout none;
+	auto n = sdl::overlay::notification(301, 61, 1280, 801, none, 12);
+	CHECK(whole(n.x));
+	CHECK(whole(n.y));
+	CHECK(n.x >= 489);
+	CHECK(n.x <= 490);
+	CHECK(n.y >= 370);
+	CHECK(n.y <= 371);
+
+	/* the stats shown and room enough: the middle is free, it stays there */
+	auto l = sdl::overlay::layout(400, 100, 300, 200, 1280, 12);
+	n = sdl::overlay::notification(300, 60, 1280, 800, l, 12);
+	CHECK(same(n.y, 370));
+
+	/* a short window where the middle is under a panel: it goes under the panels */
+	l = sdl::overlay::layout(590, 110, 480, 200, 1000, 12);
+	n = sdl::overlay::notification(300, 60, 1000, 600, l, 12);
+	CHECK(same(n.y, 12 + 110 + 12 + 200 + 12));
+
+	/* whenever there is room under the panels, it covers none of them */
+	for (int w = 300; w <= 3000; w += 11)
+	{
+		for (int h = 100; h <= 2000; h += 13)
+		{
+			const auto width = static_cast<float>(w);
+			const auto height = static_cast<float>(h);
+			l = sdl::overlay::layout(590, 110, 480, 200, width, 12);
+			const float bottom = std::max(l.left.y + l.left.h, l.right.y + l.right.h);
+			n = sdl::overlay::notification(280, 60, width, height, l, 12);
+			if ((bottom + 12 + 60 <= height) && (overlap(n, l.left) || overlap(n, l.right)))
+			{
+				(void)fprintf(stderr, "notification over a panel at %dx%d\n", w, h);
+				return __LINE__;
+			}
+		}
+	}
+	return 0;
+}
+
 int TestSDLOverlayModel([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
-	for (auto* check :
-	     { checkNames, checkRates, checkLabels, checkNetwork, checkClient, checkLayout })
+	for (auto* check : { checkNames, checkRates, checkLabels, checkNetwork, checkClient,
+	                     checkLayout, checkNotification })
 	{
 		const int rc = check();
 		if (rc != 0)

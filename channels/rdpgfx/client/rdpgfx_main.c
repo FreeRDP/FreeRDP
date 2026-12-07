@@ -1138,7 +1138,9 @@ static UINT rdpgfx_save_persistent_cache(RDPGFX_PLUGIN* gfx)
 	{
 		if (gfx->CacheSlots[idx])
 		{
-			const UINT16 cacheSlot = idx;
+			/* Microsoft uses 1-based indexing for the egfx bitmap cache:
+			 * array index idx holds the entry of wire cache slot idx + 1 */
+			const UINT16 cacheSlot = idx + 1;
 			PERSISTENT_CACHE_ENTRY cacheEntry = WINPR_C_ARRAY_INIT;
 
 			if (context->ExportCacheEntry(context, cacheSlot, &cacheEntry) != CHANNEL_RC_OK)

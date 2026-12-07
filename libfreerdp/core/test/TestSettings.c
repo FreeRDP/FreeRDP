@@ -1416,6 +1416,66 @@ static BOOL test_validity_check(void)
 		                  .deviceScaleFactor = 100 } }
 	};
 
+	/* After sorting this layout has adjacency edges (0,3), (0,4) and (1,2):
+	 * two disconnected groups in which every monitor still has one neighbour. */
+	const rdpMonitor multi_monitor_disconnected[] = {
+		{ .x = 0,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = TRUE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = -800,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = -600,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = -200,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = 200,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } }
+	};
+
 	const struct validity_test_case tests[] = {
 		{ TRUE, ARRAYSIZE(single_monitor_valid), single_monitor_valid },
 		{ FALSE, ARRAYSIZE(single_monitor_invalid_1), single_monitor_invalid_1 },
@@ -1428,7 +1488,8 @@ static BOOL test_validity_check(void)
 		{ FALSE, ARRAYSIZE(multi_monitor_invalid_3), multi_monitor_invalid_3 },
 		{ FALSE, ARRAYSIZE(multi_monitor_invalid_4), multi_monitor_invalid_4 },
 		{ TRUE, ARRAYSIZE(multi_monitor_valid_2), multi_monitor_valid_2 },
-		{ TRUE, ARRAYSIZE(multi_monitor_valid_3), multi_monitor_valid_3 }
+		{ TRUE, ARRAYSIZE(multi_monitor_valid_3), multi_monitor_valid_3 },
+		{ FALSE, ARRAYSIZE(multi_monitor_disconnected), multi_monitor_disconnected }
 	};
 
 	rc = TRUE;

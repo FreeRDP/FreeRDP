@@ -1886,6 +1886,19 @@ static UINT wf_cliprdr_server_capabilities(CliprdrClientContext* context,
 	return CHANNEL_RC_OK;
 }
 
+static UINT wf_cliprdr_send_client_format_list_response(CliprdrClientContext* context, BOOL status)
+{
+	CLIPRDR_FORMAT_LIST_RESPONSE response = WINPR_C_ARRAY_INIT;
+
+	if (!context || !context->ClientFormatListResponse)
+		return ERROR_INVALID_PARAMETER;
+
+	response.common.msgType = CB_FORMAT_LIST_RESPONSE;
+	response.common.msgFlags = (UINT16)(status ? CB_RESPONSE_OK : CB_RESPONSE_FAIL);
+	response.common.dataLen = 0;
+	return context->ClientFormatListResponse(context, &response);
+}
+
 /**
  * Function description
  *
@@ -1895,15 +1908,19 @@ static UINT wf_cliprdr_server_format_list(CliprdrClientContext* context,
                                           const CLIPRDR_FORMAT_LIST* formatList)
 {
 	UINT rc = ERROR_INTERNAL_ERROR;
+	BOOL success = FALSE;
 	wfClipboard* clipboard = (wfClipboard*)context->custom;
 
 	if (!clear_format_map(clipboard))
-		return ERROR_INTERNAL_ERROR;
+		goto respond;
 
 	for (UINT32 i = 0; i < formatList->numFormats; i++)
 	{
 		if (!map_ensure_capacity(clipboard))
-			return E_OUTOFMEMORY;
+		{
+			rc = CHANNEL_RC_NO_MEMORY;
+			goto respond;
+		}
 
 		CLIPRDR_FORMAT* format = &(formatList->formats[i]);
 		formatMapping* mapping = &(clipboard->format_mappings[i]);
@@ -1928,12 +1945,19 @@ static UINT wf_cliprdr_server_format_list(CliprdrClientContext* context,
 	if (file_transferring(clipboard))
 	{
 		if (PostMessage(clipboard->hwnd, WM_CLIPRDR_MESSAGE, OLE_SETCLIPBOARD, 0))
+		{
 			rc = CHANNEL_RC_OK;
+			success = TRUE;
+		}
 	}
 	else
 	{
 		if (!try_open_clipboard(clipboard->hwnd))
-			return CHANNEL_RC_OK; /* Ignore, other app holding clipboard */
+		{
+			/* Keep ignoring a busy clipboard locally, but report the failed update. */
+			rc = CHANNEL_RC_OK;
+			goto respond;
+		}
 
 		if (EmptyClipboard())
 		{
@@ -1941,11 +1965,22 @@ static UINT wf_cliprdr_server_format_list(CliprdrClientContext* context,
 				SetClipboardData(clipboard->format_mappings[i].local_format_id, nullptr);
 
 			rc = CHANNEL_RC_OK;
+			success = TRUE;
 		}
 
 		if (!CloseClipboard() && GetLastError())
-			return ERROR_INTERNAL_ERROR;
+		{
+			rc = ERROR_INTERNAL_ERROR;
+			success = FALSE;
+		}
 	}
+
+respond:
+{
+	const UINT responseRc = wf_cliprdr_send_client_format_list_response(context, success);
+	if (responseRc != CHANNEL_RC_OK)
+		return responseRc;
+}
 
 	return rc;
 }

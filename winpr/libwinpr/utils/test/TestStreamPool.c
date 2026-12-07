@@ -5,6 +5,54 @@
 
 #define BUFFER_SIZE 16384
 
+static BOOL TestStreamPool_StaticShrink(void)
+{
+	const size_t limit = TEST_STREAMPOOL_SIZE_LIMIT;
+	const size_t extra = 4096;
+
+	if (limit > SIZE_MAX - extra)
+		return FALSE;
+
+	const size_t big_size = limit + extra;
+	BYTE* backing = malloc(big_size);
+	wStream staticStream = WINPR_C_ARRAY_INIT;
+	wStream* s = &staticStream;
+	wStreamPool* pool = nullptr;
+	BYTE* converted = nullptr;
+	BOOL success = FALSE;
+
+	if (!backing)
+		return FALSE;
+
+	memset(backing, 0x5a, big_size);
+	for (size_t i = 0; i < 256; i++)
+		backing[i] = (BYTE)i;
+
+	Stream_StaticInit(s, backing, big_size);
+	pool = StreamPool_New(TRUE, BUFFER_SIZE);
+	if (!pool)
+		goto out;
+
+	StreamPool_Return(pool, s);
+
+	if (s->isOwner && (Stream_Buffer(s) != backing))
+		converted = Stream_Buffer(s);
+
+	if (converted && (Stream_Capacity(s) == limit) && (Stream_Length(s) == limit) &&
+	    (memcmp(Stream_Buffer(s), backing, 256) == 0))
+		success = TRUE;
+
+	/* The pool entry does not own the static stream object, so clearing it
+	 * will not release the converted buffer. Release that buffer manually. */
+	StreamPool_Clear(pool);
+	free(converted);
+
+out:
+	StreamPool_Free(pool);
+	free(backing);
+	return success;
+}
+
 int TestStreamPool(int argc, char* argv[])
 {
 	wStream* s[5] = WINPR_C_ARRAY_INIT;
@@ -77,6 +125,9 @@ int TestStreamPool(int argc, char* argv[])
 	Stream_Release(s[4]);
 
 	StreamPool_Free(pool);
+
+	if (!TestStreamPool_StaticShrink())
+		return 1;
 
 	return 0;
 }

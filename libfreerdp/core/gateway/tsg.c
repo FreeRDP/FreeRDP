@@ -1974,10 +1974,11 @@ static BOOL tsg_ndr_read_sohr(wLog* log, wStream* s, BOOL expected)
 	}
 
 	WLog_Print(log, WLOG_DEBUG, "[SOH] len=%" PRIu32 ": TODO: unused", len);
+	const BYTE* sohr = Stream_ConstPointer(s);
 	if (!Stream_SafeSeek(s, len))
 		return FALSE;
 
-	winpr_HexLogDump(log, WLOG_DEBUG, Stream_Pointer(s), len);
+	winpr_HexLogDump(log, WLOG_DEBUG, sohr, len);
 	return TRUE;
 }
 

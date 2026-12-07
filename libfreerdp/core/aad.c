@@ -380,6 +380,19 @@ fail:
 }
 
 WINPR_ATTR_MALLOC(winpr_zfree, 1)
+static char* aad_create_jws_claims(rdpAad* aad)
+{
+	WINPR_JSON* claims = WINPR_JSON_CreateObject();
+	char* claimstr = nullptr;
+	if (!claims)
+		return nullptr;
+	if (WINPR_JSON_AddStringToObject(claims, "aad_nonce", aad->nonce))
+		claimstr = WINPR_JSON_PrintUnformatted(claims);
+	WINPR_JSON_Delete(claims);
+	return claimstr;
+}
+
+WINPR_ATTR_MALLOC(winpr_zfree, 1)
 static char* aad_create_jws_payload(rdpAad* aad, const char* ts_nonce)
 {
 	const time_t ts = time(nullptr);
@@ -409,18 +422,16 @@ static char* aad_create_jws_payload(rdpAad* aad, const char* ts_nonce)
 	if (!WINPR_JSON_AddStringToObject(json, "nonce", ts_nonce))
 		goto fail;
 
-	WINPR_JSON* cnf = WINPR_JSON_AddObjectToObject(json, "cnf");
-	WINPR_JSON* claims = WINPR_JSON_CreateObject();
-	if (!cnf || !claims)
-		goto fail;
-	if (!WINPR_JSON_AddStringToObject(claims, "aad_nonce", aad->nonce))
-		goto fail;
-
-	claimstr = WINPR_JSON_PrintUnformatted(claims);
+	claimstr = aad_create_jws_claims(aad);
 	if (!claimstr)
 		goto fail;
 	if (!WINPR_JSON_AddStringToObject(json, "client_claims", claimstr))
 		goto fail;
+
+	WINPR_JSON* cnf = WINPR_JSON_AddObjectToObject(json, "cnf");
+	if (!cnf)
+		goto fail;
+
 	WINPR_JSON* jwk = WINPR_JSON_AddObjectToObject(cnf, "jwk");
 	if (!jwk)
 		goto fail;
