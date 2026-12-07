@@ -45,7 +45,8 @@ the monitors each finds; * marks the one that would be used.
 Select rectangle within monitor to share.
 .IP -auth
 Disable authentication. If authentication is enabled PAM is used with the
-X11 subsystem. Running as root is not necessary, however if run as user only
+X11 subsystem and the Windows account database with the Windows subsystem.
+Running as root is not necessary, however if run as user only
 the same user that started @MANPAGE_NAME@ can authenticate.
 .br
 \fBWarning\fP: If authentication is disabled \fIeveryone\fP can connect.

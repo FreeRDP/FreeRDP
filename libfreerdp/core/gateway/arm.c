@@ -537,7 +537,7 @@ out:
 	free(finalOutput);
 	free(output);
 	free(encryptedPass);
-	free(wpasswd);
+	winpr_znfree(wpasswd, wpasswd ? wpasswdBytes : 0);
 	return ret;
 }
 

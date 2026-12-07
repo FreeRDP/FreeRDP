@@ -41,4 +41,10 @@ struct s_rail_server_private
 	ChannelPduTracker* channelPduTracker;
 };
 
+#if defined(BUILD_TESTING_INTERNAL)
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL UINT rail_server_handle_message_completed(RailServerContext* context, wStream* s,
+                                                        UINT16 orderType, UINT16 orderLength);
+#endif
+
 #endif /* FREERDP_CHANNEL_RAIL_SERVER_MAIN_H */

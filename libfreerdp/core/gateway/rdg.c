@@ -607,7 +607,7 @@ static BOOL rdg_send_tunnel_request(rdpRdg* rdg)
 
 fail:
 	Stream_Free(s, TRUE);
-	free(PAACookie);
+	winpr_znfree(PAACookie, PAACookie ? PAACookieLen * sizeof(WCHAR) : 0);
 
 	if (status)
 	{
@@ -1425,17 +1425,16 @@ static BOOL rdg_tls_connect(rdpRdg* rdg, rdpTls* tls, const char* peerAddress, U
 WINPR_ATTR_NODISCARD
 static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* method,
                                           const char* peerAddress, UINT32 timeout,
-                                          BOOL* rpcFallback, BOOL* connected)
+                                          BOOL* rpcFallback, UINT16* httpStatus)
 {
 	char buffer[64] = WINPR_C_ARRAY_INIT;
 	HttpResponse* response = nullptr;
 	const BOOL isWebsocketMethod = (strcmp(method, RDG_METHOD_WEBSOCKET) == 0);
 
-	WINPR_ASSERT(connected);
-	*connected = FALSE;
+	WINPR_ASSERT(httpStatus);
+	*httpStatus = 0;
 	if (!rdg_tls_connect(rdg, tls, peerAddress, timeout))
 		return FALSE;
-	*connected = TRUE;
 
 	WINPR_ASSERT(rpcFallback);
 	if (rdg->context->settings->GatewayHttpExtAuthBearer && rdg->extAuth == HTTP_EXTENDED_AUTH_NONE)
@@ -1461,6 +1460,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 		(void)http_response_extract_cookies(response, rdg->http);
 
 		const UINT16 StatusCode = http_response_get_status_code(response);
+		*httpStatus = StatusCode;
 		switch (StatusCode)
 		{
 			case HTTP_STATUS_GONE:
@@ -1526,6 +1526,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 					*rpcFallback = TRUE;
 					return FALSE;
 				}
+				*httpStatus = http_response_get_status_code(response);
 				(void)http_response_extract_cookies(response, rdg->http);
 			}
 			else
@@ -1554,6 +1555,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 	}
 
 	const UINT16 statusCode = http_response_get_status_code(response);
+	*httpStatus = statusCode;
 	const size_t bodyLength = http_response_get_body_length(response);
 	const TRANSFER_ENCODING encoding = http_response_get_transfer_encoding(response);
 	const BOOL isWebsocket = http_response_is_websocket(rdg->http, response);
@@ -1594,7 +1596,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 						closesocket((SOCKET)fd);
 					http_context_enable_websocket_upgrade(rdg->http, FALSE);
 					return rdg_establish_data_connection(rdg, tls, method, peerAddress, timeout,
-					                                     rpcFallback, connected);
+					                                     rpcFallback, httpStatus);
 				}
 				return FALSE;
 			}
@@ -1678,6 +1680,13 @@ static BOOL rdg_tunnel_connect(rdpRdg* rdg)
 	return TRUE;
 }
 
+/* RFC 9110: 405 rejects the method for this resource, 501 does not recognize the method at all.
+ * Anything else, including no HTTP answer at all, is not a reason to try another method. */
+static BOOL rdg_is_method_rejected(UINT16 httpStatus)
+{
+	return (httpStatus == HTTP_STATUS_BAD_METHOD) || (httpStatus == HTTP_STATUS_NOT_SUPPORTED);
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL rdg_establish_out_connection(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback)
 {
@@ -1685,26 +1694,26 @@ static BOOL rdg_establish_out_connection(rdpRdg* rdg, DWORD timeout, BOOL* rpcFa
 	WINPR_ASSERT(rdg->context);
 	rdpRdp* rdp = rdg->context->rdp;
 	WINPR_ASSERT(rdp);
-	BOOL connected = FALSE;
+	UINT16 httpStatus = 0;
 
 	/* Reconnecting: the method that worked before is known, do not probe the other one. A gateway
 	 * that is restarting fails both, and the second request could stall until the proxy in front
 	 * of it times out. */
 	if (rdp->rdgOutMethod)
 		return rdg_establish_data_connection(rdg, rdg->tlsOut, rdp->rdgOutMethod, nullptr, timeout,
-		                                     rpcFallback, &connected);
+		                                     rpcFallback, &httpStatus);
 
 	if (rdg_establish_data_connection(rdg, rdg->tlsOut, RDG_METHOD_OUT_DATA, nullptr, timeout,
-	                                  rpcFallback, &connected))
+	                                  rpcFallback, &httpStatus))
 	{
 		rdp->rdgOutMethod = RDG_METHOD_OUT_DATA;
 		return TRUE;
 	}
 
-	/* Only retry if the gateway answered, but not to an authentication failure */
-	if (!connected || !http_context_is_websocket_upgrade_enabled(rdg->http) ||
-	    (freerdp_get_last_error(rdg->context) == FREERDP_ERROR_CONNECT_ACCESS_DENIED) ||
-	    rdg_shall_abort(rdg))
+	/* Only retry if the method itself was rejected. A gateway that is down or restarting answers
+	 * with a 5xx or not at all, and would only make the GET request wait for a proxy timeout. */
+	if (!rdg_is_method_rejected(httpStatus) ||
+	    !http_context_is_websocket_upgrade_enabled(rdg->http) || rdg_shall_abort(rdg))
 		return FALSE;
 
 	WLog_Print(rdg->log, WLOG_INFO,
@@ -1717,7 +1726,7 @@ static BOOL rdg_establish_out_connection(rdpRdg* rdg, DWORD timeout, BOOL* rpcFa
 	/* rpcFallback stays as decided by the RDG_OUT_DATA answer, GET is not part of [MS-TSGU] */
 	BOOL ignored = FALSE;
 	if (!rdg_establish_data_connection(rdg, rdg->tlsOut, RDG_METHOD_WEBSOCKET, nullptr, timeout,
-	                                   &ignored, &connected))
+	                                   &ignored, &httpStatus))
 		return FALSE;
 
 	rdp->rdgOutMethod = RDG_METHOD_WEBSOCKET;
@@ -1731,7 +1740,7 @@ BOOL rdg_connect(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback)
 	SOCKET outConnSocket = 0;
 	char* peerAddress = nullptr;
 	BOOL rpcFallbackLocal = FALSE;
-	BOOL connected = FALSE;
+	UINT16 httpStatus = 0;
 
 	WINPR_ASSERT(rdg != nullptr);
 	freerdp_set_last_error(rdg->context, ERROR_SUCCESS);
@@ -1751,7 +1760,7 @@ BOOL rdg_connect(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback)
 			BIO_get_socket(rdg->tlsOut->underlying, &outConnSocket);
 			peerAddress = freerdp_tcp_get_peer_address(outConnSocket);
 			status = rdg_establish_data_connection(rdg, rdg->tlsIn, "RDG_IN_DATA", peerAddress,
-			                                       timeout, &rpcFallbackLocal, &connected);
+			                                       timeout, &rpcFallbackLocal, &httpStatus);
 			free(peerAddress);
 		}
 	}

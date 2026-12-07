@@ -53,6 +53,9 @@ typedef enum WINPR_C23_ENUM_TYPE(uint32_t)
 /* Distinct tunnel types a Soft-Sync Response can name */
 #define DRDYNVC_MAX_SOFT_SYNC_TUNNELS 8
 
+/* [MS-RDPEDYC] 1.7: versions 1, 2 and 3 exist; this client supports all three. */
+#define DRDYNVC_CLIENT_MAX_VERSION 3
+
 WINPR_ATTR_NODISCARD
 static const char* channel_state2str(DVC_CHANNEL_STATE state)
 {
@@ -1711,12 +1714,23 @@ static UINT drdynvc_process_capability_request(drdynvcPlugin* drdynvc, int Sp, i
 
 	WLog_Print(drdynvc->log, WLOG_TRACE, "capability_request Sp=%d cbChId=%d", Sp, cbChId);
 	Stream_Seek(s, 1); /* pad */
-	Stream_Read_UINT16(s, drdynvc->version);
+	const UINT16 version = Stream_Get_UINT16(s);
+	if (version == 0)
+	{
+		WLog_Print(drdynvc->log, WLOG_ERROR, "capability request with version 0");
+		return ERROR_INVALID_DATA;
+	}
+
+	/* The server names its maximum, the answer must not exceed what this client
+	 * supports ([MS-RDPEDYC] 1.7). A newer server can still use version 3. */
+	drdynvc->version = version;
+	if (drdynvc->version > DRDYNVC_CLIENT_MAX_VERSION)
+		drdynvc->version = DRDYNVC_CLIENT_MAX_VERSION;
 
 	/* RDP8 servers offer version 3, though Microsoft forgot to document it
 	 * in their early documents.  It behaves the same as version 2.
 	 */
-	if ((drdynvc->version == 2) || (drdynvc->version == 3))
+	if ((version == 2) || (version == 3))
 	{
 		if (!Stream_CheckAndLogRequiredLength(TAG, s, 8))
 			return ERROR_INVALID_DATA;

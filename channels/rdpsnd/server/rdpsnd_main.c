@@ -48,6 +48,14 @@ static wStream* rdpsnd_server_get_buffer(RdpsndServerContext* context)
 	return s;
 }
 
+WINPR_ATTR_NODISCARD
+static UINT8 getBlockNumber(RdpsndServerContext* context)
+{
+	context->block_no++;
+	context->block_no %= 256;
+	return context->block_no;
+}
+
 /**
  * Send Server Audio Formats and Version PDU (2.2.2.1)
  *
@@ -71,9 +79,9 @@ static UINT rdpsnd_server_send_formats(RdpsndServerContext* context)
 	Stream_Write_UINT16(s, 0); /* wDGramPort */
 	Stream_Write_UINT16(
 	    s, WINPR_ASSERTING_INT_CAST(uint16_t, context->num_server_formats)); /* wNumberOfFormats */
-	Stream_Write_UINT8(s, context->block_no);        /* cLastBlockConfirmed */
-	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX); /* wVersion */
-	Stream_Write_UINT8(s, 0);                        /* bPad */
+	Stream_Write_UINT8(s, (UINT8)(context->block_no & 0xff)); /* cLastBlockConfirmed */
+	Stream_Write_UINT16(s, CHANNEL_VERSION_WIN_MAX);          /* wVersion */
+	Stream_Write_UINT8(s, 0);                                 /* bPad */
 
 	for (size_t i = 0; i < context->num_server_formats; i++)
 	{
@@ -419,9 +427,20 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 		{
 			error = ERROR_INVALID_DATA;
 			if (format->nBlockAlign / 4ull < format->nChannels)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 			if (format->nChannels == 0)
+			{
+				WLog_ERR(TAG, "Invalid format [%s]: nChannels==0",
+				         audio_format_get_tag_string(format->wFormatTag));
 				goto out;
+			}
 
 			error = CHANNEL_RC_OK;
 
@@ -431,7 +450,14 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 			 */
 			const size_t bs = 4ULL * (format->nBlockAlign - 4ULL * format->nChannels);
 			if (bs == 0)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 
 			context->priv->out_frames -= context->priv->out_frames % bs;
 
@@ -444,9 +470,20 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 		{
 			error = ERROR_INVALID_DATA;
 			if (format->nBlockAlign / 7 < format->nChannels)
+			{
+				WLog_ERR(TAG,
+				         "Invalid format [%s]: nBlockAlign=%" PRIu32
+				         " does not align with nChannels=%" PRIu32,
+				         audio_format_get_tag_string(format->wFormatTag), format->nBlockAlign,
+				         format->nChannels);
 				goto out;
+			}
 			if (format->nChannels == 0)
+			{
+				WLog_ERR(TAG, "Invalid format [%s]: nChannels==0",
+				         audio_format_get_tag_string(format->wFormatTag));
 				goto out;
+			}
 
 			error = CHANNEL_RC_OK;
 
@@ -470,7 +507,10 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 	context->priv->out_pending_frames = 0;
 	if (context->priv->out_frames > UINT32_MAX / context->priv->src_bytes_per_frame)
+	{
+		WLog_ERR(TAG, "out_frames=%" PRIuz " exceedint limits", context->priv->out_frames);
 		goto out;
+	}
 
 	const size_t out_buffer_size = context->priv->out_frames * context->priv->src_bytes_per_frame;
 	if (context->priv->out_buffer_size < out_buffer_size)
@@ -490,6 +530,8 @@ static UINT rdpsnd_server_select_format(RdpsndServerContext* context, UINT16 cli
 
 	if (!freerdp_dsp_context_reset(context->priv->dsp_context, format, 0u))
 	{
+		WLog_ERR(TAG, "Invalid format [%s]: reset failed",
+		         audio_format_get_tag_string(format->wFormatTag));
 		error = ERROR_INTERNAL_ERROR;
 		goto out;
 	}
@@ -553,11 +595,14 @@ static UINT rdpsnd_server_training(RdpsndServerContext* context, UINT16 timestam
  * Not an Opus packet: it has no frame sync, every byte after it is taken as
  * part of it, and with zeros there it no longer decodes (the client echoes
  * back the alignment the server offered, which may well be more than 1). */
-static BOOL rdpsnd_server_align_wave_pdu(wStream* s, const AUDIO_FORMAT* format)
+static BOOL rdpsnd_server_align_wave_pdu(wStream* s, size_t payloadOffset,
+                                         const AUDIO_FORMAT* format)
 {
-	size_t size = 0;
 	Stream_SealLength(s);
-	size = Stream_Length(s);
+	const size_t end = Stream_Length(s);
+	if (end < payloadOffset)
+		return FALSE;
+	const size_t size = end - payloadOffset;
 
 	WINPR_ASSERT(format);
 	const UINT32 alignment = format->nBlockAlign;
@@ -604,7 +649,8 @@ static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16
 	Stream_Write_UINT16(s, 0);                               /* BodySize */
 	Stream_Write_UINT16(s, wTimestamp);                      /* wTimeStamp */
 	Stream_Write_UINT16(s, context->selected_client_format); /* wFormatNo */
-	Stream_Write_UINT8(s, context->block_no);                /* cBlockNo */
+	const UINT8 block = getBlockNumber(context);
+	Stream_Write_UINT8(s, block);                            /* cBlockNo */
 	Stream_Seek(s, 3);                                       /* bPad */
 	const size_t start = Stream_GetPosition(s);
 	const BYTE* src = context->priv->out_buffer;
@@ -615,7 +661,7 @@ static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16
 		return ERROR_INTERNAL_ERROR;
 
 	/* Set stream size */
-	if (!rdpsnd_server_align_wave_pdu(s, format))
+	if (!rdpsnd_server_align_wave_pdu(s, start, format))
 		return ERROR_INTERNAL_ERROR;
 
 	const size_t end = Stream_GetPosition(s);
@@ -662,8 +708,6 @@ static UINT rdpsnd_server_send_wave_pdu_int(RdpsndServerContext* context, UINT16
 		error = ERROR_INTERNAL_ERROR;
 	}
 
-	context->block_no = (context->block_no + 1) % 256;
-
 out:
 	Stream_ResetPosition(s);
 	context->priv->out_pending_frames = 0;
@@ -704,11 +748,13 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 	Stream_Write_UINT16(s, 0);                /* BodySize */
 	Stream_Write_UINT16(s, timestamp);        /* wTimeStamp */
 	Stream_Write_UINT16(s, formatNo);         /* wFormatNo */
-	Stream_Write_UINT8(s, context->block_no); /* cBlockNo */
+	const UINT8 block = getBlockNumber(context);
+	Stream_Write_UINT8(s, block);             /* cBlockNo */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT8(s, 0);                 /* bPad */
 	Stream_Write_UINT32(s, audioTimeStamp);   /* dwAudioTimeStamp */
+	const size_t start = Stream_GetPosition(s);
 
 	if (encoded)
 	{
@@ -730,7 +776,7 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 
 		EnterCriticalSection(&context->priv->lock);
 		const AUDIO_FORMAT* format = &context->client_formats[formatNo];
-		const BOOL rc = rdpsnd_server_align_wave_pdu(s, format);
+		const BOOL rc = rdpsnd_server_align_wave_pdu(s, start, format);
 		LeaveCriticalSection(&context->priv->lock);
 		if (!rc)
 		{
@@ -765,8 +811,6 @@ static UINT rdpsnd_server_send_wave2_pdu(RdpsndServerContext* context, UINT16 fo
 			error = ERROR_INTERNAL_ERROR;
 		}
 	}
-
-	context->block_no = (context->block_no + 1) % 256;
 
 out:
 	Stream_ResetPosition(s);

@@ -1633,6 +1633,10 @@ BOOL freerdp_peer_context_new_ex(freerdp_peer* client, const rdpSettings* settin
 		goto fail;
 	}
 
+	IFCALLRET(client->ContextConfigure, ret, client, context);
+	if (!ret)
+		goto fail;
+
 	if (!freerdp_peer_transport_setup(client))
 		goto fail;
 
