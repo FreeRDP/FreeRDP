@@ -1375,6 +1375,10 @@ RpcClient* rpc_client_new(rdpContext* context, UINT32 max_recv_frag)
 	if (!client)
 		return nullptr;
 
+	client->http = http_context_new();
+	if (!client->http)
+		goto fail;
+
 	if (!rpc_client_resolve_gateway(context->settings, &client->host, &client->port,
 	                                &client->isProxy))
 		goto fail;
@@ -1432,6 +1436,7 @@ void rpc_client_free(RpcClient* client)
 		return;
 
 	free(client->host);
+	http_context_free(client->http);
 
 	if (client->ReceiveFragment)
 		Stream_Free(client->ReceiveFragment, TRUE);
