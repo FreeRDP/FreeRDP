@@ -16,11 +16,9 @@ if(NOT WITHOUT_WINPR_3x_DEPRECATED)
     ${MODULE_PREFIX}_TESTS
     TestSynchBarrier.c
     TestSynchTimerQueue.c
-    TestSynchWaitableTimer.c
-    TestSynchWaitableTimerAPC.c
-    TestSynchWaitableTimerRearm.c
     TestSynchAPC.c
     TestSynchWaitableTimerAPC.c
+    TestSynchWaitableTimerRearm.c
     TestSynchWaitableTimer.c
   )
 endif()
