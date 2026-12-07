@@ -1006,10 +1006,13 @@ static BOOL arm_fill_gateway_parameters(rdpArm* arm, const char* message, size_t
 		return FALSE;
 	}
 
-	if (WLog_IsLevelActive(arm->log, WLOG_DEBUG))
+	/* The reply holds the TURN credentials (iceServersConfig): printed only with the packet
+	 * dumps, at TRACE. */
+	WLog_Print(arm->log, WLOG_DEBUG, "Got HTTP Response data, %" PRIuz " bytes", len);
+	if (WLog_IsLevelActive(arm->log, WLOG_TRACE))
 	{
 		char* str = WINPR_JSON_PrintUnformatted(json);
-		WLog_Print(arm->log, WLOG_DEBUG, "Got HTTP Response data: %s", str);
+		WLog_Print(arm->log, WLOG_TRACE, "Got HTTP Response data: %s", str);
 		free(str);
 	}
 
