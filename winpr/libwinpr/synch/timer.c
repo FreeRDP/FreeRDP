@@ -729,41 +729,16 @@ static void timespec_copy(struct timespec* dst, struct timespec* src)
 
 static void InsertTimerQueueTimer(WINPR_TIMER_QUEUE_TIMER** pHead, WINPR_TIMER_QUEUE_TIMER* timer)
 {
-	WINPR_TIMER_QUEUE_TIMER* node = nullptr;
-
 	WINPR_ASSERT(pHead);
 	WINPR_ASSERT(timer);
 
-	if (!(*pHead))
-	{
-		*pHead = timer;
-		timer->next = nullptr;
-		return;
-	}
+	/* keep the list sorted by expiration time, timers with equal time in insertion order */
+	WINPR_TIMER_QUEUE_TIMER** link = pHead;
+	while (*link && (timespec_compare(&((*link)->ExpirationTime), &(timer->ExpirationTime)) <= 0))
+		link = &((*link)->next);
 
-	node = *pHead;
-
-	while (node->next)
-	{
-		if (timespec_compare(&(timer->ExpirationTime), &(node->ExpirationTime)) > 0)
-		{
-			if (timespec_compare(&(timer->ExpirationTime), &(node->next->ExpirationTime)) < 0)
-				break;
-		}
-
-		node = node->next;
-	}
-
-	if (node->next)
-	{
-		timer->next = node->next->next;
-		node->next = timer;
-	}
-	else
-	{
-		node->next = timer;
-		timer->next = nullptr;
-	}
+	timer->next = *link;
+	*link = timer;
 }
 
 static void RemoveTimerQueueTimer(WINPR_TIMER_QUEUE_TIMER** pHead, WINPR_TIMER_QUEUE_TIMER* timer)
@@ -950,26 +925,22 @@ BOOL DeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent)
 	 * callback functions to complete (see pthread_join above)
 	 */
 	{
-		/* Move all active timers to the inactive timer list */
-		node = timerQueue->activeHead;
+		/* Free all active and inactive timers */
+		WINPR_TIMER_QUEUE_TIMER* heads[] = { timerQueue->activeHead, timerQueue->inactiveHead };
 
-		while (node)
+		for (size_t x = 0; x < ARRAYSIZE(heads); x++)
 		{
-			InsertTimerQueueTimer(&(timerQueue->inactiveHead), node);
-			node = node->next;
+			node = heads[x];
+
+			while (node)
+			{
+				nextNode = node->next;
+				free(node);
+				node = nextNode;
+			}
 		}
 
 		timerQueue->activeHead = nullptr;
-		/* Once all timers are inactive, free them */
-		node = timerQueue->inactiveHead;
-
-		while (node)
-		{
-			nextNode = node->next;
-			free(node);
-			node = nextNode;
-		}
-
 		timerQueue->inactiveHead = nullptr;
 	}
 	/* Delete timer queue */
@@ -1074,6 +1045,8 @@ BOOL DeleteTimerQueueTimer(HANDLE TimerQueue, HANDLE Timer, HANDLE CompletionEve
 	 * callback functions to complete (see cond_mutex usage)
 	 */
 	RemoveTimerQueueTimer(&(timerQueue->activeHead), timer);
+	/* a fired one-shot timer is on the inactive list */
+	RemoveTimerQueueTimer(&(timerQueue->inactiveHead), timer);
 	pthread_cond_signal(&(timerQueue->cond));
 	pthread_mutex_unlock(&(timerQueue->cond_mutex));
 	free(timer);

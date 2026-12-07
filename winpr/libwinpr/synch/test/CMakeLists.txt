@@ -17,6 +17,7 @@ if(NOT WITHOUT_WINPR_3x_DEPRECATED)
     TestSynchBarrier.c
     TestSynchBarrierDelete.c
     TestSynchTimerQueue.c
+    TestSynchTimerQueueLists.c
     TestSynchAPC.c
     TestSynchWaitableTimerAPC.c
     TestSynchWaitableTimerRearm.c
