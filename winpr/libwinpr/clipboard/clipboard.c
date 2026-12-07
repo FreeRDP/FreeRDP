@@ -296,7 +296,7 @@ static wClipboardSynthesizer* registerSynthesizer(wClipboard* clipboard, UINT32 
 		return nullptr;
 	}
 
-	wClipboardSynthesizer* synthesizer = ClipboardFindSynthesizer(format, formatId);
+	wClipboardSynthesizer* synthesizer = ClipboardFindSynthesizer(format, syntheticId);
 
 	if (!synthesizer)
 	{
@@ -319,6 +319,8 @@ static wClipboardSynthesizer* registerSynthesizer(wClipboard* clipboard, UINT32 
 		const UINT32 index = numSynthesizers - 1;
 		synthesizer = &(format->synthesizers[index]);
 	}
+
+	ZeroMemory(synthesizer, sizeof(wClipboardSynthesizer));
 	return synthesizer;
 }
 

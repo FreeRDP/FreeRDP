@@ -468,6 +468,7 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 	UINT rc = ERROR_INVALID_DATA;
 	UINT32 unicodeFlag = 0;
 	UINT32 codePage = 0;
+	pClientContext* pc = nullptr;
 
 	WINPR_ASSERT(rdpdr);
 	WINPR_ASSERT(s);
@@ -506,7 +507,7 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 
 	/* pc->computerName* is read by the proxy client thread, which does not share
 	 * rdpdr->common.lock with us. The lock of pc->interceptContextMap is common to both. */
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+	pc = proxy_data_get_client_context(ps->pdata);
 	if (!pc)
 		goto fail;
 	HashTable_Lock(pc->interceptContextMap);
@@ -526,6 +527,7 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 	rc = CHANNEL_RC_OK;
 fail:
 	LeaveCriticalSection(&rdpdr->common.lock);
+	proxy_data_return_client_context(ps->pdata, pc);
 	return rc;
 }
 
@@ -1659,6 +1661,7 @@ static BOOL pf_channel_rdpdr_client_pass_message(pServerContext* ps,
 
 fail:
 	HashTable_Unlock(pc->interceptContextMap);
+	proxy_data_return_client_context(ps->pdata, pc);
 	return rc || !rdpdr;
 }
 
@@ -2148,9 +2151,11 @@ static PfChannelResult pf_rdpdr_back_data(proxyData* pdata,
 	WINPR_ASSERT(channel);
 
 	pClientContext* pc = proxy_data_get_client_context(pdata);
-	if (!pf_channel_rdpdr_client_handle(pc,
-	                                    WINPR_ASSERTING_INT_CAST(UINT16, channel->back_channel_id),
-	                                    channel->channel_name, xdata, xsize, flags, totalSize))
+	const BOOL rc = pf_channel_rdpdr_client_handle(
+	    pc, WINPR_ASSERTING_INT_CAST(UINT16, channel->back_channel_id), channel->channel_name,
+	    xdata, xsize, flags, totalSize);
+	proxy_data_return_client_context(pdata, pc);
+	if (!rc)
 		return PF_CHANNEL_RESULT_ERROR;
 
 #if defined(WITH_PROXY_EMULATE_SMARTCARD)

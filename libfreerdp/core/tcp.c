@@ -971,7 +971,7 @@ static int freerdp_tcp_connect_multi(rdpContext* context, char** hostnames, cons
 	{
 		int curPort = port;
 
-		if (ports)
+		if (ports && (ports[index] != 0))
 			curPort = WINPR_ASSERTING_INT_CAST(int, ports[index]);
 
 		result = freerdp_tcp_resolve_host(hostnames[index], curPort, 0);

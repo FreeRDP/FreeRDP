@@ -184,7 +184,7 @@ static DWORD FileSetFilePointer(HANDLE hFile, LONG lDistanceToMove,
 	 * and the low integer must be interpreted as unsigned. */
 	if (lpDistanceToMoveHigh)
 	{
-		offset = (INT64)(((UINT64)*lpDistanceToMoveHigh << 32U) | (UINT64)lDistanceToMove);
+		offset = (INT64)(((UINT64)*lpDistanceToMoveHigh << 32U) | (UINT32)lDistanceToMove);
 	}
 	else
 		offset = lDistanceToMove;
@@ -210,7 +210,18 @@ static DWORD FileSetFilePointer(HANDLE hFile, LONG lDistanceToMove,
 		return INVALID_SET_FILE_POINTER;
 	}
 
-	return (DWORD)_ftelli64(pFile->fp);
+	const INT64 position = _ftelli64(pFile->fp);
+	if (position < 0)
+	{
+		(void)log_error("_ftelli64", pFile);
+		return INVALID_SET_FILE_POINTER;
+	}
+
+	/* As on Windows: the low part returned, the high part in lpDistanceToMoveHigh. */
+	if (lpDistanceToMoveHigh)
+		*lpDistanceToMoveHigh = (LONG)(position >> 32);
+
+	return (DWORD)(position & 0xFFFFFFFF);
 }
 
 static BOOL FileSetFilePointerEx(HANDLE hFile, LARGE_INTEGER liDistanceToMove,

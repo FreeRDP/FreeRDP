@@ -213,6 +213,72 @@ static bool legacy_test(wQueue* queue)
 	return check_size(queue, 0);
 }
 
+static size_t queueObjectFreeCount = 0;
+
+static void* queueObjectNew(const void* value)
+{
+	uintptr_t* copy = malloc(sizeof(uintptr_t));
+	if (!copy)
+		return nullptr;
+	*copy = (uintptr_t)value;
+	return copy;
+}
+
+static void queueObjectFree(void* value)
+{
+	if (value)
+		queueObjectFreeCount++;
+	free(value);
+}
+
+static bool test_clear_full_owned(wQueue* queue)
+{
+	WINPR_ASSERT(queue);
+
+	wObject* object = Queue_Object(queue);
+	object->fnObjectNew = queueObjectNew;
+	object->fnObjectFree = queueObjectFree;
+
+	const size_t capacity = Queue_Capacity(queue);
+	for (size_t index = 0; index < capacity; index++)
+	{
+		if (!Queue_Enqueue(queue, (const void*)(index + 1)))
+			return false;
+	}
+
+	if (Queue_Count(queue) != capacity)
+		return false;
+
+	queueObjectFreeCount = 0;
+	Queue_Clear(queue);
+	return (Queue_Count(queue) == 0) && (queueObjectFreeCount == capacity);
+}
+
+static bool test_contains_wrapped(wQueue* queue)
+{
+	WINPR_ASSERT(queue);
+
+	const size_t capacity = Queue_Capacity(queue);
+	for (size_t index = 0; index < capacity; index++)
+	{
+		if (!enqueue(queue, index + 1))
+			return false;
+	}
+
+	if (!dequeue(queue, 1) || !dequeue(queue, 2))
+		return false;
+
+	if (!enqueue(queue, capacity + 1) || !enqueue(queue, capacity + 2))
+		return false;
+
+	if (Queue_Count(queue) != capacity)
+		return false;
+
+	return Queue_Contains(queue, (const void*)(23 + 3)) &&
+	       Queue_Contains(queue, (const void*)(23 + capacity + 1)) &&
+	       !Queue_Contains(queue, (const void*)(23 + 1));
+}
+
 int TestQueue(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	if (!wrap_test(test_growth_big_move))
@@ -221,5 +287,9 @@ int TestQueue(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 		return -2;
 	if (!wrap_test(legacy_test))
 		return -3;
+	if (!wrap_test(test_clear_full_owned))
+		return -4;
+	if (!wrap_test(test_contains_wrapped))
+		return -5;
 	return 0;
 }

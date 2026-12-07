@@ -1718,12 +1718,37 @@ static BOOL license_write_encrypted_premaster_secret_blob(wLog* log, wStream* s,
 
 WINPR_ATTR_NODISCARD
 static BOOL license_read_encrypted_premaster_secret_blob(wLog* log, wStream* s, LICENSE_BLOB* blob,
-                                                         UINT32* ModulusLength)
+                                                         UINT32* BlobLength)
 {
 	if (!license_read_binary_blob(log, s, blob))
 		return FALSE;
-	WINPR_ASSERT(ModulusLength);
-	*ModulusLength = blob->length;
+	WINPR_ASSERT(BlobLength);
+	*BlobLength = blob->length;
+	return TRUE;
+}
+
+/* Validate the wire length of an EncryptedPremasterSecret blob.
+ *
+ * [MS-RDPELE] 5.1.1.1 references [MS-RDPBCGR] 5.3.4 for the RSA encryption of the
+ * premaster secret. [MS-RDPBCGR] 5.3.4.1 requires the encryption result to be copied
+ * into a zeroed-out buffer of size (bitlen / 8) + 8, so a conformant client sends
+ * ModulusLength + 8 bytes. Implementations skipping the zero padding send the raw
+ * RSA encryption result of ModulusLength bytes. Accept both, reject everything else.
+ */
+WINPR_ATTR_NODISCARD
+static BOOL license_check_encrypted_premaster_secret_length(wLog* log, UINT32 BlobLength,
+                                                            UINT32 ModulusLength)
+{
+	/* Compare by subtraction: the first clause guarantees no wraparound, unlike
+	 * ModulusLength + 8 which overflows for ModulusLength close to UINT32_MAX. */
+	if ((BlobLength < ModulusLength) || (BlobLength - ModulusLength > 8))
+	{
+		WLog_Print(log, WLOG_WARN,
+		           "EncryptedPremasterSecret blob length %" PRIu32 " outside valid range [%" PRIu32
+		           ", %" PRIu32 "]",
+		           BlobLength, ModulusLength, ModulusLength + 8);
+		return FALSE;
+	}
 	return TRUE;
 }
 
@@ -1989,19 +2014,14 @@ BOOL license_read_license_info(rdpLicense* license, wStream* s)
 
 	/* Licensing Binary Blob with EncryptedPreMasterSecret: */
 	{
-		UINT32 ModulusLength = 0;
+		UINT32 BlobLength = 0;
 		if (!license_read_encrypted_premaster_secret_blob(
-		        license->log, s, license->EncryptedPremasterSecret, &ModulusLength))
+		        license->log, s, license->EncryptedPremasterSecret, &BlobLength))
 			goto error;
 
-		if (ModulusLength != info->ModulusLength)
-		{
-			WLog_Print(license->log, WLOG_WARN,
-			           "EncryptedPremasterSecret,::ModulusLength[%" PRIu32
-			           "] != rdpCertInfo::ModulusLength[%" PRIu32 "]",
-			           ModulusLength, info->ModulusLength);
+		if (!license_check_encrypted_premaster_secret_length(license->log, BlobLength,
+		                                                     info->ModulusLength))
 			goto error;
-		}
 	}
 
 	/* Licensing Binary Blob with LicenseInfo: */
@@ -2543,23 +2563,18 @@ BOOL license_read_new_license_request_packet(rdpLicense* license, wStream* s)
 	            sizeof(license->ClientRandom)); /* ClientRandom (32 bytes) */
 
 	/* EncryptedPremasterSecret */
-	UINT32 ModulusLength = 0;
+	UINT32 BlobLength = 0;
 	if (!license_read_encrypted_premaster_secret_blob(
-	        license->log, s, license->EncryptedPremasterSecret, &ModulusLength))
+	        license->log, s, license->EncryptedPremasterSecret, &BlobLength))
 		return FALSE;
 
 	const rdpCertInfo* info = freerdp_certificate_get_info(license->certificate);
 	if (!info)
 		WLog_Print(license->log, WLOG_WARN,
 		           "Missing license certificate, skipping ModulusLength checks");
-	else if (ModulusLength != info->ModulusLength)
-	{
-		WLog_Print(license->log, WLOG_WARN,
-		           "EncryptedPremasterSecret expected to be %" PRIu32 " bytes, but read %" PRIu32
-		           " bytes",
-		           info->ModulusLength, ModulusLength);
+	else if (!license_check_encrypted_premaster_secret_length(license->log, BlobLength,
+	                                                          info->ModulusLength))
 		return FALSE;
-	}
 
 	/* ClientUserName */
 	if (!license_read_binary_blob(license->log, s, license->ClientUserName))
@@ -3067,13 +3082,19 @@ static BOOL license_set_string(wLog* log, const char* what, const char* value, B
 
 	size_t len = 0;
 	*cnv.w = ConvertUtf8ToWCharAlloc(value, &len);
-	if (!*cnv.w || (len > UINT32_MAX / sizeof(WCHAR)))
+	if (!*cnv.w || (len >= UINT32_MAX / sizeof(WCHAR)))
 	{
-		WLog_Print(log, WLOG_ERROR, "license->ProductInfo: %s == %p || %" PRIuz " > UINT32_MAX",
+		WLog_Print(log, WLOG_ERROR,
+		           "license->ProductInfo: %s == %p || (%" PRIuz
+		           " + 1) * sizeof(WCHAR) > UINT32_MAX",
 		           what, (void*)(*cnv.w), len);
 		return FALSE;
 	}
-	*dstLen = (UINT32)(len * sizeof(WCHAR));
+
+	/* [MS-RDPELE] 2.2.2.1.1: cbCompanyName and cbProductId are byte counts
+	 * including the terminating NUL. ConvertUtf8ToWCharAlloc() returns the
+	 * character count without the terminator. */
+	*dstLen = (UINT32)((len + 1) * sizeof(WCHAR));
 	return TRUE;
 }
 

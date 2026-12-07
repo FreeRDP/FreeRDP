@@ -257,9 +257,14 @@ PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, 
 		if (!pc)
 			return PF_CHANNEL_RESULT_ERROR;
 		if (!pc->sendChannelData)
+		{
+			proxy_data_return_client_context(pc->pdata, pc);
 			return PF_CHANNEL_RESULT_ERROR;
+		}
 
-		return pc->sendChannelData(pc, &ev) ? PF_CHANNEL_RESULT_DROP : PF_CHANNEL_RESULT_ERROR;
+		const BOOL rc = pc->sendChannelData(pc, &ev);
+		proxy_data_return_client_context(pc->pdata, pc);
+		return rc ? PF_CHANNEL_RESULT_DROP : PF_CHANNEL_RESULT_ERROR;
 	}
 
 	pServerContext* ps = proxy_data_get_server_context(pdata);

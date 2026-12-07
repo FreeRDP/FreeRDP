@@ -707,9 +707,7 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 	    freerdp_channels_find_channel_open_data_by_name(channels, channel->Name);
 
 	if (!pChannelOpenData)
-	{
-		return FALSE;
-	}
+		goto out;
 
 #if defined(WITH_RDPEUDP)
 	/* Publish of a dynamic-to-static bridge takes this same lock.  It therefore waits for an

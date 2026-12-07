@@ -69,6 +69,16 @@ static TP_CALLBACK_ENVIRON DEFAULT_CALLBACK_ENVIRONMENT = {
 	WINPR_C_ARRAY_INIT /* Flags */
 };
 
+static INIT_ONCE init_once_default_environment = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK init_default_environment(WINPR_ATTR_UNUSED PINIT_ONCE once,
+                                              WINPR_ATTR_UNUSED PVOID param,
+                                              WINPR_ATTR_UNUSED PVOID* context)
+{
+	DEFAULT_CALLBACK_ENVIRONMENT.Pool = GetDefaultThreadpool();
+	return DEFAULT_CALLBACK_ENVIRONMENT.Pool != nullptr;
+}
+
 PTP_WORK winpr_CreateThreadpoolWork(PTP_WORK_CALLBACK pfnwk, PVOID pv, PTP_CALLBACK_ENVIRON pcbe)
 {
 	PTP_WORK work = nullptr;
@@ -80,15 +90,19 @@ PTP_WORK winpr_CreateThreadpoolWork(PTP_WORK_CALLBACK pfnwk, PVOID pv, PTP_CALLB
 		return pCreateThreadpoolWork(pfnwk, pv, pcbe);
 
 #endif
+	if (!pcbe)
+	{
+		/* DEFAULT_CALLBACK_ENVIRONMENT is shared, set its pool only once */
+		if (!InitOnceExecuteOnce(&init_once_default_environment, init_default_environment, nullptr,
+		                         nullptr))
+			return nullptr;
+		pcbe = &DEFAULT_CALLBACK_ENVIRONMENT;
+	}
+
 	work = (PTP_WORK)calloc(1, sizeof(TP_WORK));
 
 	if (work)
 	{
-		if (!pcbe)
-		{
-			pcbe = &DEFAULT_CALLBACK_ENVIRONMENT;
-			pcbe->Pool = GetDefaultThreadpool();
-		}
 
 		work->CallbackEnvironment = pcbe;
 		work->WorkCallback = pfnwk;

@@ -47,6 +47,9 @@ void xf_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEven
 	settings = xfc->common.context.settings;
 	WINPR_ASSERT(settings);
 
+	if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
+		xf_rail_init(xfc, (RailClientContext*)e->pInterface);
+
 	freerdp_client_OnChannelConnectedEventHandler(context, e);
 
 	if (FALSE)
@@ -61,10 +64,6 @@ void xf_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEven
 	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
 	{
 		xf_graphics_pipeline_init(xfc, (RdpgfxClientContext*)e->pInterface);
-	}
-	else if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
-	{
-		xf_rail_init(xfc, (RailClientContext*)e->pInterface);
 	}
 	else if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{

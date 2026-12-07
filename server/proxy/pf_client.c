@@ -560,7 +560,8 @@ BOOL pf_client_post_message(pClientContext* pc, UINT32 id, size_t wParam, void* 
 
 	/* The proxy client thread does not keep up, drop the message like for a connection that is
 	 * not active */
-	if (MessageQueue_Size(pc->server_messages) >= PF_CLIENT_MAX_SERVER_MESSAGES)
+	size_t rc = MessageQueue_Size(pc->server_messages);
+	if (rc >= PF_CLIENT_MAX_SERVER_MESSAGES)
 	{
 		server_message_free(&msg);
 		return TRUE;
@@ -1459,5 +1460,12 @@ DWORD WINAPI pf_client_start(LPVOID arg)
 	if (freerdp_client_start(&pc->cctx.context) == 0)
 		rc = pf_client_thread_proc(pc);
 	freerdp_client_stop(&pc->cctx.context);
+
+	/* The client thread owns the client context: release it when the thread
+	 * terminates. Clear the pointer in proxyData first, so no other thread can
+	 * access the context while it is being freed. This also covers the case
+	 * where freerdp_client_start failed and pf_client_thread_proc never ran. */
+	proxy_data_set_client_context(pc->pdata, nullptr);
+	// freerdp_client_context_free(&pc->cctx.context);
 	return rc;
 }

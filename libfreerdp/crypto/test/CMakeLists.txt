@@ -30,3 +30,8 @@ foreach(test ${TESTS})
 endforeach()
 
 set_property(TARGET ${MODULE_NAME} PROPERTY FOLDER "FreeRDP/Test")
+
+set(FUZZERS TestFuzzCertificateServerCert.c)
+
+include(AddFuzzerTest)
+add_fuzzer_test("${FUZZERS}" "freerdp ${OPENSSL_LIBRARIES}")

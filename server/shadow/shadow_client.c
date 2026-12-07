@@ -1580,7 +1580,7 @@ static BOOL shadow_client_send_hevc(rdpShadowClient* client, const BYTE* pSrcDat
 			cmd->codecId = RDPGFX_CODECID_HEVC444;
 
 		// TODO: Extract NAL
-		const UINT32 nalArray[1] = { hevc.length };
+		UINT32 nalArray[1] = { hevc.length };
 		hevc.cbNalSizes = sizeof(nalArray);
 		hevc.nalSize = nalArray;
 		cmd->extra = (void*)&hevc;
