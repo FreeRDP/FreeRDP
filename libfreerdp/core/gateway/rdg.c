@@ -1526,6 +1526,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 					*rpcFallback = TRUE;
 					return FALSE;
 				}
+				*httpStatus = http_response_get_status_code(response);
 				(void)http_response_extract_cookies(response, rdg->http);
 			}
 			else
