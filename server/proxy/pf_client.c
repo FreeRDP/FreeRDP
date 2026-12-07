@@ -560,7 +560,8 @@ BOOL pf_client_post_message(pClientContext* pc, UINT32 id, size_t wParam, void* 
 
 	/* The proxy client thread does not keep up, drop the message like for a connection that is
 	 * not active */
-	if (MessageQueue_Size(pc->server_messages) >= PF_CLIENT_MAX_SERVER_MESSAGES)
+	size_t rc = MessageQueue_Size(pc->server_messages);
+	if (rc >= PF_CLIENT_MAX_SERVER_MESSAGES)
 	{
 		server_message_free(&msg);
 		return TRUE;
