@@ -64,6 +64,9 @@
 #define ICE_MAX_PEERS 24
 #define ICE_MAX_TX 64
 #define ICE_DATAGRAM 2048
+/* RFC 8489 14.3: USERNAME is less than 513 bytes; the same bound for the password and realm keeps
+ * every request well inside ICE_DATAGRAM */
+#define ICE_MAX_CREDENTIAL 512
 #define ICE_UFRAG_LENGTH 12
 #define ICE_PASSWORD_BYTES 32
 
@@ -381,7 +384,9 @@ static BOOL ice_parse_servers(rdpIce* ice, const char* config)
 		const char* username = ice_json_string(entry, "username");
 		const char* password = ice_json_string(entry, "password");
 		const char* realm = ice_json_string(entry, "realm");
-		if (!username || !password ||
+		if (!username || !password || (strlen(username) > ICE_MAX_CREDENTIAL) ||
+		    (strlen(password) > ICE_MAX_CREDENTIAL) ||
+		    (realm && (strlen(realm) > ICE_MAX_CREDENTIAL)) ||
 		    !ice_parse_turn_url(WINPR_JSON_GetObjectItemCaseSensitive(entry, "url"), turn))
 		{
 			free(turn->host);
@@ -392,8 +397,15 @@ static BOOL ice_parse_servers(rdpIce* ice, const char* config)
 		turn->username = _strdup(username);
 		turn->password = _strdup(password);
 		turn->realmHint = realm ? _strdup(realm) : nullptr;
-		if (!turn->username || !turn->password)
+		if (!turn->username || !turn->password || (realm && !turn->realmHint))
 		{
+			/* not counted yet, so ice_free would not see it */
+			free(turn->host);
+			turn->host = nullptr;
+			ice_free_string(&turn->username);
+			ice_free_string(&turn->password);
+			free(turn->realmHint);
+			turn->realmHint = nullptr;
 			WINPR_JSON_Delete(root);
 			return FALSE;
 		}
@@ -551,6 +563,22 @@ static void ice_sendto(rdpIce* ice, const struct sockaddr_in* to, const BYTE* da
 		           WSAGetLastError());
 }
 
+/* The STUN writers grow a stream that runs out of room, onto the heap and away from the
+ * caller's buffer, which is what gets sent. A message that does not fit the buffer is therefore
+ * not sent, and the heap copy is freed. */
+WINPR_ATTR_NODISCARD
+static BOOL ice_stream_done(rdpIce* ice, wStream* s, const BYTE* buffer, BOOL built)
+{
+	WINPR_ASSERT(ice);
+	WINPR_ASSERT(s);
+	if (Stream_Buffer(s) == buffer)
+		return built;
+	WLog_Print(ice->log, WLOG_WARN, "a %" PRIuz " byte message does not fit a datagram, not sent",
+	           Stream_GetPosition(s));
+	Stream_Free(s, TRUE);
+	return FALSE;
+}
+
 /* Sends to a peer from a base: directly, or through TURN (ChannelData once a channel is
  * bound, a Send indication until then). */
 WINPR_ATTR_NODISCARD
@@ -573,20 +601,19 @@ static BOOL ice_send_on_base(rdpIce* ice, size_t base, size_t peerIndex, const B
 	BYTE buffer[ICE_DATAGRAM] = WINPR_C_ARRAY_INIT;
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	wStream* s = Stream_StaticInit(&sbuffer, buffer, sizeof(buffer));
+	BOOL built = FALSE;
 	if (peer->channelBound[t])
-	{
-		if (!turn_write_channel_data(s, peer->channel[t], data, length))
-			return FALSE;
-	}
+		built = turn_write_channel_data(s, peer->channel[t], data, length);
 	else
 	{
 		BYTE tid[STUN_TID_LENGTH] = WINPR_C_ARRAY_INIT;
-		if (!stun_new_tid(tid) || !stun_write_header(s, TURN_SEND_INDICATION, tid) ||
-		    !stun_write_xor_address(s, STUN_ATTR_XOR_PEER_ADDRESS,
-		                            (const struct sockaddr*)&peer->addr) ||
-		    !stun_write_attr(s, STUN_ATTR_DATA, data, length) || !stun_write_end(s))
-			return FALSE;
+		built = stun_new_tid(tid) && stun_write_header(s, TURN_SEND_INDICATION, tid) &&
+		        stun_write_xor_address(s, STUN_ATTR_XOR_PEER_ADDRESS,
+		                               (const struct sockaddr*)&peer->addr) &&
+		        stun_write_attr(s, STUN_ATTR_DATA, data, length) && stun_write_end(s);
 	}
+	if (!ice_stream_done(ice, s, buffer, built))
+		return FALSE;
 	ice_sendto(ice, &turn->server, buffer, Stream_GetPosition(s));
 	return TRUE;
 }
@@ -668,11 +695,11 @@ static BOOL ice_tx_send(rdpIce* ice, iceTx* tx)
 	tx->due = ice_now() + tx->rto;
 	if (tx->kind == ICE_TX_CHECK)
 	{
-		if (!ice_build_check(ice, tx, s))
+		if (!ice_stream_done(ice, s, buffer, ice_build_check(ice, tx, s)))
 			return FALSE;
 		return ice_send_on_base(ice, tx->base, tx->peer, buffer, Stream_GetPosition(s));
 	}
-	if (!ice_build_turn_request(ice, tx, s))
+	if (!ice_stream_done(ice, s, buffer, ice_build_turn_request(ice, tx, s)))
 		return FALSE;
 	ice_sendto(ice, &ice->turn[tx->turn].server, buffer, Stream_GetPosition(s));
 	return TRUE;
@@ -885,18 +912,26 @@ static BOOL ice_request_permission(rdpIce* ice, size_t t, size_t peer)
 	return ice_tx_start(ice, ICE_TX_PERMISSION, t, 0, peer) != nullptr;
 }
 
-WINPR_ATTR_NODISCARD
-static BOOL ice_bind_channel(rdpIce* ice, size_t t, size_t peer)
+/* Asks for a channel, or refreshes it. Send indications carry the data until it is bound, so a
+ * ChannelBind that cannot go out now (all transactions in use while the host's checks pour in)
+ * is no failure: it is tried again later. */
+static void ice_bind_channel(rdpIce* ice, size_t t, size_t peer)
 {
 	iceTurn* turn = &ice->turn[t];
 	icePeer* p = &ice->peers[peer];
 	if (p->channel[t] == 0)
 	{
 		if (turn->nextChannel > TURN_CHANNEL_MAX)
-			return TRUE; /* Send indications still work */
+			return; /* Send indications still work */
 		p->channel[t] = turn->nextChannel++;
 	}
-	return ice_tx_start(ice, ICE_TX_CHANNEL_BIND, t, 0, peer) != nullptr;
+	if (ice_tx_start(ice, ICE_TX_CHANNEL_BIND, t, 0, peer))
+		return;
+	WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": ChannelBind for %s not sent, retried later",
+	           t, ADDR(&p->addr));
+	if (ice->nominated && (ice->selectedBase == 1 + t) && (ice->selectedPeer == peer) &&
+	    (ice->rebindDue == 0))
+		ice->rebindDue = ice_now() + TURN_REBIND_MS;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1019,6 +1054,13 @@ static BOOL ice_gather_done(rdpIce* ice)
 		{
 			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no allocation in time", t);
 			ice->turn[t].state = TURN_STATE_FAILED;
+			/* it is not among our candidates: an answer that comes later is not wanted */
+			for (size_t i = 0; i < ICE_MAX_TX; i++)
+			{
+				iceTx* tx = &ice->tx[i];
+				if (tx->used && (tx->kind == ICE_TX_ALLOCATE) && (tx->turn == t))
+					tx->used = FALSE;
+			}
 		}
 	}
 	if (!ice_build_description(ice))
@@ -1200,6 +1242,12 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 	{
 		case ICE_TX_ALLOCATE:
 		{
+			if (turn->state != TURN_STATE_ALLOCATING)
+			{
+				WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": a late allocation, not used",
+				           tx->turn);
+				return TRUE;
+			}
 			struct sockaddr_storage relayed = WINPR_C_ARRAY_INIT;
 			struct sockaddr_storage mapped = WINPR_C_ARRAY_INIT;
 			size_t length = 0;
@@ -1299,9 +1347,9 @@ static BOOL ice_nominate(rdpIce* ice, size_t base, size_t peer)
 		return TRUE;
 	/* ChannelData costs 4 bytes per datagram instead of 36 for a Send indication */
 	const size_t t = base - 1;
-	if (ice->peers[peer].channelBound[t])
-		return TRUE;
-	return ice_bind_channel(ice, t, peer);
+	if (!ice->peers[peer].channelBound[t])
+		ice_bind_channel(ice, t, peer);
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1561,8 +1609,7 @@ static BOOL ice_run_timers(rdpIce* ice)
 			    !ice_has_tx(ice, ICE_TX_CHANNEL_BIND, t, p))
 			{
 				peer->channelDue[t] = now + 30000;
-				if (!ice_bind_channel(ice, t, p))
-					return FALSE;
+				ice_bind_channel(ice, t, p);
 			}
 			/* every peer the relay lets through, also those with a channel and those only
 			 * learned from the host's checks */
@@ -1581,9 +1628,8 @@ static BOOL ice_run_timers(rdpIce* ice)
 	{
 		const size_t t = ice->selectedBase - 1;
 		ice->rebindDue = now + TURN_REBIND_MS;
-		if (!ice_has_tx(ice, ICE_TX_CHANNEL_BIND, t, ice->selectedPeer) &&
-		    !ice_bind_channel(ice, t, ice->selectedPeer))
-			return FALSE;
+		if (!ice_has_tx(ice, ICE_TX_CHANNEL_BIND, t, ice->selectedPeer))
+			ice_bind_channel(ice, t, ice->selectedPeer);
 	}
 
 	if (!ice->nominated && (now - ice->started > ICE_NOMINATION_TIMEOUT_MS))

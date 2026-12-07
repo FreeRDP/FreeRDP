@@ -1310,6 +1310,13 @@ static BOOL emt_poll(rdpEmt* emt)
  * from an interrupted wait, only makes the timers run sooner. */
 static void emt_wait_readable(SOCKET sockfd, UINT32 timeout)
 {
+	/* no socket yet, or any more: nothing to wait for but the timers */
+	if (sockfd == INVALID_SOCKET)
+	{
+		Sleep((timeout < 100) ? timeout : 100);
+		return;
+	}
+
 #if !defined(_WIN32) && defined(WINPR_HAVE_POLL_H)
 	/* unlike an fd_set, poll takes any descriptor number */
 	struct pollfd pollset = WINPR_C_ARRAY_INIT;
@@ -1352,6 +1359,21 @@ static DWORD WINAPI emt_thread(LPVOID arg)
 {
 	rdpEmt* emt = arg;
 	WINPR_ASSERT(emt);
+
+	/* ICE resolves the TURN servers' names when it starts: done here, without the lock that
+	 * the connection's thread takes to send. Nothing else uses the agent before it is up. */
+	if (emt->ice && !emt->iceStarted)
+	{
+		emt->iceStarted = TRUE;
+		if (!ice_start(emt->ice))
+		{
+			EnterCriticalSection(&emt->lock);
+			emt_fail(emt, "ICE could not start");
+			LeaveCriticalSection(&emt->lock);
+			ExitThread(0);
+			return 0;
+		}
+	}
 
 	while (!emt_stopping(emt))
 	{

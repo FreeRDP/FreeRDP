@@ -101,11 +101,12 @@ static size_t pump(rdpIce* ice, Delivered* d, SOCKET sock, BYTE* buffer, size_t 
 }
 
 /* Runs the agent until sock gets a STUN message of type (or, for type 0, ChannelData). Other
- * datagrams, e.g. retransmitted checks, are skipped. */
+ * datagrams, e.g. retransmitted checks, are skipped: many of them when the test runs slowly,
+ * under valgrind for one. */
 static size_t expect(rdpIce* ice, Delivered* d, SOCKET sock, UINT16 type, BYTE* buffer, size_t size,
                      struct sockaddr_in* from, rdpStunMessage* msg)
 {
-	for (size_t i = 0; i < 64; i++)
+	for (size_t i = 0; i < 1024; i++)
 	{
 		const size_t length = pump(ice, d, sock, buffer, size, from);
 		if (length == 0)
@@ -120,6 +121,26 @@ static size_t expect(rdpIce* ice, Delivered* d, SOCKET sock, UINT16 type, BYTE* 
 			return length;
 	}
 	return 0;
+}
+
+/* Runs the agent until sock gets a Send indication carrying data: the agent's own checks and
+ * answers go in Send indications too. */
+static BOOL expect_send_indication(rdpIce* ice, Delivered* d, SOCKET sock, const char* data,
+                                   BYTE* buffer, size_t size)
+{
+	struct sockaddr_in from = WINPR_C_ARRAY_INIT;
+	rdpStunMessage msg = WINPR_C_ARRAY_INIT;
+	const size_t length = strlen(data);
+	for (size_t i = 0; i < 256; i++)
+	{
+		if (!expect(ice, d, sock, TURN_SEND_INDICATION, buffer, size, &from, &msg))
+			return FALSE;
+		UINT16 innerLength = 0;
+		const BYTE* inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
+		if (inner && (innerLength == length) && (memcmp(inner, data, length) == 0))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 static void send_to(SOCKET sock, const struct sockaddr_in* to, const BYTE* data, size_t length)
@@ -532,9 +553,7 @@ static BOOL test_turn(void)
 	/* until it is bound, data goes in Send indications */
 	if (!ice_send(ice, (const BYTE*)"early", 5))
 		FAIL("ice_send");
-	length = expect(ice, &d, relay, TURN_SEND_INDICATION, buffer, sizeof(buffer), &from, &msg);
-	inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
-	if (!length || !inner || (innerLength != 5) || (memcmp(inner, "early", 5) != 0))
+	if (!expect_send_indication(ice, &d, relay, "early", buffer, sizeof(buffer)))
 		FAIL("data before the channel");
 
 	/* the nominated peer was only learned from the host's check: it gets its own permission,
@@ -560,7 +579,8 @@ static BOOL test_turn(void)
 	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
 		FAIL("bind error");
 	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
-	for (size_t i = 0; i < 20; i++)
+	/* time, not a number of rounds: the agent must have read the error before the send */
+	for (const UINT64 end = GetTickCount64() + 200; GetTickCount64() < end;)
 	{
 		if (!ice_check(ice, deliver, &d))
 			FAIL("ice_check");
@@ -568,9 +588,7 @@ static BOOL test_turn(void)
 	}
 	if (!ice_send(ice, (const BYTE*)"later", 5))
 		FAIL("ice_send");
-	length = expect(ice, &d, relay, TURN_SEND_INDICATION, buffer, sizeof(buffer), &from, &msg);
-	inner = stun_find_attr(&msg, STUN_ATTR_DATA, &innerLength);
-	if (!length || !inner || (innerLength != 5) || (memcmp(inner, "later", 5) != 0))
+	if (!expect_send_indication(ice, &d, relay, "later", buffer, sizeof(buffer)))
 		FAIL("no Send indication after the failed ChannelBind");
 
 	/* ... and the same channel number is asked for again */
