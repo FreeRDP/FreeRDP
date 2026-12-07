@@ -1276,6 +1276,19 @@ UINT freerdp_channels_disconnect(rdpChannels* channels, freerdp* instance)
 			error = ERROR_INTERNAL_ERROR;
 	}
 
+#if defined(WITH_RDPEUDP)
+	/* A static channel tunnelled in this connection is not in the next one (an auto-reconnect
+	 * keeps the channel manager): there it starts on its static transport again, until a
+	 * dynamic channel carries it. Left tunnelled, its first messages, such as the "conctrl"
+	 * caps, were discarded. drdynvc, whose thread delivers bridged data, is already gone. */
+	for (int index = 0; index < channels->openDataCount; index++)
+	{
+		CHANNEL_OPEN_DATA* pChannelOpenData = &channels->openDataList[index];
+		if (pChannelOpenData->channels)
+			channel_clear_bridge(pChannelOpenData);
+	}
+#endif
+
 	channels->connected = FALSE;
 
 	/* Flush pending messages */

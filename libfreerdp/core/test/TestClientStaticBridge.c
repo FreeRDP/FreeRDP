@@ -116,6 +116,15 @@ int TestClientStaticBridge(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* a
 	    (state.deliveries != 2))
 		goto out;
 
+	/* The next connection (an auto-reconnect keeps the channels) starts on the static
+	 * transport again. */
+	channels->connected = TRUE;
+	(void)freerdp_channels_disconnect(channels, context->instance);
+	if (!freerdp_channels_data(context->instance, TEST_CHANNEL_ID, data, sizeof(data),
+	                           CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST, sizeof(data)) ||
+	    (state.deliveries != 3))
+		goto out;
+
 	rc = 0;
 out:
 	freerdp_client_context_free(context);
