@@ -2740,14 +2740,15 @@ WINPR_ATTR_NODISCARD static BOOL update_send_set_keyboard_ime_status(rdpContext*
 	                         sec_flags);
 }
 
-WINPR_ATTR_NODISCARD static UINT16
+WINPR_ATTR_NODISCARD static BOOL
 update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
-                                        const WINDOW_STATE_ORDER* stateOrder)
+                                        const WINDOW_STATE_ORDER* stateOrder, UINT16* pOrderSize)
 {
 	size_t orderSize = 11;
 
 	WINPR_ASSERT(orderInfo);
 	WINPR_ASSERT(stateOrder);
+	WINPR_ASSERT(pOrderSize);
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_OWNER) != 0)
 		orderSize += 4;
@@ -2790,6 +2791,9 @@ update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_WND_RECTS) != 0)
 	{
+		if (stateOrder->numWindowRects > (UINT16_MAX - 2) / sizeof(RECTANGLE_16))
+			return FALSE;
+
 		const size_t len = 2ULL + stateOrder->numWindowRects * sizeof(RECTANGLE_16);
 		orderSize += len;
 	}
@@ -2799,6 +2803,8 @@ update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY) != 0)
 	{
+		if (stateOrder->numVisibilityRects > (UINT16_MAX - 2) / sizeof(RECTANGLE_16))
+			return FALSE;
 
 		const size_t len = 2ULL + stateOrder->numVisibilityRects * sizeof(RECTANGLE_16);
 		orderSize += len;
@@ -2819,7 +2825,11 @@ update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_APPBAR_EDGE) != 0)
 		orderSize += 1;
 
-	return WINPR_ASSERTING_INT_CAST(uint16_t, orderSize);
+	if (orderSize > UINT16_MAX)
+		return FALSE;
+
+	*pOrderSize = WINPR_ASSERTING_INT_CAST(uint16_t, orderSize);
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD static BOOL
@@ -2952,7 +2962,9 @@ update_send_new_or_existing_window(rdpContext* context, const WINDOW_ORDER_INFO*
                                    const WINDOW_STATE_ORDER* stateOrder)
 {
 	BYTE controlFlags = ORDER_SECONDARY | (ORDER_TYPE_WINDOW << 2);
-	UINT16 orderSize = update_calculate_new_or_existing_window(orderInfo, stateOrder);
+	UINT16 orderSize = 0;
+	if (!update_calculate_new_or_existing_window(orderInfo, stateOrder, &orderSize))
+		return FALSE;
 
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(orderInfo);
