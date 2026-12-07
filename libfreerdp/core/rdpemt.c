@@ -65,6 +65,11 @@
 /* Time allowed from the first SYN until the server accepts the tunnel. */
 #define RDPEMT_SETUP_TIMEOUT_MS 20000
 
+/* The same over ICE, from the request on. An Azure Virtual Desktop host can take its time with
+ * the Tunnel Create Response: 45 s for Windows App once, more than 18 s for FreeRDP. Until the
+ * tunnel is up the session carries on over TCP, so waiting costs nothing. */
+#define RDPEMT_ICE_SETUP_TIMEOUT_MS 60000
+
 /* Server: timeout for client to prove cookie after offer. Short timeout prevents resource
  * exhaustion (flow, thread, memory) from pending tunnels. */
 #define RDPEMT_SERVER_SETUP_TIMEOUT_MS 7000
@@ -731,8 +736,9 @@ static BOOL emt_process_pdus(rdpEmt* emt)
 				if (!emt->ready)
 				{
 					WLog_Print(emt->log, WLOG_INFO,
-					           "UDP multitransport tunnel ready (RDP-UDP version 0x%04" PRIx16 ")",
-					           rdpudp_get_version(emt->udp));
+					           "UDP multitransport tunnel ready (RDP-UDP version 0x%04" PRIx16
+					           "), %" PRIu64 " ms after the start",
+					           rdpudp_get_version(emt->udp), GetTickCount64() - emt->started);
 					emt->ready = TRUE;
 					emt->callback(emt->custom, emt, RDPEMT_EVENT_READY, nullptr, 0);
 				}
@@ -1146,7 +1152,8 @@ static BOOL emt_setup_timed_out(const rdpEmt* emt)
 	WINPR_ASSERT(emt);
 	if (emt->server)
 		return rdpudp_get_time(emt->udp) - emt->started > RDPEMT_SERVER_SETUP_TIMEOUT_MS;
-	return GetTickCount64() - emt->started > RDPEMT_SETUP_TIMEOUT_MS;
+	return GetTickCount64() - emt->started >
+	       (emt->ice ? RDPEMT_ICE_SETUP_TIMEOUT_MS : RDPEMT_SETUP_TIMEOUT_MS);
 }
 
 /* ICE hands up the datagrams that came on the nominated pair. */
@@ -1277,7 +1284,8 @@ static BOOL emt_poll(rdpEmt* emt)
 
 	if (!emt->ready && emt_setup_timed_out(emt))
 	{
-		emt_fail(emt, "timed out");
+		emt_fail(emt, emt->tlsStarted ? "timed out waiting for the Tunnel Create Response"
+		                              : "timed out");
 		return FALSE;
 	}
 
