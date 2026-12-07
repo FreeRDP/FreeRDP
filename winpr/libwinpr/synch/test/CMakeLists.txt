@@ -18,6 +18,7 @@ if(NOT WITHOUT_WINPR_3x_DEPRECATED)
     TestSynchTimerQueue.c
     TestSynchAPC.c
     TestSynchWaitableTimerAPC.c
+    TestSynchWaitableTimerRearm.c
     TestSynchWaitableTimer.c
   )
 endif()
