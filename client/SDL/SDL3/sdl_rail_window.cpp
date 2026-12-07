@@ -1406,6 +1406,11 @@ bool SdlRailWindow::restoreRectPending() const
 
 bool SdlRailWindow::effectivelyMaximized() const
 {
+	/* Wayland: the xdg maximized state is not a user maximize (tiling compositors
+	 * report it for tiles, Hyprland for every window at map) and it never clears;
+	 * only explicit local intent (rail) or a server-reported state counts. */
+	if (!railPlatformCaps().supportsWindowPositions)
+		return _maxState.rail;
 	return _maxState.rail ||
 	       (_win && (SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_MAXIMIZED) != 0);
 }

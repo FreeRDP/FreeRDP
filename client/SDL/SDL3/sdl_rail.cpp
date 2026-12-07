@@ -280,6 +280,16 @@ void SdlRail::handleMaximized(SDL_WindowID id)
 			WLog_WARN(TAG, "sdl_push_user_event failed");
 		return;
 	}
+	/* Wayland: the compositor's maximized state is not a user maximize (tiling
+	 * compositors report it for tiles, Hyprland for every window at map), and it
+	 * never clears it. A server-side maximize would report this window's size as
+	 * the session work area, coupling every RAIL window to it. */
+	if (!railPlatformCaps().supportsWindowPositions)
+	{
+		WLog_DBG(TAG, "local maximize ignored id=0x%08" PRIx32 " (wayland)",
+		         static_cast<UINT32>(appWindow->id()));
+		return;
+	}
 	/* Move first: the server maximizes on its window's monitor. */
 	followDisplay(appWindow, true);
 	appWindow->setRailMaximized(true);
