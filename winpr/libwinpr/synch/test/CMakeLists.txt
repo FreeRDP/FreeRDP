@@ -15,6 +15,7 @@ if(NOT WITHOUT_WINPR_3x_DEPRECATED)
     APPEND
     ${MODULE_PREFIX}_TESTS
     TestSynchBarrier.c
+    TestSynchBarrierDelete.c
     TestSynchTimerQueue.c
     TestSynchAPC.c
     TestSynchWaitableTimerAPC.c
