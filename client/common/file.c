@@ -361,21 +361,18 @@ static BOOL utils_str_is_empty(const char* str)
  * selection from that monitor set, so larger lists can never be used. */
 #define RDP_FILE_MAX_SELECTED_MONITORS 16
 
-/* Strictly parse a decimal UINT32 monitor id. strtoul() skips leading whitespace and
- * accepts a sign, both invalid here, so require a leading digit and a full match. */
+/* Parse a decimal UINT32 monitor id with strtoul(), requiring the whole
+ * token to be consumed and in range. */
 WINPR_ATTR_NODISCARD
 static BOOL parse_selected_monitor_id(const char* str, UINT32* out)
 {
 	if (!str || !out)
 		return FALSE;
 
-	if ((*str < '0') || (*str > '9'))
-		return FALSE;
-
 	char* end = nullptr;
 	errno = 0;
 	const unsigned long val = strtoul(str, &end, 10);
-	if ((errno != 0) || !end || (*end != '\0') || (val > UINT32_MAX))
+	if ((errno != 0) || !end || (end == str) || (*end != '\0') || (val > UINT32_MAX))
 		return FALSE;
 
 	*out = (UINT32)val;
