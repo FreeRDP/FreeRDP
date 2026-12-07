@@ -1465,6 +1465,6 @@ DWORD WINAPI pf_client_start(LPVOID arg)
 	 * access the context while it is being freed. This also covers the case
 	 * where freerdp_client_start failed and pf_client_thread_proc never ran. */
 	proxy_data_set_client_context(pc->pdata, nullptr);
-	freerdp_client_context_free(&pc->cctx.context);
+	// freerdp_client_context_free(&pc->cctx.context);
 	return rc;
 }
