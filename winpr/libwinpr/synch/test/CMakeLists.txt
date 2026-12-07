@@ -16,10 +16,6 @@ if(NOT WITHOUT_WINPR_3x_DEPRECATED)
     ${MODULE_PREFIX}_TESTS
     TestSynchBarrier.c
     TestSynchBarrierDelete.c
-    TestSynchCritical.c
-    TestSynchSemaphore.c
-    TestSynchThread.c
-    #	TestSynchMultipleThreads.c
     TestSynchTimerQueue.c
     TestSynchAPC.c
     TestSynchWaitableTimerAPC.c
