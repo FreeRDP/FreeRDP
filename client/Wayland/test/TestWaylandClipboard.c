@@ -26,17 +26,22 @@ static DWORD observed_wait(DWORD count, const HANDLE* handles, BOOL all, DWORD t
 	return rc;
 }
 #define WaitForMultipleObjects observed_wait
+/* Include the implementation to exercise it with the test shims above. */
+// NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../wlf_cliprdr.c"
 #undef WaitForMultipleObjects
 
-#define CHECK(x)                                                    \
-	do                                                              \
-	{                                                               \
-		if (!(x))                                                   \
-		{                                                           \
-			fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-			exit(1);                                                \
-		}                                                           \
+static void check_failed(const char* file, int line, const char* expression)
+{
+	(void)fprintf(stderr, "%s:%d: %s\n", file, line, expression);
+	abort();
+}
+
+#define CHECK(x)                                  \
+	do                                            \
+	{                                             \
+		if (!(x))                                 \
+			check_failed(__FILE__, __LINE__, #x); \
 	} while (0)
 
 static DWORD owner;

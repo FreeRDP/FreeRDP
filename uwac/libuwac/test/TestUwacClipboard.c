@@ -4,6 +4,7 @@
  * Wayland calls are deterministic test doubles; execute the real UWAC code.
  */
 #include "../uwac-priv.h"
+#include "../uwac-utils.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -16,9 +17,9 @@ UwacEvent* UwacDisplayNewEvent(UwacDisplay* display, int type)
 	(void)type;
 	abort();
 }
-void* xrealloc(void* data, size_t size)
+void* xrealloc(void* p, size_t s)
 {
-	return realloc(data, size);
+	return realloc(p, s);
 }
 
 static const struct wl_callback_listener* listener;
@@ -29,6 +30,7 @@ static int roundtrips;
 static int received;
 static int write_fd;
 static int flush_result;
+static int flush_error;
 static bool dispatch_fail;
 static bool sync_fail;
 static bool listener_fail;
@@ -82,6 +84,8 @@ static void test_selection(struct wl_data_device* device, struct wl_data_source*
 static int test_flush(struct wl_display* display)
 {
 	(void)display;
+	if (flush_result < 0)
+		errno = flush_error;
 	return flush_result;
 }
 static void test_receive(struct wl_data_offer* offer, const char* mime, int fd)
@@ -103,16 +107,21 @@ static void test_receive(struct wl_data_offer* offer, const char* mime, int fd)
 #define wl_data_device_set_selection test_selection
 #define wl_display_flush test_flush
 #define wl_data_offer_receive test_receive
+/* Include the implementation to exercise it with the test shims above. */
+// NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../uwac-clipboard.c"
 
-#define CHECK(x)                                                    \
-	do                                                              \
-	{                                                               \
-		if (!(x))                                                   \
-		{                                                           \
-			fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); \
-			return 1;                                               \
-		}                                                           \
+static void check_failed(const char* file, int line, const char* expression)
+{
+	(void)fprintf(stderr, "%s:%d: %s\n", file, line, expression);
+	abort();
+}
+
+#define CHECK(x)                                  \
+	do                                            \
+	{                                             \
+		if (!(x))                                 \
+			check_failed(__FILE__, __LINE__, #x); \
 	} while (0)
 
 int main(void)
@@ -163,11 +172,11 @@ int main(void)
 	CHECK(fcntl(write_fd, F_GETFD) == -1 && errno == EBADF);
 
 	flush_result = -1;
-	errno = EPIPE;
+	flush_error = EPIPE;
 	CHECK(UwacClipboardDataGetFd(&seat, "text/plain") == -1);
 	CHECK(fcntl(write_fd, F_GETFD) == -1);
 	/* Backpressure leaves the request queued for the display loop to flush. */
-	errno = EAGAIN;
+	flush_error = EAGAIN;
 	const int pending = UwacClipboardDataGetFd(&seat, "text/plain");
 	CHECK(pending >= 0);
 	close(pending);
