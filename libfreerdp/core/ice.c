@@ -130,6 +130,7 @@ typedef struct
 	size_t nonceLength;
 	BYTE key[TURN_LONG_TERM_KEY_LENGTH];
 	BOOL haveKey;
+	BOOL featuresSeen; /* RFC 8489 9.2: the nonce cookie was logged */
 
 	struct sockaddr_in relayed;
 	struct sockaddr_in mapped;
@@ -335,12 +336,25 @@ static UINT32 ice_json_uint(const WINPR_JSON* object, const char* key, UINT32 fa
 	return (end && (*end == '\0') && (value <= UINT32_MAX)) ? (UINT32)value : fallback;
 }
 
-/* "url" is {"host": ..., "port": ...}; also takes "turn:host:port?transport=udp" */
+/* "url" is {"secure": false, "host": ..., "port": ..., "transport": null}; also takes
+ * "turn:host:port?transport=udp" (RFC 7065). Only UDP without TLS is implemented: a relay
+ * reached over TCP or TLS would cost the whole Allocate retry time before it fails. */
 WINPR_ATTR_NODISCARD
 static BOOL ice_parse_turn_url(WINPR_JSON* url, iceTurn* turn)
 {
 	if (WINPR_JSON_IsObject(url))
 	{
+		WINPR_JSON* secure = WINPR_JSON_GetObjectItemCaseSensitive(url, "secure");
+		WINPR_JSON* transport = WINPR_JSON_GetObjectItemCaseSensitive(url, "transport");
+		if (secure && WINPR_JSON_IsTrue(secure))
+			return FALSE;
+		if (transport && !WINPR_JSON_IsNull(transport))
+		{
+			const char* name =
+			    WINPR_JSON_IsString(transport) ? WINPR_JSON_GetStringValue(transport) : nullptr;
+			if (!name || (_stricmp(name, "udp") != 0))
+				return FALSE;
+		}
 		const char* host = ice_json_string(url, "host");
 		if (!host || !*host)
 			return FALSE;
@@ -358,17 +372,24 @@ static BOOL ice_parse_turn_url(WINPR_JSON* url, iceTurn* turn)
 		str += 5;
 	else if (_strnicmp(str, "turns:", 6) == 0)
 		return FALSE; /* TLS to the relay is not implemented */
+	const char* query = strchr(str, '?');
+	if (query && (_strnicmp(query + 1, "transport=", 10) == 0) &&
+	    ((_strnicmp(query + 11, "udp", 3) != 0) || ((query[14] != '\0') && (query[14] != '&'))))
+		return FALSE;
 	const size_t length = strcspn(str, ":?");
 	if (length == 0)
 		return FALSE;
-	turn->host = strndup(str, length);
-	turn->port = 3478;
+	UINT16 port = 3478;
 	if (str[length] == ':')
 	{
-		const unsigned long port = strtoul(&str[length + 1], nullptr, 10);
-		if ((port > 0) && (port <= UINT16_MAX))
-			turn->port = (UINT16)port;
+		char* end = nullptr;
+		const unsigned long value = strtoul(&str[length + 1], &end, 10);
+		if ((value == 0) || (value > UINT16_MAX) || !end || ((*end != '\0') && (*end != '?')))
+			return FALSE;
+		port = (UINT16)value;
 	}
+	turn->host = strndup(str, length);
+	turn->port = port;
 	return turn->host != nullptr;
 }
 
@@ -1192,6 +1213,43 @@ static void ice_channel_lost(rdpIce* ice, size_t t, size_t peer)
 	}
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx);
+
+/* RFC 8489 6.3.3, 6.3.4: a response with an unknown comprehension-required attribute ends the
+ * transaction as if it had not been answered. */
+WINPR_ATTR_NODISCARD
+static BOOL ice_tx_failed(rdpIce* ice, iceTx* tx)
+{
+	tx->sends = tx->maxSends;
+	return ice_tx_expired(ice, tx);
+}
+
+/* Logs the unknown comprehension-required attributes of msg, if there are any. */
+WINPR_ATTR_NODISCARD
+static BOOL ice_has_unknown_attrs(rdpIce* ice, const rdpStunMessage* msg, const char* what)
+{
+	UINT16 types[4] = WINPR_C_ARRAY_INIT;
+	const size_t count = stun_unknown_attrs(msg, types, ARRAYSIZE(types));
+	if (count == 0)
+		return FALSE;
+	char list[64] = WINPR_C_ARRAY_INIT;
+	size_t used = 0;
+	for (size_t i = 0; (i < count) && (i < ARRAYSIZE(types)); i++)
+	{
+		const int rc = _snprintf(&list[used], sizeof(list) - used, "%s0x%04" PRIx16,
+		                         (i > 0) ? ", " : "", types[i]);
+		if ((rc < 0) || ((size_t)rc >= sizeof(list) - used))
+			break;
+		used += (size_t)rc;
+	}
+	WLog_Print(ice->log, WLOG_WARN,
+	           "%s 0x%04" PRIx16 " with %" PRIuz
+	           " unknown comprehension-required attribute(s): %s%s",
+	           what, msg->type, count, list, (count > ARRAYSIZE(types)) ? ", ..." : "");
+	return TRUE;
+}
+
 /* ---- TURN responses --------------------------------------------------------------------- */
 
 /* 401 and 438 carry the realm and nonce to (re)authenticate with. */
@@ -1207,6 +1265,22 @@ static BOOL ice_turn_take_nonce(rdpIce* ice, iceTurn* turn, const rdpStunMessage
 	}
 	memcpy(turn->nonce, nonce, length);
 	turn->nonceLength = length;
+
+	/* RFC 8489 9.2: a nonce that starts with this cookie offers SHA-256 passwords or USERHASH.
+	 * Answering as an RFC 5389 client works unless the relay insists; logged to find out
+	 * whether the gateway's relays do. */
+	static const char cookie[] = "obMatJos2";
+	if (!turn->featuresSeen && (length >= sizeof(cookie) - 1) &&
+	    (memcmp(nonce, cookie, sizeof(cookie) - 1) == 0))
+	{
+		UINT16 algorithmsLength = 0;
+		turn->featuresSeen = TRUE;
+		WLog_Print(ice->log, WLOG_INFO,
+		           "TURN: the relay offers RFC 8489 security features%s, answered as RFC 5389",
+		           stun_find_attr(msg, STUN_ATTR_PASSWORD_ALGORITHMS, &algorithmsLength)
+		               ? " with PASSWORD-ALGORITHMS"
+		               : "");
+	}
 
 	const BYTE* realm = stun_find_attr(msg, STUN_ATTR_REALM, &length);
 	if (realm && (length >= sizeof(turn->realm)))
@@ -1314,7 +1388,12 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 	{
 		UINT16 code = 0;
 		if (!stun_get_error_code(msg, &code))
-			code = 0;
+		{
+			/* RFC 8489 6.3.4: without a valid ERROR-CODE the transaction has failed */
+			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": error response without ERROR-CODE",
+			           tx->turn);
+			return ice_tx_failed(ice, tx);
+		}
 		/* RFC 8489 9.2.5: once authenticated, an error without a valid MESSAGE-INTEGRITY is
 		 * discarded and the request retransmitted. A relay sends 401 and 438 without it, and
 		 * as pion accepts, 437. */
@@ -1327,6 +1406,8 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 			           tx->turn, code);
 			return TRUE;
 		}
+		if (ice_has_unknown_attrs(ice, msg, "TURN error response"))
+			return ice_tx_failed(ice, tx);
 		return ice_turn_error(ice, tx, msg, code);
 	}
 	if (cls != STUN_CLASS_SUCCESS)
@@ -1337,6 +1418,8 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 		           tx->turn);
 		return TRUE;
 	}
+	if (ice_has_unknown_attrs(ice, msg, "TURN response"))
+		return ice_tx_failed(ice, tx);
 
 	tx->used = FALSE;
 	const UINT64 now = ice_now();
@@ -1478,22 +1561,57 @@ static BOOL ice_nominate(rdpIce* ice, size_t base, size_t peer)
 	return TRUE;
 }
 
+/* An error response to a check. 400 and 401 go unsigned, others are signed with our password
+ * (RFC 8489 9.1.3, 9.1.4). It goes back the way the check came, peer or not. */
+WINPR_ATTR_NODISCARD
+static BOOL ice_answer_check_error(rdpIce* ice, size_t base, const struct sockaddr_in* from,
+                                   const rdpStunMessage* msg, UINT16 code, const char* reason,
+                                   const UINT16* unknown, size_t unknownCount)
+{
+	BYTE buffer[512] = WINPR_C_ARRAY_INIT;
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, buffer, sizeof(buffer));
+	const BOOL sign = (code != 400) && (code != 401);
+	if (!stun_write_header(s, STUN_BINDING_ERROR, msg->tid) ||
+	    !stun_write_error_code(s, code, reason) ||
+	    ((unknownCount > 0) && !stun_write_unknown_attrs(s, unknown, unknownCount)) ||
+	    (sign && !stun_write_integrity(s, (const BYTE*)ice->password, strlen(ice->password))) ||
+	    !stun_write_fingerprint(s))
+		return FALSE;
+	return ice_send_to_addr(ice, base, from, buffer, Stream_GetPosition(s));
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL ice_answer_check(rdpIce* ice, size_t base, const struct sockaddr_in* from,
                              const rdpStunMessage* msg)
 {
-	/* RFC 8445 7.3: USERNAME "local:remote", keyed with our password */
+	/* RFC 8445 7.3: USERNAME "local:remote", keyed with our password. RFC 8489 9.1.3: 400
+	 * without USERNAME or MESSAGE-INTEGRITY, 401 for the wrong ones; neither is signed. */
 	UINT16 length = 0;
 	const BYTE* username = stun_find_attr(msg, STUN_ATTR_USERNAME, &length);
 	const size_t ufragLength = strlen(ice->ufrag);
-	if (!username || (length <= ufragLength) || (memcmp(username, ice->ufrag, ufragLength) != 0) ||
+	if (!username || !stun_find_attr(msg, STUN_ATTR_MESSAGE_INTEGRITY, &(UINT16){ 0 }))
+	{
+		ice->dropped++;
+		WLog_Print(ice->log, WLOG_DEBUG, "check from %s without credentials", ADDR(from));
+		return ice_answer_check_error(ice, base, from, msg, 400, "Bad Request", nullptr, 0);
+	}
+	if ((length <= ufragLength) || (memcmp(username, ice->ufrag, ufragLength) != 0) ||
 	    (username[ufragLength] != ':') ||
 	    !stun_check_integrity(msg, (const BYTE*)ice->password, strlen(ice->password)))
 	{
 		ice->dropped++;
-		WLog_Print(ice->log, WLOG_DEBUG, "check from %s with wrong credentials, dropped",
-		           ADDR(from));
-		return TRUE;
+		WLog_Print(ice->log, WLOG_DEBUG, "check from %s with wrong credentials", ADDR(from));
+		return ice_answer_check_error(ice, base, from, msg, 401, "Unauthorized", nullptr, 0);
+	}
+
+	/* RFC 8489 6.3.1: after authentication, 420 for unknown comprehension-required attributes */
+	if (ice_has_unknown_attrs(ice, msg, "check from the host"))
+	{
+		UINT16 unknown[16] = WINPR_C_ARRAY_INIT;
+		const size_t count = stun_unknown_attrs(msg, unknown, ARRAYSIZE(unknown));
+		return ice_answer_check_error(ice, base, from, msg, 420, "Unknown Attribute", unknown,
+		                              (count < ARRAYSIZE(unknown)) ? count : ARRAYSIZE(unknown));
 	}
 
 	UINT32 priority = 0;
@@ -1552,6 +1670,8 @@ static void ice_check_response(rdpIce* ice, size_t base, const struct sockaddr_i
 		return;
 	}
 	tx->used = FALSE;
+	if (ice_has_unknown_attrs(ice, msg, "answer to our check"))
+		return; /* RFC 8489 6.3.3: the check failed */
 
 	if ((msg->type & STUN_CLASS_MASK) == STUN_CLASS_ERROR)
 	{
@@ -1674,7 +1794,7 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 	switch (tx->kind)
 	{
 		case ICE_TX_ALLOCATE:
-			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer from %s", tx->turn,
+			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no usable answer from %s", tx->turn,
 			           ADDR(&ice->turn[tx->turn].server));
 			ice->turn[tx->turn].state = TURN_STATE_FAILED;
 			break;
@@ -1685,7 +1805,8 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 		case ICE_TX_REFRESH:
 		{
 			iceTurn* turn = &ice->turn[tx->turn];
-			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to Refresh", tx->turn);
+			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no usable answer to Refresh",
+			           tx->turn);
 			if (ice_now() >= turn->expires)
 				return ice_turn_lost(ice, tx->turn,
 				                     "no Refresh answered before its lifetime ran out");
@@ -1693,8 +1814,9 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 		}
 		break;
 		case ICE_TX_CHANNEL_BIND:
-			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to ChannelBind for %s",
-			           tx->turn, ADDR(&ice->peers[tx->peer].addr));
+			WLog_Print(ice->log, WLOG_WARN,
+			           "TURN %" PRIuz ": no usable answer to ChannelBind for %s", tx->turn,
+			           ADDR(&ice->peers[tx->peer].addr));
 			ice_channel_lost(ice, tx->turn, tx->peer);
 			break;
 		case ICE_TX_PERMISSION:

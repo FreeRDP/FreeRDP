@@ -255,6 +255,66 @@ static BOOL test_roundtrip(void)
 	return TRUE;
 }
 
+/* RFC 8489 6.3, 14.8, 14.9 */
+static BOOL test_errors(void)
+{
+	BYTE tid[STUN_TID_LENGTH] = WINPR_C_ARRAY_INIT;
+	CHECK(stun_new_tid(tid));
+	rdpStunMessage msg = WINPR_C_ARRAY_INIT;
+	UINT16 code = 0;
+	UINT16 length = 0;
+
+	/* the writers round-trip */
+	wStream* s = Stream_New(nullptr, 64);
+	CHECK(s);
+	const UINT16 types[] = { 0x7F01, 0x0030 };
+	BOOL ok = stun_write_header(s, STUN_BINDING_ERROR, tid) &&
+	          stun_write_error_code(s, 420, "Unknown Attribute") &&
+	          stun_write_unknown_attrs(s, types, ARRAYSIZE(types)) && stun_write_end(s) &&
+	          stun_parse(&msg, Stream_Buffer(s), Stream_GetPosition(s)) &&
+	          stun_get_error_code(&msg, &code) && (code == 420);
+	const BYTE* list = ok ? stun_find_attr(&msg, STUN_ATTR_UNKNOWN_ATTRIBUTES, &length) : nullptr;
+	ok = ok && list && (length == 4) && (list[0] == 0x7F) && (list[1] == 0x01) &&
+	     (list[2] == 0x00) && (list[3] == 0x30) && !stun_write_error_code(s, 299, "x") &&
+	     !stun_write_error_code(s, 700, "x");
+	Stream_Free(s, TRUE);
+	CHECK(ok);
+
+	/* ERROR-CODE out of range */
+	const BYTE codes[][4] = { { 0, 0, 2, 0 }, { 0, 0, 7, 0 }, { 0, 0, 4, 100 } };
+	for (size_t i = 0; i < ARRAYSIZE(codes); i++)
+	{
+		s = Stream_New(nullptr, 32);
+		CHECK(s);
+		ok = stun_write_header(s, TURN_ALLOCATE_ERROR, tid) &&
+		     stun_write_attr(s, STUN_ATTR_ERROR_CODE, codes[i], 4) && stun_write_end(s) &&
+		     stun_parse(&msg, Stream_Buffer(s), Stream_GetPosition(s)) &&
+		     !stun_get_error_code(&msg, &code);
+		Stream_Free(s, TRUE);
+		CHECK(ok);
+	}
+
+	/* the RFC 5769 request knows all it needs: SOFTWARE, ICE-CONTROLLED are optional */
+	UINT16 unknown[4] = WINPR_C_ARRAY_INIT;
+	CHECK(stun_parse(&msg, sampleRequest, sizeof(sampleRequest)));
+	CHECK(stun_unknown_attrs(&msg, unknown, ARRAYSIZE(unknown)) == 0);
+
+	/* required ones are listed once each; optional ones and those after MESSAGE-INTEGRITY
+	 * are not */
+	s = Stream_New(nullptr, 64);
+	CHECK(s);
+	ok = stun_write_header(s, STUN_BINDING_REQUEST, tid) && stun_write_attr_u32(s, 0x7F01, 1) &&
+	     stun_write_attr_u32(s, 0xC001, 1) && stun_write_attr_u32(s, 0x0030, 1) &&
+	     stun_write_attr_u32(s, 0x7F01, 2) && stun_write_attr_u32(s, STUN_ATTR_PRIORITY, 1) &&
+	     stun_write_integrity(s, (const BYTE*)"key", 3) && stun_write_attr_u32(s, 0x0031, 1) &&
+	     stun_write_end(s) && stun_parse(&msg, Stream_Buffer(s), Stream_GetPosition(s)) &&
+	     (stun_unknown_attrs(&msg, unknown, ARRAYSIZE(unknown)) == 2) && (unknown[0] == 0x7F01) &&
+	     (unknown[1] == 0x0030) && (stun_unknown_attrs(&msg, unknown, 1) == 2);
+	Stream_Free(s, TRUE);
+	CHECK(ok);
+	return TRUE;
+}
+
 int TestStun(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -272,6 +332,8 @@ int TestStun(int argc, char* argv[])
 	if (!test_long_term())
 		return -1;
 	if (!test_roundtrip())
+		return -1;
+	if (!test_errors())
 		return -1;
 	return 0;
 }

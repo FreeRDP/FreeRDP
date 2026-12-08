@@ -259,6 +259,34 @@ BOOL turn_write_channel_data(wStream* s, UINT16 channel, const BYTE* data, size_
 	return TRUE;
 }
 
+BOOL stun_write_error_code(wStream* s, UINT16 code, const char* reason)
+{
+	WINPR_ASSERT(s);
+	WINPR_ASSERT(reason);
+
+	BYTE value[4 + 128] = WINPR_C_ARRAY_INIT;
+	const size_t reasonLength = strnlen(reason, sizeof(value) - 4);
+	if ((code < 300) || (code > 699))
+		return FALSE;
+	value[2] = (BYTE)(code / 100);
+	value[3] = (BYTE)(code % 100);
+	memcpy(&value[4], reason, reasonLength);
+	return stun_write_attr(s, STUN_ATTR_ERROR_CODE, value, 4 + reasonLength);
+}
+
+BOOL stun_write_unknown_attrs(wStream* s, const UINT16* types, size_t count)
+{
+	WINPR_ASSERT(s);
+	WINPR_ASSERT(types || (count == 0));
+
+	BYTE value[2 * 32] = WINPR_C_ARRAY_INIT;
+	if (count > ARRAYSIZE(value) / 2)
+		count = ARRAYSIZE(value) / 2;
+	for (size_t i = 0; i < count; i++)
+		write_be16(&value[2 * i], types[i]);
+	return stun_write_attr(s, STUN_ATTR_UNKNOWN_ATTRIBUTES, value, 2 * count);
+}
+
 /* ---- reading ---------------------------------------------------------------------------- */
 
 BOOL stun_is_message(const BYTE* data, size_t length)
@@ -422,8 +450,70 @@ BOOL stun_get_error_code(const rdpStunMessage* msg, UINT16* code)
 	const BYTE* p = stun_find_attr(msg, STUN_ATTR_ERROR_CODE, &length);
 	if (!p || (length < 4))
 		return FALSE;
-	*code = (UINT16)((p[2] & 0x07) * 100 + p[3]);
+	const BYTE cls = p[2] & 0x07;
+	if ((cls < 3) || (cls > 6) || (p[3] > 99))
+		return FALSE;
+	*code = (UINT16)(cls * 100 + p[3]);
 	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL stun_attr_known(UINT16 type)
+{
+	static const UINT16 known[] = {
+		STUN_ATTR_MAPPED_ADDRESS,
+		STUN_ATTR_USERNAME,
+		STUN_ATTR_MESSAGE_INTEGRITY,
+		STUN_ATTR_ERROR_CODE,
+		STUN_ATTR_UNKNOWN_ATTRIBUTES,
+		STUN_ATTR_CHANNEL_NUMBER,
+		STUN_ATTR_LIFETIME,
+		STUN_ATTR_XOR_PEER_ADDRESS,
+		STUN_ATTR_DATA,
+		STUN_ATTR_REALM,
+		STUN_ATTR_NONCE,
+		STUN_ATTR_XOR_RELAYED_ADDRESS,
+		STUN_ATTR_REQUESTED_TRANSPORT,
+		STUN_ATTR_XOR_MAPPED_ADDRESS,
+		STUN_ATTR_PRIORITY,
+		STUN_ATTR_USE_CANDIDATE,
+	};
+	for (size_t i = 0; i < ARRAYSIZE(known); i++)
+	{
+		if (known[i] == type)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+size_t stun_unknown_attrs(const rdpStunMessage* msg, UINT16* types, size_t max)
+{
+	WINPR_ASSERT(msg);
+	WINPR_ASSERT(msg->data);
+	WINPR_ASSERT(types || (max == 0));
+
+	const BYTE* data = msg->data;
+	size_t count = 0;
+	for (size_t pos = STUN_HEADER_LENGTH; pos + 4 <= msg->length;)
+	{
+		const UINT16 attrType = read_be16(data + pos);
+		const size_t attrLength = read_be16(data + pos + 2);
+		if (attrType == STUN_ATTR_MESSAGE_INTEGRITY)
+			break;
+		pos += 4 + ((attrLength + 3) & ~(size_t)3);
+		if ((attrType >= 0x8000) || stun_attr_known(attrType))
+			continue;
+
+		BOOL seen = FALSE;
+		for (size_t i = 0; (i < count) && (i < max); i++)
+			seen = seen || (types[i] == attrType);
+		if (seen)
+			continue;
+		if (count < max)
+			types[count] = attrType;
+		count++;
+	}
+	return count;
 }
 
 BOOL stun_check_integrity(const rdpStunMessage* msg, const BYTE* key, size_t keyLength)

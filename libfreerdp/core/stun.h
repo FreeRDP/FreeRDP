@@ -73,6 +73,7 @@
 #define STUN_ATTR_XOR_MAPPED_ADDRESS 0x0020
 #define STUN_ATTR_PRIORITY 0x0024
 #define STUN_ATTR_USE_CANDIDATE 0x0025
+#define STUN_ATTR_PASSWORD_ALGORITHMS 0x8002
 #define STUN_ATTR_SOFTWARE 0x8022
 #define STUN_ATTR_ALTERNATE_SERVER 0x8023
 #define STUN_ATTR_FINGERPRINT 0x8028
@@ -115,6 +116,14 @@ FREERDP_LOCAL BOOL stun_write_attr_u64(wStream* s, UINT16 type, UINT64 value);
 /** Appends an XOR-*-ADDRESS attribute; the transaction id comes from the header in s. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL stun_write_xor_address(wStream* s, UINT16 type, const struct sockaddr* addr);
+
+/** Appends ERROR-CODE (RFC 8489 14.8) for code 300..699 with a reason phrase. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL stun_write_error_code(wStream* s, UINT16 code, const char* reason);
+
+/** Appends UNKNOWN-ATTRIBUTES (RFC 8489 14.9) listing count attribute types. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL stun_write_unknown_attrs(wStream* s, const UINT16* types, size_t count);
 
 /** Appends MESSAGE-INTEGRITY (HMAC-SHA1 over the message so far, RFC 8489 14.5). */
 WINPR_ATTR_NODISCARD
@@ -163,9 +172,16 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL stun_get_address(const rdpStunMessage* msg, UINT16 type,
                                     struct sockaddr_storage* addr, size_t* addrLength);
 
-/** ERROR-CODE as class * 100 + number, e.g. 401. */
+/** ERROR-CODE as class * 100 + number, e.g. 401. FALSE if absent or out of range: the class
+ *  is 3 to 6, the number below 100 (RFC 8489 14.8). */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL stun_get_error_code(const rdpStunMessage* msg, UINT16* code);
+
+/** RFC 8489 6.3: the comprehension-required attributes (types 0x0000-0x7FFF) this code does
+ *  not know, each type once, at most max of them stored in types. Returns how many there are.
+ *  Attributes after MESSAGE-INTEGRITY are not looked at, as they are ignored. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL size_t stun_unknown_attrs(const rdpStunMessage* msg, UINT16* types, size_t max);
 
 /** Checks MESSAGE-INTEGRITY with key. FALSE if absent or wrong. */
 WINPR_ATTR_NODISCARD
