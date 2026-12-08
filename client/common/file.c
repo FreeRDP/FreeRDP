@@ -1156,11 +1156,13 @@ static BOOL rdp_opt_duplicate(const rdpSettings* _settings, FreeRDP_Settings_Key
 	WINPR_ASSERT(_key);
 	const char* tmp = freerdp_settings_get_string(_settings, _id);
 
+	freerdp_client_file_string_reset(_key);
 	if (tmp)
 	{
-		*_key = _strdup(tmp);
-		if (!*_key)
+		char* copy = _strdup(tmp);
+		if (!copy)
 			return FALSE;
+		*_key = copy;
 	}
 
 	return TRUE;
