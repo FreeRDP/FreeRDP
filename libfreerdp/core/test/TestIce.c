@@ -150,8 +150,8 @@ static void send_to(SOCKET sock, const struct sockaddr_in* to, const BYTE* data,
 }
 
 /* The host's check: USERNAME "agent:host", keyed with the agent's password. */
-static size_t host_check(rdpIce* ice, BYTE* buffer, size_t size, BYTE tid[STUN_TID_LENGTH],
-                         BOOL nominate, BOOL wrongKey)
+static size_t host_check_priority(rdpIce* ice, BYTE* buffer, size_t size, BYTE tid[STUN_TID_LENGTH],
+                                  BOOL nominate, BOOL wrongKey, UINT32 priority)
 {
 	wStream sbuffer = { 0 };
 	wStream* s = Stream_StaticInit(&sbuffer, buffer, size);
@@ -160,7 +160,7 @@ static size_t host_check(rdpIce* ice, BYTE* buffer, size_t size, BYTE tid[STUN_T
 	const char* key = wrongKey ? "wrong" : ice_get_local_password(ice);
 	if (!stun_new_tid(tid) || !stun_write_header(s, STUN_BINDING_REQUEST, tid) ||
 	    !stun_write_attr(s, STUN_ATTR_USERNAME, username, strlen(username)) ||
-	    !stun_write_attr_u32(s, STUN_ATTR_PRIORITY, 0x6EFFFEFF) ||
+	    !stun_write_attr_u32(s, STUN_ATTR_PRIORITY, priority) ||
 	    !stun_write_attr_u64(s, STUN_ATTR_ICE_CONTROLLING, 42))
 		return 0;
 	if (nominate && !stun_write_attr(s, STUN_ATTR_USE_CANDIDATE, nullptr, 0))
@@ -168,6 +168,29 @@ static size_t host_check(rdpIce* ice, BYTE* buffer, size_t size, BYTE tid[STUN_T
 	if (!stun_write_integrity(s, (const BYTE*)key, strlen(key)) || !stun_write_fingerprint(s))
 		return 0;
 	return Stream_GetPosition(s);
+}
+
+static size_t host_check(rdpIce* ice, BYTE* buffer, size_t size, BYTE tid[STUN_TID_LENGTH],
+                         BOOL nominate, BOOL wrongKey)
+{
+	return host_check_priority(ice, buffer, size, tid, nominate, wrongKey, 0x6EFFFEFF);
+}
+
+/* Runs the agent until sock gets data, skipping STUN */
+static BOOL expect_data(rdpIce* ice, Delivered* d, SOCKET sock, const char* data)
+{
+	BYTE buffer[2048] = { 0 };
+	struct sockaddr_in from = { 0 };
+	const size_t length = strlen(data);
+	for (size_t i = 0; i < 64; i++)
+	{
+		const size_t got = pump(ice, d, sock, buffer, sizeof(buffer), &from);
+		if (!got)
+			return FALSE;
+		if ((got == length) && (memcmp(buffer, data, length) == 0))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* The answer to one of the agent's checks, keyed with the host's password. */
@@ -226,8 +249,12 @@ static BOOL check_description(const rdpIce* ice, const char* json, size_t length
 	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), ice_get_local_ufrag(ice)) != 0))
 		FAIL("Username");
 	item = WINPR_JSON_GetObjectItemCaseSensitive(root, "Password");
-	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), ice_get_local_password(ice)) != 0) ||
-	    (strlen(ice_get_local_password(ice)) != 44))
+	/* RFC 8839 5.4: ice-char only, at least 22 of them */
+	static const char iceChars[] =
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	const char* password = ice_get_local_password(ice);
+	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), password) != 0) ||
+	    (strlen(password) != 32) || (strspn(password, iceChars) != strlen(password)))
 		FAIL("Password");
 
 	WINPR_JSON* candidates = WINPR_JSON_GetObjectItemCaseSensitive(root, "Candidates");
@@ -293,11 +320,13 @@ static BOOL test_direct(void)
 	BYTE buffer[2048] = { 0 };
 	struct sockaddr_in hostAddr = { 0 };
 	struct sockaddr_in strangerAddr = { 0 };
+	struct sockaddr_in betterAddr = { 0 };
 	struct sockaddr_in from = { 0 };
 	rdpStunMessage msg = { 0 };
 	SOCKET host = open_socket(&hostAddr);
 	SOCKET stranger = open_socket(&strangerAddr);
-	if ((host == INVALID_SOCKET) || (stranger == INVALID_SOCKET))
+	SOCKET better = open_socket(&betterAddr);
+	if ((host == INVALID_SOCKET) || (stranger == INVALID_SOCKET) || (better == INVALID_SOCKET))
 		FAIL("sockets");
 
 	remote = remote_description(&hostAddr);
@@ -377,6 +406,23 @@ static BOOL test_direct(void)
 	if ((d.count != 1) || (d.length != 9) || (memcmp(d.data, "from host", 9) != 0))
 		FAIL("delivered %" PRIu32 " datagrams", d.count);
 
+	/* RFC 8445 8.1.1: another nomination counts only with a higher pair priority. The
+	 * stranger becomes a peer-reflexive peer with the PRIORITY of its check. */
+	length = host_check_priority(ice, buffer, sizeof(buffer), tid, TRUE, FALSE, 0x6EFFFEFF);
+	send_to(stranger, &agentAddr, buffer, length);
+	if (!ice_send(ice, (const BYTE*)"still host", 10) || !expect_data(ice, &d, host, "still host"))
+		FAIL("a lower-priority nomination took the pair");
+	length = host_check_priority(ice, buffer, sizeof(buffer), tid, TRUE, FALSE, 0x7F00FFFF);
+	send_to(better, &agentAddr, buffer, length);
+	for (size_t i = 0; i < 20; i++)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if (!ice_send(ice, (const BYTE*)"moved", 5) || !expect_data(ice, &d, better, "moved"))
+		FAIL("a higher-priority nomination did not take the pair");
+
 	rc = TRUE;
 fail:
 	ice_free(ice);
@@ -385,6 +431,8 @@ fail:
 		closesocket(host);
 	if (stranger != INVALID_SOCKET)
 		closesocket(stranger);
+	if (better != INVALID_SOCKET)
+		closesocket(better);
 	return rc;
 }
 
@@ -397,7 +445,8 @@ static BOOL write_plain_address(wStream* s, UINT16 type, const struct sockaddr_i
 }
 
 /* The way the gateway's relays answer: 300 from the anycast address, 401, then success. */
-static BOOL test_turn(void)
+/* lost: the relay ends with 437 to a Refresh; else the usual end, with the agent freed */
+static BOOL test_turn(BOOL lost)
 {
 	BOOL rc = FALSE;
 	rdpIce* ice = nullptr;
@@ -628,6 +677,74 @@ static BOOL test_turn(void)
 	if ((d.count != 1) || (d.length != 9) || (memcmp(d.data, "from host", 9) != 0))
 		FAIL("ChannelData not delivered");
 
+	if (lost)
+	{
+		/* RFC 8656 5: 437 to a Refresh, the allocation is gone. The nominated pair runs
+		 * through it: ICE fails. */
+		ice_expire_timers(ice);
+		length = expect(ice, &d, relay, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
+		if (!length)
+			FAIL("no Refresh");
+		BYTE code437[4] = { 0, 0, 4, 37 };
+		s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+		if (!stun_write_header(s, TURN_REFRESH_ERROR, msg.tid) ||
+		    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code437, sizeof(code437)) ||
+		    !stun_write_fingerprint(s))
+			FAIL("437");
+		send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+		BOOL failed = FALSE;
+		for (const UINT64 end = GetTickCount64() + 2000; !failed && (GetTickCount64() < end);)
+		{
+			failed = !ice_check(ice, deliver, &d);
+			Sleep(2);
+		}
+		if (!failed)
+			FAIL("ICE went on after the relay lost the allocation");
+		rc = TRUE;
+		goto fail;
+	}
+
+	/* An error without MESSAGE-INTEGRITY is ignored once authenticated (RFC 8489 9.2.5): the
+	 * Refresh is sent again, RTO 500 ms later (RFC 8489 6.2.1). */
+	ice_expire_timers(ice);
+	length = expect(ice, &d, relay, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length)
+		FAIL("no Refresh");
+	const UINT64 firstSend = GetTickCount64();
+	BYTE refreshTid[STUN_TID_LENGTH] = { 0 };
+	memcpy(refreshTid, msg.tid, sizeof(refreshTid));
+	BYTE code400[4] = { 0, 0, 4, 0 };
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_REFRESH_ERROR, refreshTid) ||
+	    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code400, sizeof(code400)) ||
+	    !stun_write_fingerprint(s))
+		FAIL("400");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+	BOOL resent = FALSE;
+	for (size_t i = 0; (i < 64) && !resent; i++)
+	{
+		length = expect(ice, &d, relay, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
+		if (!length)
+			break;
+		resent = (memcmp(msg.tid, refreshTid, sizeof(refreshTid)) == 0);
+	}
+	const UINT64 waited = GetTickCount64() - firstSend;
+	if (!resent || (waited < 400))
+		FAIL("unsigned 400: Refresh resent %d after %" PRIu64 " ms", resent, waited);
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_REFRESH_SUCCESS, refreshTid) ||
+	    !stun_write_attr_u32(s, STUN_ATTR_LIFETIME, 600) ||
+	    !stun_write_integrity(s, key, sizeof(key)) || !stun_write_fingerprint(s))
+		FAIL("refresh success");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+	/* read before the timers are forced again, or the answer sets the next refresh */
+	for (const UINT64 end = GetTickCount64() + 200; GetTickCount64() < end;)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+
 	/* the refreshes: the allocation is kept (LIFETIME not 0), the channel and the nominated
 	 * peer's permission are renewed, and data still flows */
 	ice_expire_timers(ice);
@@ -733,7 +850,9 @@ int TestIce(int argc, char* argv[])
 	WINPR_JSON_Delete(probe);
 	if (!test_direct())
 		return -1;
-	if (!test_turn())
+	if (!test_turn(FALSE))
+		return -1;
+	if (!test_turn(TRUE))
 		return -1;
 	return 0;
 }

@@ -47,8 +47,6 @@
 #include <winpr/string.h>
 #include <winpr/sysinfo.h>
 
-#include <freerdp/crypto/crypto.h>
-
 #ifndef _WIN32
 #include <netdb.h>
 #include <sys/socket.h>
@@ -62,19 +60,30 @@
 #define ICE_MAX_TURN 2
 #define ICE_BASES (1 + ICE_MAX_TURN) /* 0: our socket directly, 1 + i: relayed by TURN i */
 #define ICE_MAX_PEERS 24
-#define ICE_MAX_TX 64
-#define ICE_DATAGRAM 2048
-/* RFC 8489 14.3: USERNAME is less than 513 bytes; the same bound for the password and realm keeps
- * every request well inside ICE_DATAGRAM */
+/* TURN transactions last up to 39.5 s when unanswered, the host's checks about 27 s */
+#define ICE_MAX_TX 128
+/* Room for the longest request: USERNAME, REALM and NONCE at their maximum (RFC 8489 14.3, 14.9,
+ * 14.10) take about 2.1 KB. Datagrams are at most 1232 bytes of RDP-UDP plus 36 for a Send
+ * indication. */
+#define ICE_DATAGRAM 4096
+/* RFC 8489 14.3: USERNAME is less than 513 bytes; the same bound for the TURN password */
 #define ICE_MAX_CREDENTIAL 512
+/* RFC 8489 14.9, 14.10: REALM and NONCE are less than 128 characters, up to 763 bytes */
+#define STUN_MAX_REALM 763
+#define STUN_MAX_NONCE 763
 #define ICE_UFRAG_LENGTH 12
-#define ICE_PASSWORD_BYTES 32
+/* RFC 8445 5.3: at least 22 characters of ice-char (RFC 8839 5.4: ALPHA / DIGIT / "+" / "/") */
+#define ICE_PASSWORD_LENGTH 32
 
 #define ICE_GATHER_TIMEOUT_MS 3000
-#define ICE_NOMINATION_TIMEOUT_MS 15000
-#define TURN_RTO_MS 250
-#define TURN_MAX_RTO_MS 2000
-#define TURN_MAX_SENDS 6
+/* From the start, with gathering and the trip of our candidates over conctrl: RFC 8863 waits
+ * 39.5 s for a pair before giving up */
+#define ICE_NOMINATION_TIMEOUT_MS 40000
+/* RFC 8489 6.2.1: RTO 500 ms, doubled after each send, Rc 7 sends, then Rm 16 RTOs: a
+ * transaction fails after 39.5 s without an answer */
+#define TURN_RTO_MS 500
+#define TURN_MAX_SENDS 7
+#define TURN_LAST_WAIT_RTOS 16
 #define TURN_MAX_REDIRECTS 3
 #define TURN_LIFETIME 600
 /* Permissions last 300 s and channel bindings 600 s (RFC 8656). A permission is refreshed with
@@ -116,8 +125,8 @@ typedef struct
 	TURN_STATE state;
 	UINT32 redirects;
 
-	char realm[128];
-	BYTE nonce[256];
+	char realm[STUN_MAX_REALM + 1];
+	BYTE nonce[STUN_MAX_NONCE];
 	size_t nonceLength;
 	BYTE key[TURN_LONG_TERM_KEY_LENGTH];
 	BOOL haveKey;
@@ -126,6 +135,7 @@ typedef struct
 	struct sockaddr_in mapped;
 	UINT32 lifetime;
 	UINT64 refreshDue;
+	UINT64 expires; /* the allocation's end, as of the last answered Allocate or Refresh */
 	UINT16 nextChannel;
 } iceTurn;
 
@@ -522,10 +532,18 @@ static BOOL ice_new_credentials(rdpIce* ice)
 		ice->ufrag[i] = alphabet[random[i] % (sizeof(alphabet) - 1)];
 	ice->ufrag[ICE_UFRAG_LENGTH] = '\0';
 
-	BYTE secret[ICE_PASSWORD_BYTES] = WINPR_C_ARRAY_INIT;
+	/* 64 ice-chars: every random byte maps to one without bias, 6 bits each */
+	static const char iceChars[] =
+	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	BYTE secret[ICE_PASSWORD_LENGTH] = WINPR_C_ARRAY_INIT;
 	if (winpr_RAND(secret, sizeof(secret)) < 0)
 		return FALSE;
-	ice->password = crypto_base64_encode(secret, sizeof(secret));
+	ice->password = calloc(ICE_PASSWORD_LENGTH + 1, 1);
+	if (ice->password)
+	{
+		for (size_t i = 0; i < ICE_PASSWORD_LENGTH; i++)
+			ice->password[i] = iceChars[secret[i] % (sizeof(iceChars) - 1)];
+	}
 	memset(secret, 0, sizeof(secret));
 	if (!ice->password)
 		return FALSE;
@@ -579,6 +597,50 @@ static BOOL ice_stream_done(rdpIce* ice, wStream* s, const BYTE* buffer, BOOL bu
 	return FALSE;
 }
 
+/* Sends to addr from a base: directly, or through TURN, as ChannelData on channel (0 for
+ * none) or a Send indication. */
+WINPR_ATTR_NODISCARD
+static BOOL ice_send_to_addr_on_channel(rdpIce* ice, size_t base, const struct sockaddr_in* addr,
+                                        UINT16 channel, const BYTE* data, size_t length)
+{
+	if (base == 0)
+	{
+		ice_sendto(ice, addr, data, length);
+		return TRUE;
+	}
+
+	iceTurn* turn = &ice->turn[base - 1];
+	if (turn->state != TURN_STATE_READY)
+		return TRUE; /* lost */
+
+	BYTE buffer[ICE_DATAGRAM] = WINPR_C_ARRAY_INIT;
+	wStream sbuffer = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticInit(&sbuffer, buffer, sizeof(buffer));
+	BOOL built = FALSE;
+	if (channel != 0)
+		built = turn_write_channel_data(s, channel, data, length);
+	else
+	{
+		BYTE tid[STUN_TID_LENGTH] = WINPR_C_ARRAY_INIT;
+		built =
+		    stun_new_tid(tid) && stun_write_header(s, TURN_SEND_INDICATION, tid) &&
+		    stun_write_xor_address(s, STUN_ATTR_XOR_PEER_ADDRESS, (const struct sockaddr*)addr) &&
+		    stun_write_attr(s, STUN_ATTR_DATA, data, length) && stun_write_end(s);
+	}
+	if (!ice_stream_done(ice, s, buffer, built))
+		return FALSE;
+	ice_sendto(ice, &turn->server, buffer, Stream_GetPosition(s));
+	return TRUE;
+}
+
+/* Sends to an address that is not among the peers, from a base: Send indications only */
+WINPR_ATTR_NODISCARD
+static BOOL ice_send_to_addr(rdpIce* ice, size_t base, const struct sockaddr_in* addr,
+                             const BYTE* data, size_t length)
+{
+	return ice_send_to_addr_on_channel(ice, base, addr, 0, data, length);
+}
+
 /* Sends to a peer from a base: directly, or through TURN (ChannelData once a channel is
  * bound, a Send indication until then). */
 WINPR_ATTR_NODISCARD
@@ -587,35 +649,19 @@ static BOOL ice_send_on_base(rdpIce* ice, size_t base, size_t peerIndex, const B
 {
 	WINPR_ASSERT(peerIndex < ice->peerCount);
 	const icePeer* peer = &ice->peers[peerIndex];
-	if (base == 0)
-	{
-		ice_sendto(ice, &peer->addr, data, length);
+	const UINT16 channel =
+	    ((base > 0) && peer->channelBound[base - 1]) ? peer->channel[base - 1] : 0;
+	return ice_send_to_addr_on_channel(ice, base, &peer->addr, channel, data, length);
+}
+
+/* RFC 8489 14.7: a FINGERPRINT, when there is one, has to match */
+WINPR_ATTR_NODISCARD
+static BOOL ice_fingerprint_ok(const rdpStunMessage* msg)
+{
+	UINT16 length = 0;
+	if (!stun_find_attr(msg, STUN_ATTR_FINGERPRINT, &length))
 		return TRUE;
-	}
-
-	const size_t t = base - 1;
-	iceTurn* turn = &ice->turn[t];
-	if (turn->state != TURN_STATE_READY)
-		return TRUE; /* lost */
-
-	BYTE buffer[ICE_DATAGRAM] = WINPR_C_ARRAY_INIT;
-	wStream sbuffer = WINPR_C_ARRAY_INIT;
-	wStream* s = Stream_StaticInit(&sbuffer, buffer, sizeof(buffer));
-	BOOL built = FALSE;
-	if (peer->channelBound[t])
-		built = turn_write_channel_data(s, peer->channel[t], data, length);
-	else
-	{
-		BYTE tid[STUN_TID_LENGTH] = WINPR_C_ARRAY_INIT;
-		built = stun_new_tid(tid) && stun_write_header(s, TURN_SEND_INDICATION, tid) &&
-		        stun_write_xor_address(s, STUN_ATTR_XOR_PEER_ADDRESS,
-		                               (const struct sockaddr*)&peer->addr) &&
-		        stun_write_attr(s, STUN_ATTR_DATA, data, length) && stun_write_end(s);
-	}
-	if (!ice_stream_done(ice, s, buffer, built))
-		return FALSE;
-	ice_sendto(ice, &turn->server, buffer, Stream_GetPosition(s));
-	return TRUE;
+	return stun_check_fingerprint(msg);
 }
 
 WINPR_ATTR_NODISCARD
@@ -692,7 +738,9 @@ static BOOL ice_tx_send(rdpIce* ice, iceTx* tx)
 	wStream* s = Stream_StaticInit(&sbuffer, buffer, sizeof(buffer));
 
 	tx->sends++;
-	tx->due = ice_now() + tx->rto;
+	/* RFC 8489 6.2.1: after the last send, Rm RTOs for the answer */
+	const BOOL last = (tx->kind != ICE_TX_CHECK) && (tx->sends >= tx->maxSends);
+	tx->due = ice_now() + (last ? (UINT64)TURN_RTO_MS * TURN_LAST_WAIT_RTOS : tx->rto);
 	if (tx->kind == ICE_TX_CHECK)
 	{
 		if (!ice_stream_done(ice, s, buffer, ice_build_check(ice, tx, s)))
@@ -1102,6 +1150,32 @@ static UINT64 ice_refresh_interval(UINT32 lifetime)
 	return (half > TURN_MAX_REFRESH_MS) ? TURN_MAX_REFRESH_MS : half;
 }
 
+/* RFC 8656 5: the allocation is gone, after a 437 to a request other than Allocate or once its
+ * lifetime ran out unrefreshed. Nothing goes through the relay any more: if the nominated pair
+ * runs through it, ICE fails, and with it the tunnel, instead of RDP-UDP timing out on a dead
+ * path. FALSE then. */
+WINPR_ATTR_NODISCARD
+static BOOL ice_turn_lost(rdpIce* ice, size_t t, const char* why)
+{
+	iceTurn* turn = &ice->turn[t];
+	if (turn->state != TURN_STATE_READY)
+		return TRUE;
+	turn->state = TURN_STATE_FAILED;
+	WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": the allocation is gone: %s", t, why);
+	for (size_t i = 0; i < ICE_MAX_TX; i++)
+	{
+		iceTx* tx = &ice->tx[i];
+		if (tx->used && (tx->kind != ICE_TX_CHECK) && (tx->turn == t))
+			tx->used = FALSE;
+	}
+	if (ice->nominated && (ice->selectedBase == 1 + t))
+	{
+		WLog_Print(ice->log, WLOG_ERROR, "TURN %" PRIuz ": the nominated pair ran through it", t);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* A ChannelBind failed: the channel may be gone at the relay. Data goes out in Send
  * indications, which only need the permission, and the nominated pair tries the same channel
  * number again later (a relay refuses another number for a peer that still has one). What still
@@ -1127,12 +1201,21 @@ static BOOL ice_turn_take_nonce(rdpIce* ice, iceTurn* turn, const rdpStunMessage
 	UINT16 length = 0;
 	const BYTE* nonce = stun_find_attr(msg, STUN_ATTR_NONCE, &length);
 	if (!nonce || (length > sizeof(turn->nonce)))
+	{
+		WLog_Print(ice->log, WLOG_WARN, "TURN: %s NONCE", nonce ? "an over-long" : "no");
 		return FALSE;
+	}
 	memcpy(turn->nonce, nonce, length);
 	turn->nonceLength = length;
 
 	const BYTE* realm = stun_find_attr(msg, STUN_ATTR_REALM, &length);
-	if (realm && (length < sizeof(turn->realm)))
+	if (realm && (length >= sizeof(turn->realm)))
+	{
+		/* keeping the old one would only compute the wrong key, again and again */
+		WLog_Print(ice->log, WLOG_WARN, "TURN: an over-long REALM of %" PRIu16 " bytes", length);
+		return FALSE;
+	}
+	if (realm)
 	{
 		memcpy(turn->realm, realm, length);
 		turn->realm[length] = '\0';
@@ -1173,7 +1256,9 @@ static BOOL ice_turn_error(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg, UI
 		return ice_turn_allocate(ice, tx->turn);
 	}
 
-	if (((code == 401) || (code == 438)) && (tx->authRetries++ < 2))
+	/* RFC 8489 9.2.5: a 401 is retried once, with the new nonce and realm; a stale nonce (438)
+	 * may come again */
+	if (((code == 401) && (tx->authRetries == 0)) || ((code == 438) && (tx->authRetries < 2)))
 	{
 		if (!ice_turn_take_nonce(ice, turn, msg))
 		{
@@ -1182,10 +1267,13 @@ static BOOL ice_turn_error(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg, UI
 				turn->state = TURN_STATE_FAILED;
 			return TRUE;
 		}
+		tx->authRetries++;
 		return ice_tx_restart(ice, tx);
 	}
 
 	tx->used = FALSE;
+	if ((code == 437) && (tx->kind != ICE_TX_ALLOCATE))
+		return ice_turn_lost(ice, tx->turn, "437 Allocation Mismatch");
 	switch (tx->kind)
 	{
 		case ICE_TX_ALLOCATE:
@@ -1207,8 +1295,10 @@ static BOOL ice_turn_error(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg, UI
 			break;
 		case ICE_TX_REFRESH:
 		default:
+			/* tried again; the lifetime decides when it is gone */
 			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": Refresh failed with %" PRIu16,
 			           tx->turn, code);
+			turn->refreshDue = ice_now() + 10000;
 			break;
 	}
 	return TRUE;
@@ -1225,6 +1315,18 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 		UINT16 code = 0;
 		if (!stun_get_error_code(msg, &code))
 			code = 0;
+		/* RFC 8489 9.2.5: once authenticated, an error without a valid MESSAGE-INTEGRITY is
+		 * discarded and the request retransmitted. A relay sends 401 and 438 without it, and
+		 * as pion accepts, 437. */
+		if (turn->haveKey && (code != 401) && (code != 437) && (code != 438) &&
+		    !stun_check_integrity(msg, turn->key, sizeof(turn->key)))
+		{
+			WLog_Print(ice->log, WLOG_WARN,
+			           "TURN %" PRIuz ": error %" PRIu16 " without a valid MESSAGE-INTEGRITY, "
+			           "ignored",
+			           tx->turn, code);
+			return TRUE;
+		}
 		return ice_turn_error(ice, tx, msg, code);
 	}
 	if (cls != STUN_CLASS_SUCCESS)
@@ -1266,6 +1368,7 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 			if (turn->lifetime < 60)
 				turn->lifetime = 60;
 			turn->refreshDue = now + ice_refresh_interval(turn->lifetime);
+			turn->expires = now + 1000ull * turn->lifetime;
 			turn->state = TURN_STATE_READY;
 			WLog_Print(ice->log, WLOG_INFO,
 			           "TURN %" PRIuz ": relayed %s, mapped %s, lifetime %" PRIu32 " s", tx->turn,
@@ -1284,6 +1387,7 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 			}
 			turn->refreshDue =
 			    now + ice_refresh_interval((turn->lifetime < 60) ? 60 : turn->lifetime);
+			turn->expires = now + 1000ull * turn->lifetime;
 			WLog_Print(ice->log, WLOG_DEBUG,
 			           "TURN %" PRIuz ": allocation refreshed, lifetime %" PRIu32 " s", tx->turn,
 			           turn->lifetime);
@@ -1325,22 +1429,44 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 
 /* ---- connectivity checks ---------------------------------------------------------------- */
 
+/* RFC 8445 6.1.2.3. The host controls: G is the priority of its candidate, D of ours. */
+WINPR_ATTR_NODISCARD
+static UINT64 ice_pair_priority(const rdpIce* ice, size_t base, size_t peer)
+{
+	const UINT64 g = ice->peers[peer].priority;
+	const UINT64 d =
+	    ice_priority((base == 0) ? ICE_TYPE_HOST : ICE_TYPE_RELAY, ice_local_preference(base));
+	const UINT64 lo = (g < d) ? g : d;
+	const UINT64 hi = (g < d) ? d : g;
+	return (lo << 32) + 2 * hi + ((g > d) ? 1 : 0);
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL ice_nominate(rdpIce* ice, size_t base, size_t peer)
 {
+	const char* how = "nominated";
 	if (ice->nominated)
 	{
-		if ((ice->selectedBase != base) || (ice->selectedPeer != peer))
+		if ((ice->selectedBase == base) && (ice->selectedPeer == peer))
+			return TRUE;
+		/* RFC 8445 8.1.1: of several nominated pairs, the one with the highest priority */
+		if (ice_pair_priority(ice, base, peer) <=
+		    ice_pair_priority(ice, ice->selectedBase, ice->selectedPeer))
+		{
 			WLog_Print(ice->log, WLOG_INFO,
-			           "host nominates another pair (base %" PRIuz ", %s), keeping the first", base,
-			           ADDR(&ice->peers[peer].addr));
-		return TRUE;
+			           "the host also nominates %s via base %" PRIuz
+			           ", keeping the pair with the higher priority",
+			           ADDR(&ice->peers[peer].addr), base);
+			return TRUE;
+		}
+		how = "nominated a pair with a higher priority";
 	}
 
 	ice->nominated = TRUE;
 	ice->selectedBase = base;
 	ice->selectedPeer = peer;
-	WLog_Print(ice->log, WLOG_INFO, "the host nominated %s <-> %s, %" PRIu64 " ms after the start",
+	ice->rebindDue = 0;
+	WLog_Print(ice->log, WLOG_INFO, "the host %s: %s <-> %s, %" PRIu64 " ms after the start", how,
 	           (base == 0) ? ADDR(&ice->local) : ADDR(&ice->turn[base - 1].relayed),
 	           ADDR(&ice->peers[peer].addr), ice_now() - ice->started);
 	if (base == 0)
@@ -1373,17 +1499,6 @@ static BOOL ice_answer_check(rdpIce* ice, size_t base, const struct sockaddr_in*
 	UINT32 priority = 0;
 	if (!stun_get_attr_u32(msg, STUN_ATTR_PRIORITY, &priority))
 		priority = 0;
-	const size_t peer = ice_add_peer(ice, from, priority, FALSE);
-	if (peer == SIZE_MAX)
-		return TRUE;
-	icePeer* p = &ice->peers[peer];
-	if (base > 0)
-		p->permission[base - 1] = TRUE; /* it came through, so the relay lets it */
-	if (!p->heard[base])
-		WLog_Print(ice->log, WLOG_INFO, "check from the host: %s via %s", ADDR(from),
-		           (base == 0) ? "our socket" : "our relay");
-	p->heard[base] = TRUE;
-	ice->hostChecksSeen = TRUE;
 
 	BYTE buffer[ICE_DATAGRAM] = WINPR_C_ARRAY_INIT;
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
@@ -1393,6 +1508,26 @@ static BOOL ice_answer_check(rdpIce* ice, size_t base, const struct sockaddr_in*
 	    !stun_write_integrity(s, (const BYTE*)ice->password, strlen(ice->password)) ||
 	    !stun_write_fingerprint(s))
 		return FALSE;
+
+	const size_t peer = ice_add_peer(ice, from, priority, FALSE);
+	if (peer == SIZE_MAX)
+	{
+		/* No room to remember it, for one after the host's NAT moved on to another port, but
+		 * the host still wants its answer (consent, RFC 7675). It cannot be nominated. */
+		if (ice->dropped++ == 0)
+			WLog_Print(ice->log, WLOG_WARN, "no room for the peer %s, its checks only answered",
+			           ADDR(from));
+		return ice_send_to_addr(ice, base, from, buffer, Stream_GetPosition(s));
+	}
+	icePeer* p = &ice->peers[peer];
+	if (base > 0)
+		p->permission[base - 1] = TRUE; /* it came through, so the relay lets it */
+	if (!p->heard[base])
+		WLog_Print(ice->log, WLOG_INFO, "check from the host: %s via %s", ADDR(from),
+		           (base == 0) ? "our socket" : "our relay");
+	p->heard[base] = TRUE;
+	ice->hostChecksSeen = TRUE;
+
 	if (!ice_send_on_base(ice, base, peer, buffer, Stream_GetPosition(s)))
 		return FALSE;
 
@@ -1407,8 +1542,16 @@ static void ice_check_response(rdpIce* ice, size_t base, const struct sockaddr_i
 	iceTx* tx = ice_tx_find(ice, msg->tid);
 	if (!tx || (tx->kind != ICE_TX_CHECK))
 		return;
-	tx->used = FALSE;
 	icePeer* peer = &ice->peers[tx->peer];
+
+	/* RFC 8489 9.1.4: a response that fails MESSAGE-INTEGRITY is discarded, the check goes on */
+	if (!stun_check_integrity(msg, (const BYTE*)ice->remotePassword, strlen(ice->remotePassword)))
+	{
+		WLog_Print(ice->log, WLOG_WARN, "answer to our check from %s fails MESSAGE-INTEGRITY",
+		           ADDR(from));
+		return;
+	}
+	tx->used = FALSE;
 
 	if ((msg->type & STUN_CLASS_MASK) == STUN_CLASS_ERROR)
 	{
@@ -1419,10 +1562,13 @@ static void ice_check_response(rdpIce* ice, size_t base, const struct sockaddr_i
 		           ADDR(&peer->addr), code);
 		return;
 	}
-	if (!stun_check_integrity(msg, (const BYTE*)ice->remotePassword, strlen(ice->remotePassword)))
+	/* RFC 8445 7.2.5.2.1: the answer comes from where the check went, on the same base */
+	if ((base != tx->base) || !ice_addr_equal(from, &peer->addr))
 	{
-		WLog_Print(ice->log, WLOG_WARN, "answer to our check from %s fails MESSAGE-INTEGRITY",
-		           ADDR(from));
+		WLog_Print(ice->log, WLOG_INFO,
+		           "answer to our check to %s via base %" PRIuz " came from %s via base %" PRIuz
+		           ", the check failed",
+		           ADDR(&peer->addr), tx->base, ADDR(from), base);
 		return;
 	}
 	if (!peer->checked[base])
@@ -1439,7 +1585,7 @@ static BOOL ice_recv_peer(rdpIce* ice, size_t base, const struct sockaddr_in* fr
 	if (stun_is_message(data, length))
 	{
 		rdpStunMessage msg = WINPR_C_ARRAY_INIT;
-		if (!stun_parse(&msg, data, length))
+		if (!stun_parse(&msg, data, length) || !ice_fingerprint_ok(&msg))
 			return TRUE;
 		switch (msg.type & STUN_CLASS_MASK)
 		{
@@ -1486,7 +1632,8 @@ static BOOL ice_recv_turn(rdpIce* ice, size_t t, BYTE* data, size_t length, rdpI
 	}
 
 	rdpStunMessage msg = WINPR_C_ARRAY_INIT;
-	if (!stun_is_message(data, length) || !stun_parse(&msg, data, length))
+	if (!stun_is_message(data, length) || !stun_parse(&msg, data, length) ||
+	    !ice_fingerprint_ok(&msg))
 		return TRUE;
 
 	if (msg.type == TURN_DATA_INDICATION)
@@ -1519,7 +1666,7 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 	if (tx->sends < tx->maxSends)
 	{
 		if (tx->kind != ICE_TX_CHECK)
-			tx->rto = (tx->rto * 2 > TURN_MAX_RTO_MS) ? TURN_MAX_RTO_MS : tx->rto * 2;
+			tx->rto *= 2;
 		return ice_tx_send(ice, tx);
 	}
 
@@ -1536,9 +1683,15 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 			           ADDR(&ice->peers[tx->peer].addr), tx->base);
 			break;
 		case ICE_TX_REFRESH:
+		{
+			iceTurn* turn = &ice->turn[tx->turn];
 			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to Refresh", tx->turn);
-			ice->turn[tx->turn].refreshDue = ice_now() + 10000;
-			break;
+			if (ice_now() >= turn->expires)
+				return ice_turn_lost(ice, tx->turn,
+				                     "no Refresh answered before its lifetime ran out");
+			turn->refreshDue = ice_now() + 10000;
+		}
+		break;
 		case ICE_TX_CHANNEL_BIND:
 			WLog_Print(ice->log, WLOG_WARN, "TURN %" PRIuz ": no answer to ChannelBind for %s",
 			           tx->turn, ADDR(&ice->peers[tx->peer].addr));
@@ -1596,9 +1749,16 @@ static BOOL ice_run_timers(rdpIce* ice)
 		iceTurn* turn = &ice->turn[t];
 		if (turn->state != TURN_STATE_READY)
 			continue;
+		if (now >= turn->expires)
+		{
+			if (!ice_turn_lost(ice, t, "its lifetime ran out"))
+				return FALSE;
+			continue;
+		}
 		if ((turn->refreshDue <= now) && !ice_has_tx(ice, ICE_TX_REFRESH, t, SIZE_MAX))
 		{
-			turn->refreshDue = now + 30000; /* until the answer sets it */
+			/* until the answer sets it, longer than an unanswered Refresh takes */
+			turn->refreshDue = now + 45000;
 			if (!ice_tx_start(ice, ICE_TX_REFRESH, t, 0, SIZE_MAX))
 				WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": refresh not sent", t);
 		}
