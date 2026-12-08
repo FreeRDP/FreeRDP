@@ -85,6 +85,14 @@ static bool rdpewa_fido_uv_failed(int result)
 	return (result == FIDO_ERR_UV_BLOCKED) || (result == FIDO_ERR_UV_INVALID);
 }
 
+WINPR_ATTR_MALLOC(Stream_Free, 1)
+static wStream* rdpewa_fido_error_response(int r, const RDPEWA_DEVICE_INFO* devInfo)
+{
+	if ((r > 0) && (r <= UINT8_MAX))
+		return rdpewa_cbor_encode_webauthn_response(S_OK, (BYTE)r, nullptr, 0, devInfo);
+	return rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, devInfo);
+}
+
 static DWORD WINAPI rdpewa_fido_makecred_thread(LPVOID arg)
 {
 	RDPEWA_FIDO_ASYNC* a = (RDPEWA_FIDO_ASYNC*)arg;
@@ -648,7 +656,7 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 	if (r != FIDO_OK)
 	{
 		WLog_ERR(TAG, "fido_dev_make_cred failed: %s", fido_strerr(r));
-		ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
+		ret = rdpewa_fido_error_response(r, &devInfo);
 		goto out;
 	}
 
@@ -986,7 +994,7 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 	if (r != FIDO_OK)
 	{
 		WLog_ERR(TAG, "fido_dev_get_assert failed: %s", fido_strerr(r));
-		ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
+		ret = rdpewa_fido_error_response(r, &devInfo);
 		goto out;
 	}
 
