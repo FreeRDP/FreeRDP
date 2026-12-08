@@ -44,6 +44,13 @@ static UINT encomsp_read_header(wStream* s, ENCOMSP_ORDER_HEADER* header)
 
 	Stream_Read_UINT16(s, header->Type);   /* Type (2 bytes) */
 	Stream_Read_UINT16(s, header->Length); /* Length (2 bytes) */
+
+	if (header->Length < ENCOMSP_ORDER_HEADER_SIZE)
+	{
+		WLog_ERR(TAG, "header.Length %" PRIu16 " too small!", header->Length);
+		return ERROR_INVALID_DATA;
+	}
+
 	return CHANNEL_RC_OK;
 }
 
@@ -108,7 +115,7 @@ static UINT encomsp_server_receive_pdu(EncomspServerContext* context, wStream* s
 
 	while (Stream_GetRemainingLength(s) > 0)
 	{
-		const size_t beg = Stream_GetPosition(s);
+		const size_t remaining = Stream_GetRemainingLength(s);
 		ENCOMSP_ORDER_HEADER header = WINPR_C_ARRAY_INIT;
 		if ((error = encomsp_read_header(s, &header)))
 		{
@@ -116,19 +123,13 @@ static UINT encomsp_server_receive_pdu(EncomspServerContext* context, wStream* s
 			return error;
 		}
 
-		if (header.Length < ENCOMSP_ORDER_HEADER_SIZE)
-		{
-			WLog_ERR(TAG, "header.Length %" PRIu16 " too small!", header.Length);
-			return ERROR_INVALID_DATA;
-		}
-
 		/* ENCOMSP messages may be concatenated, but a message must be complete
 		 * within its virtual-channel payload. */
-		if (Stream_Length(s) - beg < header.Length)
+		if (remaining < header.Length)
 		{
 			WLog_ERR(TAG,
 			         "truncated PDU: type 0x%04" PRIx16 ", length %" PRIu16 ", remaining %" PRIuz,
-			         header.Type, header.Length, Stream_Length(s) - beg);
+			         header.Type, header.Length, remaining);
 			return ERROR_INVALID_DATA;
 		}
 
