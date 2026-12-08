@@ -50,6 +50,11 @@
  * ones remain on TCP. */
 #define SOFT_SYNC_MAX_WAIT_MS 10000
 
+/* Timeout for the Soft-Sync Response once the request has been sent. Use the same grace period
+ * as the multitransport response: a client that never answers must not pin the tunnel backlog
+ * for the rest of the session. */
+#define SOFT_SYNC_RESPONSE_TIMEOUT_MS 30000
+
 /* vcm->queue message IDs specifying the transport for drdynvc PDUs */
 typedef enum WINPR_C23_ENUM_TYPE(uint32_t)
 {
@@ -77,7 +82,7 @@ typedef enum WINPR_C23_ENUM_TYPE(uint8_t)
 } WTS_SOFT_SYNC_STATE;
 
 /* Associated with the connection thread. Since Soft-Sync may run on the channel manager drain
- * thread, softSyncState, softSyncWaitStart, clientOnTunnel, and the backlog are protected by
+ * thread, softSyncState, the timestamps, clientOnTunnel, and the backlog are protected by
  * the vcm->dynamicVirtualChannels lock. */
 struct s_wts_tunnel
 {
@@ -86,6 +91,8 @@ struct s_wts_tunnel
 	LONG softSyncDue;         /* Trigger for Soft-Sync; Interlocked only */
 	UINT64 softSyncWaitStart; /* GetTickCount64() timestamp when Soft-Sync first waited for a
 	                             channel, or 0. */
+	UINT64 softSyncRequestStart; /* GetTickCount64() timestamp when the Soft-Sync Request was
+	                                queued, or 0. */
 	WTS_SOFT_SYNC_STATE softSyncState;
 	BOOL clientOnTunnel; /* True if the client's Soft-Sync Response lists this tunnel. */
 	wQueue*
@@ -372,6 +379,7 @@ static BOOL wts_soft_sync(WTSVirtualChannelManager* vcm)
 			moving[x]->tunnel = TRUE;
 		vcm->tunnel->softSyncState = SOFT_SYNC_STATE_SENT;
 		vcm->tunnel->softSyncWaitStart = 0;
+		vcm->tunnel->softSyncRequestStart = GetTickCount64();
 		WLog_INFO(TAG,
 		          "Soft-Sync Request: %" PRIuz " dynamic channel(s) are moving to the UDP tunnel",
 		          moves);
@@ -540,11 +548,19 @@ BOOL wts_tunnel_start_soft_sync_if_due(WTSVirtualChannelManager* vcm)
 	WINPR_ASSERT(vcm);
 	WINPR_ASSERT(vcm->tunnel);
 
+	const UINT64 now = GetTickCount64();
 	HashTable_Lock(vcm->dynamicVirtualChannels);
 	const UINT64 waitStart = vcm->tunnel->softSyncWaitStart;
+	const UINT64 requestStart = vcm->tunnel->softSyncRequestStart;
+	const WTS_SOFT_SYNC_STATE state = vcm->tunnel->softSyncState;
 	HashTable_Unlock(vcm->dynamicVirtualChannels);
-	const BOOL waitedLong =
-	    (waitStart != 0) && (GetTickCount64() - waitStart > SOFT_SYNC_MAX_WAIT_MS);
+	if ((state == SOFT_SYNC_STATE_SENT) && (requestStart != 0) &&
+	    (now - requestStart > SOFT_SYNC_RESPONSE_TIMEOUT_MS))
+	{
+		WLog_WARN(TAG, "Soft-Sync Response timed out, terminating the connection");
+		return FALSE;
+	}
+	const BOOL waitedLong = (waitStart != 0) && (now - waitStart > SOFT_SYNC_MAX_WAIT_MS);
 	/* Consume the flag; use compare-exchange as WinPR's InterlockedExchange is not atomic. */
 	LONG due = InterlockedCompareExchange(&vcm->tunnel->softSyncDue, 0, 0);
 	while (due != 0)
