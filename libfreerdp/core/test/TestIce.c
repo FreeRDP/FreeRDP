@@ -301,12 +301,11 @@ static BOOL check_description(const rdpIce* ice, const char* json, size_t length
 	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), ice_get_local_ufrag(ice)) != 0))
 		FAIL("Username");
 	item = WINPR_JSON_GetObjectItemCaseSensitive(root, "Password");
-	/* RFC 8839 5.4: ice-char only, at least 22 of them */
-	static const char iceChars[] =
-	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	/* the host's form: 32 bytes in base64 */
+	static const char base64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	const char* password = ice_get_local_password(ice);
 	if (!item || (strcmp(WINPR_JSON_GetStringValue(item), password) != 0) ||
-	    (strlen(password) != 32) || (strspn(password, iceChars) != strlen(password)))
+	    (strlen(password) != 44) || (strspn(password, base64) != 43) || (password[43] != '='))
 		FAIL("Password");
 
 	WINPR_JSON* candidates = WINPR_JSON_GetObjectItemCaseSensitive(root, "Candidates");
@@ -754,8 +753,8 @@ static BOOL test_turn(BOOL lost)
 		goto fail;
 	}
 
-	/* An error without MESSAGE-INTEGRITY is ignored once authenticated (RFC 8489 9.2.5): the
-	 * Refresh is sent again, RTO 500 ms later (RFC 8489 6.2.1). */
+	/* An error with a wrong MESSAGE-INTEGRITY is ignored once authenticated (RFC 8489 9.2.5):
+	 * the Refresh is sent again, RTO 500 ms later (RFC 8489 6.2.1). */
 	ice_expire_timers(ice);
 	length = expect(ice, &d, relay, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
 	if (!length)
@@ -767,7 +766,7 @@ static BOOL test_turn(BOOL lost)
 	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
 	if (!stun_write_header(s, TURN_REFRESH_ERROR, refreshTid) ||
 	    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code400, sizeof(code400)) ||
-	    !stun_write_fingerprint(s))
+	    !stun_write_integrity(s, (const BYTE*)"wrong", 5) || !stun_write_fingerprint(s))
 		FAIL("400");
 	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
 	BOOL resent = FALSE;
@@ -780,7 +779,34 @@ static BOOL test_turn(BOOL lost)
 	}
 	const UINT64 waited = GetTickCount64() - firstSend;
 	if (!resent || (waited < 400))
-		FAIL("unsigned 400: Refresh resent %d after %" PRIu64 " ms", resent, waited);
+		FAIL("400 with a wrong key: Refresh resent %d after %" PRIu64 " ms", resent, waited);
+
+	/* An unsigned error, as the gateway's relays send them, ends the transaction: no resend
+	 * (the next would come 1 s later), and the next Refresh is a new one. */
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_REFRESH_ERROR, refreshTid) ||
+	    !stun_write_attr(s, STUN_ATTR_ERROR_CODE, code400, sizeof(code400)) ||
+	    !stun_write_fingerprint(s))
+		FAIL("unsigned 400");
+	send_to(relay, &agentAddr, reply, Stream_GetPosition(s));
+	for (const UINT64 end = GetTickCount64() + 1500; GetTickCount64() < end;)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		int fromLength = (int)sizeof(from);
+		const int got = _recvfrom(relay, (char*)buffer, (int)sizeof(buffer), 0,
+		                          (struct sockaddr*)&from, &fromLength);
+		if ((got > 0) && stun_parse(&msg, buffer, (size_t)got) &&
+		    (msg.type == TURN_REFRESH_REQUEST) &&
+		    (memcmp(msg.tid, refreshTid, sizeof(refreshTid)) == 0))
+			FAIL("an unsigned 400 was ignored: the Refresh was resent");
+		Sleep(2);
+	}
+	ice_expire_timers(ice);
+	length = expect(ice, &d, relay, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length || (memcmp(msg.tid, refreshTid, sizeof(refreshTid)) == 0))
+		FAIL("no new Refresh after the unsigned 400");
+	memcpy(refreshTid, msg.tid, sizeof(refreshTid));
 	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
 	if (!stun_write_header(s, TURN_REFRESH_SUCCESS, refreshTid) ||
 	    !stun_write_attr_u32(s, STUN_ATTR_LIFETIME, 600) ||

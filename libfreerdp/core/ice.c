@@ -47,6 +47,8 @@
 #include <winpr/string.h>
 #include <winpr/sysinfo.h>
 
+#include <freerdp/crypto/crypto.h>
+
 #ifndef _WIN32
 #include <netdb.h>
 #include <sys/socket.h>
@@ -72,8 +74,10 @@
 #define STUN_MAX_REALM 763
 #define STUN_MAX_NONCE 763
 #define ICE_UFRAG_LENGTH 12
-/* RFC 8445 5.3: at least 22 characters of ice-char (RFC 8839 5.4: ALPHA / DIGIT / "+" / "/") */
-#define ICE_PASSWORD_LENGTH 32
+/* 32 random bytes in base64, 44 characters: the host's own password has this form, and the host
+ * refused every check keyed with a 32-character ice-char password (live, 2026-12-08), although
+ * RFC 8839 5.4 allows it and has no "=" in ice-char. */
+#define ICE_PASSWORD_BYTES 32
 
 #define ICE_GATHER_TIMEOUT_MS 3000
 /* From the start, with gathering and the trip of our candidates over conctrl: RFC 8863 waits
@@ -553,18 +557,10 @@ static BOOL ice_new_credentials(rdpIce* ice)
 		ice->ufrag[i] = alphabet[random[i] % (sizeof(alphabet) - 1)];
 	ice->ufrag[ICE_UFRAG_LENGTH] = '\0';
 
-	/* 64 ice-chars: every random byte maps to one without bias, 6 bits each */
-	static const char iceChars[] =
-	    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	BYTE secret[ICE_PASSWORD_LENGTH] = WINPR_C_ARRAY_INIT;
+	BYTE secret[ICE_PASSWORD_BYTES] = WINPR_C_ARRAY_INIT;
 	if (winpr_RAND(secret, sizeof(secret)) < 0)
 		return FALSE;
-	ice->password = calloc(ICE_PASSWORD_LENGTH + 1, 1);
-	if (ice->password)
-	{
-		for (size_t i = 0; i < ICE_PASSWORD_LENGTH; i++)
-			ice->password[i] = iceChars[secret[i] % (sizeof(iceChars) - 1)];
-	}
+	ice->password = crypto_base64_encode(secret, sizeof(secret));
 	memset(secret, 0, sizeof(secret));
 	if (!ice->password)
 		return FALSE;
@@ -1395,13 +1391,15 @@ static BOOL ice_turn_response(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg)
 			return ice_tx_failed(ice, tx);
 		}
 		/* RFC 8489 9.2.5: once authenticated, an error without a valid MESSAGE-INTEGRITY is
-		 * discarded and the request retransmitted. A relay sends 401 and 438 without it, and
-		 * as pion accepts, 437. */
-		if (turn->haveKey && (code != 401) && (code != 437) && (code != 438) &&
+		 * discarded and the request retransmitted. The gateway's relays send errors unsigned,
+		 * 403 to a CreatePermission for one (live, 2026-12-08), so only an error that carries
+		 * a wrong MESSAGE-INTEGRITY is discarded. */
+		UINT16 integrityLength = 0;
+		if (turn->haveKey && stun_find_attr(msg, STUN_ATTR_MESSAGE_INTEGRITY, &integrityLength) &&
 		    !stun_check_integrity(msg, turn->key, sizeof(turn->key)))
 		{
 			WLog_Print(ice->log, WLOG_WARN,
-			           "TURN %" PRIuz ": error %" PRIu16 " without a valid MESSAGE-INTEGRITY, "
+			           "TURN %" PRIuz ": error %" PRIu16 " with a wrong MESSAGE-INTEGRITY, "
 			           "ignored",
 			           tx->turn, code);
 			return TRUE;
