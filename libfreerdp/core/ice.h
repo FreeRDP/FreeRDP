@@ -82,7 +82,8 @@ FREERDP_LOCAL BOOL ice_is_nominated(const rdpIce* ice);
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL ice_send(rdpIce* ice, const BYTE* data, size_t length);
 
-/** Test only: makes every TURN refresh (allocation, permissions, channels) due now. */
+/** Test only: makes every TURN refresh (allocation, permissions, channels) due now, and the
+ *  freeing of relays the nominated pair does not use. */
 FREERDP_LOCAL void ice_expire_timers(rdpIce* ice);
 
 /** Test only: our ICE password, to sign checks as the host would. */

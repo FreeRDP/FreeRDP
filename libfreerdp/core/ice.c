@@ -80,9 +80,17 @@
 #define ICE_PASSWORD_BYTES 32
 
 #define ICE_GATHER_TIMEOUT_MS 3000
-/* From the start, with gathering and the trip of our candidates over conctrl: RFC 8863 waits
- * 39.5 s for a pair before giving up */
-#define ICE_NOMINATION_TIMEOUT_MS 40000
+/* From the start, with gathering and the trip of our candidates over conctrl. Windows App gives
+ * ICE and the RDP-UDP SYN 8 s ("Using connection timeout value 8"); the host nominates within
+ * about 2 s. The session stays on TCP meanwhile. */
+#define ICE_NOMINATION_TIMEOUT_MS 10000
+/* Checks start at the host's StunTimeoutMs and double, 8 sends, as Windows App does (100 ms to
+ * 12.8 s, a pair fails after about 25.5 s). The host's StunRetryCount does not match its own
+ * client and only raises the count. */
+#define ICE_CHECK_MAX_SENDS 8
+/* Windows App drops every relay but the nominated pair's about 25 s after the nomination; until
+ * then a later nomination with a higher priority may still use them (RFC 8445 8.1.1). */
+#define ICE_TRIM_RELAYS_MS 30000
 /* RFC 8489 6.2.1: RTO 500 ms, doubled after each send, Rc 7 sends, then Rm 16 RTOs: a
  * transaction fails after 39.5 s without an answer */
 #define TURN_RTO_MS 500
@@ -226,6 +234,8 @@ struct rdp_ice
 	size_t descriptionLength;
 
 	BOOL nominated;
+	UINT64 nominatedAt;
+	BOOL relaysTrimmed;
 	size_t selectedBase;
 	size_t selectedPeer;
 	BOOL hostChecksSeen;
@@ -431,7 +441,17 @@ static BOOL ice_parse_servers(rdpIce* ice, const char* config)
 		}
 		turn->username = _strdup(username);
 		turn->password = _strdup(password);
-		turn->realmHint = realm ? _strdup(realm) : nullptr;
+		/* the gateway sends it as "\"rtcmedia\"", with the quotes in the value */
+		if (realm)
+		{
+			const size_t realmLength = strlen(realm);
+			if ((realmLength >= 2) && (realm[0] == '"') && (realm[realmLength - 1] == '"'))
+				turn->realmHint = strndup(&realm[1], realmLength - 2);
+			else
+				turn->realmHint = _strdup(realm);
+		}
+		else
+			turn->realmHint = nullptr;
 		if (!turn->username || !turn->password || (realm && !turn->realmHint))
 		{
 			/* not counted yet, so ice_free would not see it */
@@ -791,7 +811,8 @@ static iceTx* ice_tx_start(rdpIce* ice, ICE_TX_KIND kind, size_t turn, size_t ba
 		if (kind == ICE_TX_CHECK)
 		{
 			tx->rto = ice->stunTimeoutMs;
-			tx->maxSends = 1 + ((ice->stunRetryCount < 3) ? 3 : ice->stunRetryCount);
+			tx->maxSends = (1 + ice->stunRetryCount > ICE_CHECK_MAX_SENDS) ? 1 + ice->stunRetryCount
+			                                                               : ICE_CHECK_MAX_SENDS;
 		}
 		else
 		{
@@ -1193,6 +1214,43 @@ static BOOL ice_turn_lost(rdpIce* ice, size_t t, const char* why)
 	return TRUE;
 }
 
+/* After the nomination has held for ICE_TRIM_RELAYS_MS, the relays the pair does not use are
+ * freed (Refresh with LIFETIME 0) instead of being kept alive for the whole session. */
+static void ice_trim_relays(rdpIce* ice)
+{
+	ice->relaysTrimmed = TRUE;
+	for (size_t t = 0; t < ice->turnCount; t++)
+	{
+		iceTurn* turn = &ice->turn[t];
+		if ((turn->state != TURN_STATE_READY) || (ice->selectedBase == 1 + t))
+			continue;
+		for (size_t i = 0; i < ICE_MAX_TX; i++)
+		{
+			iceTx* tx = &ice->tx[i];
+			if (tx->used && (((tx->kind != ICE_TX_CHECK) && (tx->turn == t)) ||
+			                 ((tx->kind == ICE_TX_CHECK) && (tx->base == 1 + t))))
+				tx->used = FALSE;
+		}
+		for (size_t p = 0; p < ice->peerCount; p++)
+		{
+			ice->peers[p].permission[t] = FALSE;
+			ice->peers[p].channelBound[t] = FALSE;
+		}
+		turn->state = TURN_STATE_FAILED;
+		/* sent once, as at the end: nothing waits for the answer */
+		iceTx tx = WINPR_C_ARRAY_INIT;
+		tx.kind = ICE_TX_REFRESH;
+		tx.turn = t;
+		tx.lifetime = 0;
+		tx.peer = SIZE_MAX;
+		tx.rto = TURN_RTO_MS;
+		tx.maxSends = TURN_MAX_SENDS;
+		if (!stun_new_tid(tx.tid) || !ice_tx_send(ice, &tx))
+			WLog_Print(ice->log, WLOG_DEBUG, "TURN %" PRIuz ": not freed", t);
+		WLog_Print(ice->log, WLOG_INFO, "TURN %" PRIuz ": not on the nominated pair, freed", t);
+	}
+}
+
 /* A ChannelBind failed: the channel may be gone at the relay. Data goes out in Send
  * indications, which only need the permission, and the nominated pair tries the same channel
  * number again later (a relay refuses another number for a peer that still has one). What still
@@ -1323,6 +1381,14 @@ static BOOL ice_turn_error(rdpIce* ice, iceTx* tx, const rdpStunMessage* msg, UI
 		           ADDR(&turn->server), ADDR(&alternate));
 		turn->server = alternate;
 		turn->haveKey = FALSE;
+		/* the gateway's anycast relays send REALM and NONCE with the 300: authenticate at the
+		 * alternate server right away, as Windows App does, and skip its 401 */
+		UINT16 nonceLength = 0;
+		if (stun_find_attr(msg, STUN_ATTR_NONCE, &nonceLength) &&
+		    ice_turn_take_nonce(ice, turn, msg))
+			WLog_Print(ice->log, WLOG_DEBUG,
+			           "TURN %" PRIuz ": the 300 carries a nonce, authenticating at once",
+			           tx->turn);
 		return ice_turn_allocate(ice, tx->turn);
 	}
 
@@ -1526,6 +1592,11 @@ WINPR_ATTR_NODISCARD
 static BOOL ice_nominate(rdpIce* ice, size_t base, size_t peer)
 {
 	const char* how = "nominated";
+	if ((base > 0) && (ice->turn[base - 1].state != TURN_STATE_READY))
+	{
+		WLog_Print(ice->log, WLOG_DEBUG, "a nomination through a freed relay, ignored");
+		return TRUE;
+	}
 	if (ice->nominated)
 	{
 		if ((ice->selectedBase == base) && (ice->selectedPeer == peer))
@@ -1544,6 +1615,7 @@ static BOOL ice_nominate(rdpIce* ice, size_t base, size_t peer)
 	}
 
 	ice->nominated = TRUE;
+	ice->nominatedAt = ice_now();
 	ice->selectedBase = base;
 	ice->selectedPeer = peer;
 	ice->rebindDue = 0;
@@ -1783,8 +1855,7 @@ static BOOL ice_tx_expired(rdpIce* ice, iceTx* tx)
 {
 	if (tx->sends < tx->maxSends)
 	{
-		if (tx->kind != ICE_TX_CHECK)
-			tx->rto *= 2;
+		tx->rto *= 2;
 		return ice_tx_send(ice, tx);
 	}
 
@@ -1912,6 +1983,9 @@ static BOOL ice_run_timers(rdpIce* ice)
 			ice_bind_channel(ice, t, ice->selectedPeer);
 	}
 
+	if (ice->nominated && !ice->relaysTrimmed && (now - ice->nominatedAt >= ICE_TRIM_RELAYS_MS))
+		ice_trim_relays(ice);
+
 	if (!ice->nominated && (now - ice->started > ICE_NOMINATION_TIMEOUT_MS))
 	{
 		WLog_Print(ice->log, WLOG_WARN, "the host did not nominate a pair in %u s (%s)",
@@ -2028,6 +2102,7 @@ BOOL ice_send(rdpIce* ice, const BYTE* data, size_t length)
 void ice_expire_timers(rdpIce* ice)
 {
 	WINPR_ASSERT(ice);
+	ice->nominatedAt = 0; /* the unused relays are freed too */
 	for (size_t t = 0; t < ice->turnCount; t++)
 	{
 		ice->turn[t].refreshDue = 0;

@@ -909,6 +909,202 @@ fail:
 	return rc;
 }
 
+/* Two relays, as the gateway hands out. Relay A is reached through a 300 that carries REALM
+ * and NONCE: the agent authenticates at the alternate server at once. Relay B's 401 has no
+ * REALM: the realm from the gateway's list, which arrives quoted, is used. The host nominates
+ * through relay A; once the timers are forced, relay B is freed (LIFETIME 0) and relay A kept. */
+static BOOL alloc_success(SOCKET sock, const struct sockaddr_in* to, const rdpStunMessage* msg,
+                          const struct sockaddr_in* relayed, const BYTE* key, BYTE* reply,
+                          size_t size)
+{
+	wStream sbuffer = { 0 };
+	wStream* s = Stream_StaticInit(&sbuffer, reply, size);
+	if (!stun_write_header(s, TURN_ALLOCATE_SUCCESS, msg->tid) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_RELAYED_ADDRESS,
+	                            (const struct sockaddr*)relayed) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_MAPPED_ADDRESS, (const struct sockaddr*)to) ||
+	    !stun_write_attr_u32(s, STUN_ATTR_LIFETIME, 600) ||
+	    !stun_write_integrity(s, key, TURN_LONG_TERM_KEY_LENGTH) || !stun_write_fingerprint(s))
+		return FALSE;
+	send_to(sock, to, reply, Stream_GetPosition(s));
+	return TRUE;
+}
+
+/* the next Allocate on sock that carries USERNAME, skipping retransmitted unauthenticated ones */
+static size_t expect_auth_allocate(rdpIce* ice, Delivered* d, SOCKET sock, BYTE* buffer,
+                                   size_t size, struct sockaddr_in* from, rdpStunMessage* msg)
+{
+	for (size_t i = 0; i < 32; i++)
+	{
+		const size_t length = expect(ice, d, sock, TURN_ALLOCATE_REQUEST, buffer, size, from, msg);
+		if (!length)
+			return 0;
+		if (stun_find_attr(msg, STUN_ATTR_USERNAME, &(UINT16){ 0 }))
+			return length;
+	}
+	return 0;
+}
+
+static BOOL test_two_relays(void)
+{
+	BOOL rc = FALSE;
+	rdpIce* ice = nullptr;
+	char* remote = nullptr;
+	char* servers = nullptr;
+	Delivered d = { 0 };
+	BYTE buffer[2048] = { 0 };
+	BYTE reply[2048] = { 0 };
+	BYTE key[TURN_LONG_TERM_KEY_LENGTH] = { 0 };
+	struct sockaddr_in hostAddr = { 0 };
+	struct sockaddr_in anycastAddr = { 0 };
+	struct sockaddr_in relayAAddr = { 0 };
+	struct sockaddr_in relayBAddr = { 0 };
+	struct sockaddr_in from = { 0 };
+	rdpStunMessage msg = { 0 };
+	wStream sbuffer = { 0 };
+	wStream* s = nullptr;
+	size_t length = 0;
+	SOCKET host = open_socket(&hostAddr);
+	SOCKET anycast = open_socket(&anycastAddr);
+	SOCKET relayA = open_socket(&relayAAddr);
+	SOCKET relayB = open_socket(&relayBAddr);
+	if ((host == INVALID_SOCKET) || (anycast == INVALID_SOCKET) || (relayA == INVALID_SOCKET) ||
+	    (relayB == INVALID_SOCKET))
+		FAIL("sockets");
+	if (!stun_long_term_key(TURN_USER, TURN_REALM, TURN_PASSWORD, key))
+		FAIL("key");
+
+	remote = remote_description(&hostAddr);
+	size_t serversLength = 0;
+	(void)winpr_asprintf(
+	    &servers, &serversLength,
+	    "{\"turnServers\":["
+	    "{\"url\":{\"secure\":false,\"host\":\"127.0.0.1\",\"port\":%u,\"transport\":null},"
+	    "\"username\":\"" TURN_USER "\",\"password\":\"" TURN_PASSWORD "\","
+	    "\"realm\":\"\\\"" TURN_REALM "\\\"\"},"
+	    "{\"url\":{\"secure\":false,\"host\":\"127.0.0.1\",\"port\":%u,\"transport\":null},"
+	    "\"username\":\"" TURN_USER "\",\"password\":\"" TURN_PASSWORD "\","
+	    "\"realm\":\"\\\"" TURN_REALM "\\\"\"}]}",
+	    ntohs(anycastAddr.sin_port), ntohs(relayBAddr.sin_port));
+	ice = ice_new(WLog_Get("test.ice"), servers, remote, strlen(remote));
+	if (!ice || !ice_start(ice))
+		FAIL("ice_new/ice_start");
+
+	/* relay A: a 300 with REALM and NONCE, then straight to an authenticated Allocate */
+	length = expect(ice, &d, anycast, TURN_ALLOCATE_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length)
+		FAIL("no Allocate at the anycast server");
+	const struct sockaddr_in agentAddr = from;
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_ALLOCATE_ERROR, msg.tid) ||
+	    !stun_write_error_code(s, 300, "Try Alternate") ||
+	    !write_plain_address(s, STUN_ATTR_ALTERNATE_SERVER, &relayAAddr) ||
+	    !stun_write_attr(s, STUN_ATTR_REALM, TURN_REALM, strlen(TURN_REALM)) ||
+	    !stun_write_attr(s, STUN_ATTR_NONCE, TURN_NONCE, strlen(TURN_NONCE)) || !stun_write_end(s))
+		FAIL("300");
+	send_to(anycast, &agentAddr, reply, Stream_GetPosition(s));
+	length = expect(ice, &d, relayA, TURN_ALLOCATE_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length || !stun_find_attr(&msg, STUN_ATTR_USERNAME, &(UINT16){ 0 }) ||
+	    !stun_check_integrity(&msg, key, sizeof(key)))
+		FAIL("the first Allocate at the alternate server is not authenticated");
+	struct sockaddr_in relayedA = relayAAddr;
+	relayedA.sin_port = htons(40000);
+	if (!alloc_success(relayA, &agentAddr, &msg, &relayedA, key, reply, sizeof(reply)))
+		FAIL("Allocate success A");
+
+	/* relay B: a 401 without REALM; the key needs the gateway's realm without its quotes */
+	length = expect(ice, &d, relayB, TURN_ALLOCATE_REQUEST, buffer, sizeof(buffer), &from, &msg);
+	if (!length)
+		FAIL("no Allocate at relay B");
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!stun_write_header(s, TURN_ALLOCATE_ERROR, msg.tid) ||
+	    !stun_write_error_code(s, 401, "Unauthorized") ||
+	    !stun_write_attr(s, STUN_ATTR_NONCE, TURN_NONCE, strlen(TURN_NONCE)) || !stun_write_end(s))
+		FAIL("401");
+	send_to(relayB, &agentAddr, reply, Stream_GetPosition(s));
+	length = expect_auth_allocate(ice, &d, relayB, buffer, sizeof(buffer), &from, &msg);
+	if (!length || !stun_check_integrity(&msg, key, sizeof(key)))
+		FAIL("relay B: no Allocate keyed with the unquoted realm");
+	struct sockaddr_in relayedB = relayBAddr;
+	relayedB.sin_port = htons(40001);
+	if (!alloc_success(relayB, &agentAddr, &msg, &relayedB, key, reply, sizeof(reply)))
+		FAIL("Allocate success B");
+
+	if (!wait_description(ice, &d, &length))
+		FAIL("description");
+
+	/* the host nominates through relay A, from its NAT */
+	struct sockaddr_in hostNat = hostAddr;
+	hostNat.sin_port = htons(55556);
+	BYTE checkBuffer[512] = { 0 };
+	BYTE tid[STUN_TID_LENGTH] = { 0 };
+	const size_t checkLength = host_check(ice, checkBuffer, sizeof(checkBuffer), tid, TRUE, FALSE);
+	BYTE dataTid[STUN_TID_LENGTH] = { 0 };
+	s = Stream_StaticInit(&sbuffer, reply, sizeof(reply));
+	if (!checkLength || !stun_new_tid(dataTid) ||
+	    !stun_write_header(s, TURN_DATA_INDICATION, dataTid) ||
+	    !stun_write_xor_address(s, STUN_ATTR_XOR_PEER_ADDRESS, (struct sockaddr*)&hostNat) ||
+	    !stun_write_attr(s, STUN_ATTR_DATA, checkBuffer, checkLength) || !stun_write_end(s))
+		FAIL("Data indication");
+	send_to(relayA, &agentAddr, reply, Stream_GetPosition(s));
+	for (const UINT64 end = GetTickCount64() + 2000;
+	     !ice_is_nominated(ice) && (GetTickCount64() < end);)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		Sleep(2);
+	}
+	if (!ice_is_nominated(ice))
+		FAIL("not nominated through relay A");
+
+	/* relay B is freed, relay A is not */
+	ice_expire_timers(ice);
+	BOOL freed = FALSE;
+	for (size_t i = 0; (i < 16) && !freed; i++)
+	{
+		length = expect(ice, &d, relayB, TURN_REFRESH_REQUEST, buffer, sizeof(buffer), &from, &msg);
+		if (!length)
+			break;
+		UINT32 lifetime = 1;
+		freed = stun_get_attr_u32(&msg, STUN_ATTR_LIFETIME, &lifetime) && (lifetime == 0) &&
+		        stun_check_integrity(&msg, key, sizeof(key));
+	}
+	if (!freed)
+		FAIL("relay B, not on the nominated pair, was not freed");
+	for (const UINT64 end = GetTickCount64() + 300; GetTickCount64() < end;)
+	{
+		if (!ice_check(ice, deliver, &d))
+			FAIL("ice_check");
+		int fromLength = (int)sizeof(from);
+		const int got = _recvfrom(relayA, (char*)buffer, (int)sizeof(buffer), 0,
+		                          (struct sockaddr*)&from, &fromLength);
+		UINT32 lifetime = 1;
+		if ((got > 0) && stun_parse(&msg, buffer, (size_t)got) &&
+		    (msg.type == TURN_REFRESH_REQUEST) &&
+		    stun_get_attr_u32(&msg, STUN_ATTR_LIFETIME, &lifetime) && (lifetime == 0))
+			FAIL("relay A, on the nominated pair, was freed");
+		Sleep(2);
+	}
+	if (!ice_send(ice, (const BYTE*)"after trim", 10) ||
+	    !expect_send_indication(ice, &d, relayA, "after trim", buffer, sizeof(buffer)))
+		FAIL("no data through relay A after relay B was freed");
+
+	rc = TRUE;
+fail:
+	ice_free(ice);
+	free(remote);
+	free(servers);
+	if (host != INVALID_SOCKET)
+		closesocket(host);
+	if (anycast != INVALID_SOCKET)
+		closesocket(anycast);
+	if (relayA != INVALID_SOCKET)
+		closesocket(relayA);
+	if (relayB != INVALID_SOCKET)
+		closesocket(relayB);
+	return rc;
+}
+
 /* RFC 7065: relays that are not plain UDP are skipped. RFC 8489 6.3.3: an Allocate success
  * with an unknown comprehension-required attribute fails the relay. */
 static BOOL test_turn_refused(void)
@@ -1029,6 +1225,8 @@ int TestIce(int argc, char* argv[])
 	if (!test_turn(TRUE))
 		return -1;
 	if (!test_turn_refused())
+		return -1;
+	if (!test_two_relays())
 		return -1;
 	return 0;
 }
