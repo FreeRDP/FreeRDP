@@ -47,8 +47,6 @@
 
 #define GFXTAG CHANNELS_TAG("rdpgfx.client")
 
-#define RDPGFX_NUMBER_CAPSETS 0x100
-
 /* What a codec's decoder reported, for each codec ID */
 enum
 {
@@ -595,7 +593,10 @@ static UINT rdpgfx_send_supported_caps(GENERIC_CHANNEL_CALLBACK* callback)
 		capsSet->flags = caps10Flags;
 	}
 
-	if (!rdpgfx_is_capability_filtered(gfx, RDPGFX_CAPVERSION_101))
+	/* [MS-RDPEGFX] 2.2.3.4 RDPGFX_CAPSET_VERSION101 has no flags, so it cannot limit the cache
+	 * to 16 MB. Do not offer it if we want a small cache. */
+	if (!freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache) &&
+	    !rdpgfx_is_capability_filtered(gfx, RDPGFX_CAPVERSION_101))
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(&pdu, ARRAYSIZE(capsSets));
 		if (!capsSet)
@@ -803,7 +804,47 @@ static UINT rdpgfx_send_supported_caps(GENERIC_CHANNEL_CALLBACK* callback)
 	}
 #endif
 
+	gfx->AdvertisedCapsCount = pdu.capsSetCount;
+	for (UINT16 x = 0; x < pdu.capsSetCount; x++)
+		gfx->AdvertisedCaps[x] = capsSets[x];
+
 	return IFCALLRESULT(ERROR_BAD_CONFIGURATION, context->CapsAdvertise, context, &pdu);
+}
+
+/** @brief [MS-RDPEGFX] 2.2.3.1, 2.2.3.2 and 2.2.3.6: does the capability set limit the bitmap
+ * cache to 16 MB? */
+static BOOL rdpgfx_caps_small_cache(const RDPGFX_CAPSET* capsSet)
+{
+	WINPR_ASSERT(capsSet);
+
+	switch (capsSet->version)
+	{
+		case RDPGFX_CAPVERSION_8:
+		case RDPGFX_CAPVERSION_81:
+			return (capsSet->flags &
+			        (RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_THINCLIENT)) != 0;
+		case RDPGFX_CAPVERSION_101:
+			return FALSE;
+		case RDPGFX_CAPVERSION_103:
+			return TRUE;
+		default:
+			return (capsSet->flags &
+			        (RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_AVC_THINCLIENT)) != 0;
+	}
+}
+
+/** @brief The capability set that we advertised with the version, or nullptr. */
+static const RDPGFX_CAPSET* rdpgfx_advertised_caps(const RDPGFX_PLUGIN* gfx, UINT32 version)
+{
+	WINPR_ASSERT(gfx);
+
+	for (UINT16 x = 0; x < gfx->AdvertisedCapsCount; x++)
+	{
+		const RDPGFX_CAPSET* capsSet = &gfx->AdvertisedCaps[x];
+		if (capsSet->version == version)
+			return capsSet;
+	}
+	return nullptr;
 }
 
 /**
@@ -845,9 +886,14 @@ static UINT rdpgfx_recv_caps_confirm_pdu(GENERIC_CHANNEL_CALLBACK* callback, wSt
 	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxSmallCache);
 	const BOOL thinclient =
 	    freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxThinClient);
-	if (smallcache || thinclient)
+	/* [MS-RDPEGFX] 2.2.2.19 the server confirms one of our capability sets. Refuse the confirm
+	 * only if our set limits the cache to 16 MB and the confirmed set does not. */
+	const RDPGFX_CAPSET* advertised = rdpgfx_advertised_caps(gfx, capsSet.version);
+	const BOOL wanted =
+	    advertised ? rdpgfx_caps_small_cache(advertised) : (smallcache || thinclient);
+	if (wanted)
 	{
-		if ((capsSet.flags & (RDPGFX_CAPS_FLAG_SMALL_CACHE | RDPGFX_CAPS_FLAG_AVC_THINCLIENT)) == 0)
+		if (!rdpgfx_caps_small_cache(&capsSet))
 		{
 			char buffer[128] = WINPR_C_ARRAY_INIT;
 			WLog_Print(gfx->base.log, WLOG_ERROR,
@@ -2740,8 +2786,11 @@ static UINT rdpgfx_recv_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStream* data)
 
 		case RDPGFX_CMDID_CAPSCONFIRM:
 			if ((error = rdpgfx_recv_caps_confirm_pdu(callback, s)))
+			{
 				WLog_Print(gfx->base.log, WLOG_ERROR,
 				           "rdpgfx_recv_caps_confirm_pdu failed with error %" PRIu32 "!", error);
+				break;
+			}
 
 			if ((error = rdpgfx_send_cache_offer(gfx)))
 				WLog_Print(gfx->base.log, WLOG_ERROR,

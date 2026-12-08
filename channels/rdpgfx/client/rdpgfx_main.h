@@ -34,6 +34,8 @@
 #include <freerdp/cache/persistent.h>
 #include <freerdp/freerdp.h>
 
+#define RDPGFX_NUMBER_CAPSETS 0x100
+
 typedef struct
 {
 	GENERIC_DYNVC_PLUGIN base;
@@ -53,6 +55,8 @@ typedef struct
 
 	rdpContext* rdpcontext;
 
+	RDPGFX_CAPSET AdvertisedCaps[RDPGFX_NUMBER_CAPSETS];
+	UINT16 AdvertisedCapsCount;
 	RDPGFX_CAPSET ConnectionCaps;
 	RdpgfxClientContext* context;
 	BOOL allowedCodecs[RDPGFX_CODECID_MAX + 1];
