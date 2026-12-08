@@ -52,20 +52,9 @@ static double cJSON_GetNumberValue(const cJSON* prop)
 
 	if (!cJSON_IsNumber(prop))
 		return NAN;
-	char* val = cJSON_GetStringValue(prop);
-	if (!val)
-		return NAN;
-
-	errno = 0;
-	char* endptr = nullptr;
-	double dval = strtod(val, &endptr);
-	if (val == endptr)
-		return NAN;
-	if (endptr != nullptr)
-		return NAN;
-	if (errno != 0)
-		return NAN;
-	return dval;
+	/* cJSON_GetStringValue() returns NULL for numbers, so use the value that
+	 * cJSON already parsed instead of trying to re-parse a string. */
+	return prop->valuedouble;
 
 #ifdef COMPAT_NAN_UNDEF
 #undef NAN
