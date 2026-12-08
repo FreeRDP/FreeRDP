@@ -32,6 +32,10 @@
 
 #define TAG FREERDP_TAG("codec")
 
+/* Multipart streams may declare up to 4 GiB of output. Bound the memory a
+ * single decompression operation may allocate before reassembly starts. */
+#define ZGFX_DECOMPRESSED_SIZE_LIMIT (64ull * 1024ull * 1024ull)
+
 /**
  * RDP8 Compressor Limits:
  *
@@ -485,6 +489,13 @@ int zgfx_decompress(ZGFX_CONTEXT* WINPR_RESTRICT zgfx, const BYTE* WINPR_RESTRIC
 
 		Stream_Read_UINT16(stream, segmentCount);     /* segmentCount (2 bytes) */
 		Stream_Read_UINT32(stream, uncompressedSize); /* uncompressedSize (4 bytes) */
+
+		if (uncompressedSize > ZGFX_DECOMPRESSED_SIZE_LIMIT)
+		{
+			WLog_ERR(TAG, "multipart uncompressed size %" PRIu32 " exceeds the 64 MiB limit",
+			         uncompressedSize);
+			goto fail;
+		}
 
 		for (segmentNumber = 0; segmentNumber < segmentCount; segmentNumber++)
 		{

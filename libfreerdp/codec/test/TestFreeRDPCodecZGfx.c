@@ -1,4 +1,5 @@
 #include <winpr/crt.h>
+#include <winpr/endian.h>
 #include <winpr/print.h>
 #include <winpr/bitstream.h>
 
@@ -376,6 +377,138 @@ static UINT32 zgfx_test_random(UINT32* state)
 	return *state;
 }
 
+#define ZGFX_TEST_SEGMENT_OUTPUT 65535u
+#define ZGFX_TEST_DECOMPRESSED_LIMIT (64ull * 1024ull * 1024ull)
+
+WINPR_ATTR_NODISCARD
+static BYTE* zgfx_test_multipart_packet(const BYTE* segment, UINT32 segmentSize,
+                                        UINT16 segmentCount, UINT32 uncompressedSize,
+                                        UINT32* packetSize)
+{
+	const size_t size = 7ull + segmentCount * (4ull + segmentSize);
+	size_t pos = 7;
+	BYTE* packet = nullptr;
+
+	if ((size > UINT32_MAX) || !packetSize)
+		return nullptr;
+
+	packet = (BYTE*)malloc(size);
+	if (!packet)
+		return nullptr;
+
+	packet[0] = ZGFX_SEGMENTED_MULTIPART;
+	winpr_Data_Write_UINT16(&packet[1], segmentCount);
+	winpr_Data_Write_UINT32(&packet[3], uncompressedSize);
+
+	for (UINT16 part = 0; part < segmentCount; part++)
+	{
+		winpr_Data_Write_UINT32(&packet[pos], segmentSize);
+		pos += 4;
+		CopyMemory(&packet[pos], segment, segmentSize);
+		pos += segmentSize;
+	}
+
+	if (pos != size)
+	{
+		free(packet);
+		return nullptr;
+	}
+
+	*packetSize = (UINT32)size;
+	return packet;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL zgfx_test_is_zero_fill(const BYTE* data, UINT32 size)
+{
+	for (UINT32 x = 0; x < size; x++)
+	{
+		if (data[x] != 0)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static int test_ZGfxDecompressedSizeLimit(void)
+{
+	int rc = -1;
+	UINT32 flags = 0;
+	UINT32 compressedSize = 0;
+	UINT32 smallPacketSize = 0;
+	UINT32 overPacketSize = 0;
+	UINT32 outputSize = 0;
+	BYTE* zeroSegment = nullptr;
+	BYTE* compressed = nullptr;
+	BYTE* smallPacket = nullptr;
+	BYTE* overPacket = nullptr;
+	BYTE* output = nullptr;
+	ZGFX_CONTEXT* compressor = zgfx_context_new(TRUE);
+	ZGFX_CONTEXT* decompressor = zgfx_context_new(FALSE);
+
+	if (!compressor || !decompressor)
+		goto fail;
+
+	zeroSegment = (BYTE*)calloc(ZGFX_TEST_SEGMENT_OUTPUT, 1);
+	if (!zeroSegment)
+		goto fail;
+
+	if (zgfx_compress(compressor, zeroSegment, ZGFX_TEST_SEGMENT_OUTPUT, &compressed,
+	                  &compressedSize, &flags) < 0)
+		goto fail;
+
+	if ((compressedSize < 2) || (compressed[0] != ZGFX_SEGMENTED_SINGLE))
+		goto fail;
+
+	const BYTE* segment = &compressed[1];
+	const UINT32 segmentSize = compressedSize - 1;
+	const UINT16 smallSegments = 2;
+	const UINT32 smallSize = smallSegments * ZGFX_TEST_SEGMENT_OUTPUT;
+
+	smallPacket = zgfx_test_multipart_packet(segment, segmentSize, smallSegments, smallSize,
+	                                         &smallPacketSize);
+	if (!smallPacket)
+		goto fail;
+
+	if (zgfx_decompress(decompressor, smallPacket, smallPacketSize, &output, &outputSize, flags) <
+	    0)
+		goto fail;
+
+	if ((outputSize != smallSize) || !zgfx_test_is_zero_fill(output, outputSize))
+		goto fail;
+
+	free(output);
+	output = nullptr;
+	outputSize = 0;
+
+	const UINT16 overSegments =
+	    (UINT16)(ZGFX_TEST_DECOMPRESSED_LIMIT / ZGFX_TEST_SEGMENT_OUTPUT + 1u);
+	const UINT32 overSize = (UINT32)(overSegments * 1ull * ZGFX_TEST_SEGMENT_OUTPUT);
+
+	overPacket =
+	    zgfx_test_multipart_packet(segment, segmentSize, overSegments, overSize, &overPacketSize);
+	if (!overPacket)
+		goto fail;
+
+	if (zgfx_decompress(decompressor, overPacket, overPacketSize, &output, &outputSize, flags) >= 0)
+	{
+		printf("test_ZGfxDecompressedSizeLimit: accepted %" PRIu32 " decompressed bytes\n",
+		       overSize);
+		goto fail;
+	}
+
+	rc = 0;
+fail:
+	free(output);
+	free(overPacket);
+	free(smallPacket);
+	free(compressed);
+	free(zeroSegment);
+	zgfx_context_free(decompressor);
+	zgfx_context_free(compressor);
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static int test_ZGfxRoundtripPatterns(void)
 {
@@ -581,6 +714,9 @@ int TestFreeRDPCodecZGfx(int argc, char* argv[])
 		return -1;
 
 	if (test_ZGfxCompressSpecExample1() < 0)
+		return -1;
+
+	if (test_ZGfxDecompressedSizeLimit() < 0)
 		return -1;
 
 	if (test_ZGfxRoundtripPatterns() < 0)
