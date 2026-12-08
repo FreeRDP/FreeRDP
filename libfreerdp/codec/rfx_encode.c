@@ -25,7 +25,6 @@
 #include <string.h>
 
 #include <winpr/crt.h>
-#include <winpr/collections.h>
 
 #include <freerdp/primitives.h>
 
@@ -237,9 +236,7 @@ static BOOL rfx_encode_component(RFX_CONTEXT* WINPR_RESTRICT context,
 {
 	BOOL res = FALSE;
 	int rc = -1;
-	INT16* dwt_buffer = BufferPool_Take(context->priv->BufferPool, -1); /* dwt_buffer */
-	if (!dwt_buffer)
-		return FALSE;
+	DECLSPEC_ALIGN(16) INT16 dwt_buffer[64 * 64]; /* dwt_buffer */
 
 	PROFILER_ENTER(context->priv->prof_rfx_encode_component)
 	PROFILER_ENTER(context->priv->prof_rfx_dwt_2d_encode)
@@ -263,8 +260,6 @@ static BOOL rfx_encode_component(RFX_CONTEXT* WINPR_RESTRICT context,
 	res = TRUE;
 
 fail:
-	BufferPool_Return(context->priv->BufferPool, dwt_buffer);
-
 	*size = WINPR_ASSERTING_INT_CAST(uint32_t, rc);
 	return res;
 }
@@ -283,9 +278,7 @@ BOOL rfx_encode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, RFX_TILE* WINPR_RESTRIC
 	primitives_t* prims = primitives_get();
 	static const prim_size_t roi_64x64 = { 64, 64 };
 
-	BYTE* pBuffer = (BYTE*)BufferPool_Take(context->priv->BufferPool, -1);
-	if (!pBuffer)
-		return FALSE;
+	DECLSPEC_ALIGN(16) BYTE pBuffer[(8192 + 32) * 3];
 
 	uint32_t YLen = CbLen = CrLen = 0;
 	UINT32* YQuant = context->quants + (NR_QUANT_VALUES * tile->quantIdxY);
@@ -335,7 +328,5 @@ BOOL rfx_encode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, RFX_TILE* WINPR_RESTRIC
 
 fail:
 	PROFILER_EXIT(context->priv->prof_rfx_encode_rgb)
-	if (!BufferPool_Return(context->priv->BufferPool, pBuffer))
-		return FALSE;
 	return rc;
 }
