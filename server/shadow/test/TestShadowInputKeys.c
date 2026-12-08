@@ -10,8 +10,20 @@
 // NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../shadow_input.c"
 #undef TAG
+
+/* The encoder is outside this input state-machine fixture. Redirect the reset
+ * hook to a local stub: it is not exported by the Windows import library and a
+ * fixture client has no encoder instance to reset. */
+static int test_shadow_encoder_reset(rdpShadowEncoder* encoder)
+{
+	WINPR_UNUSED(encoder);
+	return 1;
+}
+
+#define shadow_encoder_reset test_shadow_encoder_reset
 // NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../shadow_encomsp.c"
+#undef shadow_encoder_reset
 
 #define MAX_EVENTS 32
 
