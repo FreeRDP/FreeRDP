@@ -1144,6 +1144,75 @@ static BOOL test_get_status_change_w_decode_response(void)
 	return test_get_status_change_decode_response_impl(SCARD_IOCTL_GETSTATUSCHANGEW);
 }
 
+WINPR_ATTR_MALLOC(Stream_Free, 1)
+static wStream* build_get_status_change_response_with_count(UINT32 cReaders, UINT32 elementCount)
+{
+	const size_t stateBytes = elementCount * sizeof(ReaderState_Return);
+	const size_t objectBufferLength = 16 + stateBytes;
+	const size_t outputBufferLength = SMARTCARD_COMMON_TYPE_HEADER_LENGTH +
+	                                  SMARTCARD_PRIVATE_TYPE_HEADER_LENGTH + objectBufferLength;
+	wStream* s = Stream_New(nullptr, 4 + outputBufferLength);
+	if (!s)
+		return nullptr;
+
+	Stream_Write_UINT32(s, WINPR_ASSERTING_INT_CAST(UINT32, outputBufferLength));
+	smartcard_pack_common_type_header(s);
+	smartcard_pack_private_type_header(s, WINPR_ASSERTING_INT_CAST(UINT32, objectBufferLength));
+	Stream_Write_INT32(s, SCARD_S_SUCCESS);
+	Stream_Write_UINT32(s, cReaders);
+	Stream_Write_UINT32(s, 0x00020000); /* rgReaderStatesNdrPtr */
+	Stream_Write_UINT32(s, elementCount);
+	Stream_Zero(s, stateBytes);
+
+	Stream_SealLength(s);
+	if (!Stream_SetPosition(s, 0))
+	{
+		Stream_Release(s);
+		return nullptr;
+	}
+	return s;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL test_get_status_change_decode_response_count_mismatch_impl(UINT32 ioControlCode,
+                                                                       UINT32 elementCount)
+{
+	const char* n = scard_get_ioctl_string(ioControlCode, TRUE);
+	WINPR_ASSERT(n);
+
+	wStream* s = build_get_status_change_response_with_count(10, elementCount);
+	if (!s)
+		return FALSE;
+
+	SMARTCARD_OPERATION opOut = WINPR_C_ARRAY_INIT;
+	const LONG status = smartcard_irp_device_control_decode_response(s, ioControlCode, &opOut);
+	Stream_Release(s);
+
+	if (status == SCARD_S_SUCCESS)
+	{
+		(void)fprintf(stderr,
+		              "%s: accepted cReaders=10 with only %" PRIu32 " NDR elements\n",
+		              n, elementCount);
+		smartcard_operation_free(&opOut, FALSE);
+		return FALSE;
+	}
+
+	smartcard_operation_free(&opOut, FALSE);
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL test_get_status_change_decode_response_count_mismatch(void)
+{
+	if (!test_get_status_change_decode_response_count_mismatch_impl(SCARD_IOCTL_GETSTATUSCHANGEA,
+	                                                               0))
+		return FALSE;
+	if (!test_get_status_change_decode_response_count_mismatch_impl(SCARD_IOCTL_GETSTATUSCHANGEA,
+	                                                               1))
+		return FALSE;
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL test_cancel_decode_response(void)
 {
@@ -1496,6 +1565,8 @@ static BOOL test_decode_responses(void)
 	if (!test_get_status_change_a_decode_response())
 		success = FALSE;
 	if (!test_get_status_change_w_decode_response())
+		success = FALSE;
+	if (!test_get_status_change_decode_response_count_mismatch())
 		success = FALSE;
 	if (!test_cancel_decode_response())
 		success = FALSE;

@@ -5216,7 +5216,7 @@ LONG smartcard_unpack_get_status_change_return(wStream* s, GetStatusChange_Retur
 	if (ndrPtr)
 	{
 		LONG status =
-		    smartcard_ndr_read_state(log, s, &ret->rgReaderStates, ret->cReaders, NDR_PTR_SIMPLE);
+		    smartcard_ndr_read_state(log, s, &ret->rgReaderStates, cReaders, NDR_PTR_SIMPLE);
 		if (status != SCARD_S_SUCCESS)
 			return status;
 		ret->cReaders = cReaders;
