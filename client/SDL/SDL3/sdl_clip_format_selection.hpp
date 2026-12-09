@@ -75,6 +75,18 @@ namespace sdl_clip_format_selection
 		return 0;
 	}
 
+	/* Windows OLE exposes file copies as a pair of clipboard formats. Advertise both when a
+	 * native file copy is present; FileContents is required by Windows shells even though the
+	 * payload itself is transferred with cliprdr file-contents PDUs. */
+	inline void appendWindowsFileFormats(std::vector<std::string>& names, bool filesPresent,
+	                                     bool filesAlreadyAdvertised)
+	{
+		if (!filesPresent || filesAlreadyAdvertised)
+			return;
+		names.emplace_back("FileGroupDescriptorW");
+		names.emplace_back("FileContents");
+	}
+
 	/* All text formats can be converted locally. Prefer Unicode for lossless conversion, but
 	 * never select a format the server did not announce. */
 	[[nodiscard]] inline uint32_t textFormat(const std::vector<CliprdrFormat>& formats)

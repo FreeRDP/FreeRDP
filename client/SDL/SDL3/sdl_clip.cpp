@@ -310,7 +310,12 @@ bool sdlClip::contains(const char** mime_types, Sint32 count)
 
 bool sdlClip::ownsClipboard() const
 {
-	return hasMime(localMimeTypes(), _mime_uuid.c_str());
+	if (hasMime(localMimeTypes(), _mime_uuid.c_str()))
+		return true;
+
+	/* The Windows OLE clipboard can not report the private MIME type through SDL. Ask the
+	 * native file backend whether the current clipboard is this session's offer. */
+	return cliprdr_file_context_owns_local_clipboard(_file);
 }
 
 bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
@@ -402,6 +407,15 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 	std::vector<std::string> clientFormatNames;
 	std::vector<CLIPRDR_FORMAT> clientFormats;
 
+#if defined(_WIN32)
+	/* SDL's Windows clipboard backend does not report CF_HDROP as a MIME type. The native
+	 * file backend reads it directly; the actual URI list is read again when the server
+	 * requests FileGroupDescriptorW. */
+	size_t nativeFilesSize = 0;
+	std::shared_ptr<void> nativeFiles(
+	    cliprdr_file_context_get_local_uri_list(_file, &nativeFilesSize), free);
+#endif
+
 	const char** clipboard_mime_formats = mime_types;
 
 	WLog_Print(_log, WLOG_TRACE, "SDL has %" PRIuz " formats", nformats);
@@ -470,6 +484,11 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 			}
 		}
 	}
+
+#if defined(_WIN32)
+	sdl_clip_format_selection::appendWindowsFileFormats(clientFormatNames, nativeFiles != nullptr,
+	                                                    filePushed);
+#endif
 
 	std::sort(clientFormatNames.begin(), clientFormatNames.end());
 	clientFormatNames.erase(std::unique(clientFormatNames.begin(), clientFormatNames.end()),

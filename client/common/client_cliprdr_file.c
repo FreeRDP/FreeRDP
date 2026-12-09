@@ -68,6 +68,12 @@
 #include "client_cliprdr_file_apple.h"
 #endif
 
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+#include <freerdp/utils/cliprdr_utils.h>
+
+#include "client_cliprdr_file_win32.h"
+#endif
+
 #define NO_CLIP_DATA_ID (UINT64_C(1) << 32)
 #define WIN32_FILETIME_TO_UNIX_EPOCH INT64_C(11644473600)
 
@@ -202,6 +208,10 @@ struct cliprdr_file_context
 	BOOL apple_contents_success;
 	BYTE* apple_contents_data;
 	UINT32 apple_contents_size;
+#endif
+
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+	CliprdrFileWin32Transfer* win32_transfer;
 #endif
 
 	/* File clipping */
@@ -690,6 +700,9 @@ UINT cliprdr_file_context_notify_new_server_format_list(CliprdrFileContext* file
 #if defined(WITH_CLIPRDR_FILE_APPLE)
 	apple_new_generation(file_context);
 #endif
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+	cliprdr_file_win32_transfer_new_generation(file_context->win32_transfer);
+#endif
 	return rc;
 }
 
@@ -700,6 +713,9 @@ UINT cliprdr_file_context_notify_new_client_format_list(CliprdrFileContext* file
 
 #if defined(WITH_CLIPRDR_FILE_APPLE)
 	apple_new_generation(file_context);
+#endif
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+	cliprdr_file_win32_transfer_new_generation(file_context->win32_transfer);
 #endif
 #if defined(WITH_FUSE)
 	if (!clear_no_cdi_entry(file_context))
@@ -2251,6 +2267,18 @@ static UINT cliprdr_file_context_server_file_contents_request(
 	return CHANNEL_RC_OK;
 }
 
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+static UINT
+cliprdr_file_context_win32_contents_response(CliprdrClientContext* cliprdr_context,
+                                             const CLIPRDR_FILE_CONTENTS_RESPONSE* response)
+{
+	WINPR_ASSERT(cliprdr_context);
+	CliprdrFileContext* file = cliprdr_context->custom;
+	WINPR_ASSERT(file);
+	return cliprdr_file_win32_transfer_contents_response(file->win32_transfer, response);
+}
+#endif
+
 BOOL cliprdr_file_context_init(CliprdrFileContext* file, CliprdrClientContext* cliprdr)
 {
 	WINPR_ASSERT(file);
@@ -2272,6 +2300,15 @@ BOOL cliprdr_file_context_init(CliprdrFileContext* file, CliprdrClientContext* c
 	EnterCriticalSection(&file->apple_lock);
 	file->apple_cancelled = FALSE;
 	LeaveCriticalSection(&file->apple_lock);
+	return TRUE;
+#elif defined(WITH_CLIPRDR_FILE_WIN32)
+	if (!file->win32_transfer)
+		file->win32_transfer = cliprdr_file_win32_transfer_new();
+	if (!file->win32_transfer)
+		return FALSE;
+	if (!cliprdr_file_win32_transfer_attach(file->win32_transfer, cliprdr))
+		return FALSE;
+	cliprdr->ServerFileContentsResponse = cliprdr_file_context_win32_contents_response;
 	return TRUE;
 #else
 	return TRUE;
@@ -2315,6 +2352,15 @@ BOOL cliprdr_file_context_uninit(CliprdrFileContext* file, CliprdrClientContext*
 	apple_cancel_downloads(file);
 	cliprdr_file_apple_detach();
 #endif
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+	/* Clipboard readers use the channel: fail current and later requests, wait for the
+	 * current one, then drop this session's transfer state. Readers keeping the OLE object
+	 * hold their own reference and fail cleanly. */
+	cliprdr_file_win32_release_clipboard(file->win32_transfer);
+	cliprdr_file_win32_transfer_detach(file->win32_transfer);
+	cliprdr_file_win32_transfer_free(file->win32_transfer);
+	file->win32_transfer = nullptr;
+#endif
 
 	HashTable_Clear(file->local_streams);
 
@@ -2323,7 +2369,7 @@ BOOL cliprdr_file_context_uninit(CliprdrFileContext* file, CliprdrClientContext*
 
 	if (cliprdr)
 	{
-#if defined(WITH_FUSE) || defined(WITH_CLIPRDR_FILE_APPLE)
+#if defined(WITH_FUSE) || defined(WITH_CLIPRDR_FILE_APPLE) || defined(WITH_CLIPRDR_FILE_WIN32)
 		cliprdr->ServerFileContentsResponse = nullptr;
 #endif
 	}
@@ -2694,6 +2740,17 @@ fail:
 	HashTable_Unlock(file_context->inode_table);
 	free(files);
 	return rc;
+#elif defined(WITH_CLIPRDR_FILE_WIN32)
+	/* The OLE backend keeps the packed list it was offered with; no mounted or extracted
+	 * local copy needs to be updated here. Validate the list once, so malformed server data
+	 * is still rejected at this common boundary. */
+	FILEDESCRIPTORW* files = nullptr;
+	UINT32 count = 0;
+	if (size > UINT32_MAX)
+		return FALSE;
+	const UINT rc = cliprdr_parse_file_list(data, (UINT32)size, &files, &count);
+	free(files);
+	return rc == 0;
 #else
 	return FALSE;
 #endif
@@ -2773,6 +2830,15 @@ void cliprdr_file_context_free(CliprdrFileContext* file)
 	{
 		(void)CloseHandle(file->apple_contents_event);
 		DeleteCriticalSection(&file->apple_lock);
+	}
+#endif
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+	if (file->win32_transfer)
+	{
+		cliprdr_file_win32_release_clipboard(file->win32_transfer);
+		cliprdr_file_win32_transfer_detach(file->win32_transfer);
+		cliprdr_file_win32_transfer_free(file->win32_transfer);
+		file->win32_transfer = nullptr;
 	}
 #endif
 	HashTable_Free(file->local_streams);
@@ -2988,6 +3054,15 @@ static BOOL cliprdr_local_stream_update(CliprdrLocalStream* stream, const char* 
 		dname = winpr_str_url_decode(cname, nlen);
 		if (!dname)
 			goto fail;
+#if defined(_WIN32)
+		/* file:///C:/path is represented as /C:/path by the generic scheme stripping
+		 * above. Windows paths need the drive letter at the start. */
+		if ((strnlen(dname, nlen + 1) > 3) && (dname[0] == '/') &&
+		    (((dname[1] >= 'A') && (dname[1] <= 'Z')) ||
+		     ((dname[1] >= 'a') && (dname[1] <= 'z'))) &&
+		    (dname[2] == ':') && (dname[3] == '/'))
+			memmove(dname, dname + 1, strlen(dname));
+#endif
 		if (!append_entry(stream, dname))
 			goto fail;
 
@@ -3274,6 +3349,9 @@ BOOL cliprdr_file_context_has_local_support(CliprdrFileContext* file)
 #if defined(WITH_FUSE)
 	WINPR_ASSERT(file);
 	return InterlockedCompareExchange(&file->fuse_failed, 0, 0) == 0;
+#elif defined(WITH_CLIPRDR_FILE_WIN32)
+	WINPR_ASSERT(file);
+	return file->win32_transfer != nullptr;
 #else
 	WINPR_UNUSED(file);
 	return FALSE;
@@ -3315,6 +3393,29 @@ BOOL cliprdr_file_context_set_local_clipboard_data(CliprdrFileContext* file,
 		return FALSE;
 
 	return apple_offer_server_files(file, generation, data, size, mime_types, count, fkt, userdata);
+#elif defined(WITH_CLIPRDR_FILE_WIN32)
+	if (!file->context || !file->win32_transfer)
+		return FALSE;
+
+	BOOL files = FALSE;
+	for (size_t x = 0; x < count; x++)
+	{
+		if (mime_types[x] && (strcmp(mime_types[x], "text/uri-list") == 0))
+			files = TRUE;
+	}
+	if (!files)
+		return FALSE;
+
+	/* Only the file list is fetched now. CFSTR_FILECONTENTS stays a lazy IDataObject
+	 * stream and requests FILECONTENTS_RANGE only when a paste reads it. */
+	const UINT32 generation = cliprdr_file_win32_transfer_generation(file->win32_transfer);
+	size_t size = 0;
+	const void* data = fkt(userdata, "FileGroupDescriptorW", &size);
+	if (!data)
+		return FALSE;
+
+	return cliprdr_file_win32_offer(file->win32_transfer, generation, data, size, mime_types, count,
+	                                fkt, userdata);
 #else
 	WINPR_UNUSED(file);
 	WINPR_UNUSED(fkt);
@@ -3333,8 +3434,22 @@ char* cliprdr_file_context_get_local_uri_list(CliprdrFileContext* file, size_t* 
 	*size = 0;
 #if defined(WITH_CLIPRDR_FILE_APPLE)
 	return cliprdr_file_apple_get_uri_list(size);
+#elif defined(WITH_CLIPRDR_FILE_WIN32)
+	WINPR_UNUSED(file);
+	return cliprdr_file_win32_get_uri_list(size);
 #else
 	WINPR_UNUSED(file);
 	return nullptr;
+#endif
+}
+
+BOOL cliprdr_file_context_owns_local_clipboard(CliprdrFileContext* file)
+{
+#if defined(WITH_CLIPRDR_FILE_WIN32)
+	WINPR_ASSERT(file);
+	return file->win32_transfer && cliprdr_file_win32_owns_clipboard(file->win32_transfer);
+#else
+	WINPR_UNUSED(file);
+	return FALSE;
 #endif
 }
