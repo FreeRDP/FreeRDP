@@ -549,7 +549,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 			capsSet->flags |= RDPGFX_CAPS_FLAG_SMALL_CACHE;
 
 		if (freerdp_settings_get_bool(settings, FreeRDP_GfxH264) &&
-		    freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AVC420, FALSE))
+		    freerdp_codec_supported(context, FREERDP_CODEC_AVC420, FALSE))
 			capsSet->flags |= RDPGFX_CAPS_FLAG_AVC420_ENABLED;
 
 		/* [MS-RDPEGFX] 2.2.3.2 RDPGFX_CAPSET_VERSION81 does not allow both flags if no AVC420 is
@@ -570,7 +570,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	    freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444))
 	{
 		if (!freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444) ||
-		    !freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AVC444, FALSE))
+		    !freerdp_codec_supported(context, FREERDP_CODEC_AVC444, FALSE))
 			caps10Flags |= RDPGFX_CAPS_FLAG_AVC_DISABLED;
 	}
 
@@ -679,59 +679,56 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	}
 
 #if defined(WITH_GFX_AZURE)
-	if (freerdp_image_scaling_supported())
+	const UINT32 caps[] = { RDPGFX_CAPVERSION_111, RDPGFX_CAPVERSION_112, RDPGFX_CAPVERSION_113,
+		                    RDPGFX_CAPVERSION_115 };
+	const BOOL hevc = rdpgfx_hevc_enabled(gfx);
+	const BOOL hevc444 =
+	    hevc && freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxCodecHEVC444) &&
+	    freerdp_codec_supported(context, FREERDP_CODEC_HEVC_I444, FALSE);
+
+	for (size_t x = 0; x < ARRAYSIZE(caps); x++)
 	{
-		const UINT32 caps[] = { RDPGFX_CAPVERSION_111, RDPGFX_CAPVERSION_112, RDPGFX_CAPVERSION_113,
-			                    RDPGFX_CAPVERSION_115 };
-		const BOOL hevc = rdpgfx_hevc_enabled(gfx);
-		const BOOL hevc444 = hevc && freerdp_settings_get_bool(settings, FreeRDP_GfxCodecHEVC444) &&
-		                     freerdp_codec_supported(context, FREERDP_CODEC_HEVC_I444, FALSE);
+		const UINT32 cap = caps[x];
 
-		for (size_t x = 0; x < ARRAYSIZE(caps); x++)
+		if (rdpgfx_is_capability_filtered(gfx, cap))
+			continue;
+
+		/* the flags differ between the versions, keep them out of caps10Flags */
+		UINT32 flags = caps10Flags;
+
+		/* HEVC420 is valid from RDPGFX_CAPVERSION_112 on. AVC stays enabled: the server
+		 * falls back to it if it has no HEVC encoder. */
+		if (hevc && (cap >= RDPGFX_CAPVERSION_112))
+			flags |= RDPGFX_CAPS_FLAG_HEVC_ENABLE;
+
+		/* HEVC444 is only valid in RDPGFX_CAPVERSION_115 */
+		if (hevc444 && (cap >= RDPGFX_CAPVERSION_115))
+			flags |= RDPGFX_CAPS_FLAG_HEVC_I444;
+
+		/* AVC mixed mode is valid in RDPGFX_CAPVERSION_113 and RDPGFX_CAPVERSION_115.
+		 * The server then mixes AVC420 or AVC444 regions with the other codecs on a
+		 * surface, all of which are decoded already, so offer it whenever AVC is. */
+		if (freerdp_settings_get_bool(gfx->rdpcontext->settings, FreeRDP_GfxCodecAVCMM))
 		{
-			const UINT32 cap = caps[x];
-
-			if (rdpgfx_is_capability_filtered(gfx, cap))
-				continue;
-
-			/* the flags differ between the versions, keep them out of caps10Flags */
-			UINT32 flags = caps10Flags;
-
-			/* HEVC420 is valid from RDPGFX_CAPVERSION_112 on. AVC stays enabled: the server
-			 * falls back to it if it has no HEVC encoder. */
-			if (hevc && (cap >= RDPGFX_CAPVERSION_112))
-				flags |= RDPGFX_CAPS_FLAG_HEVC_ENABLE;
-
-			/* HEVC444 is only valid in RDPGFX_CAPVERSION_115 */
-			if (hevc444 && (cap >= RDPGFX_CAPVERSION_115))
-				flags |= RDPGFX_CAPS_FLAG_HEVC_I444;
-
-			/* AVC mixed mode is valid in RDPGFX_CAPVERSION_113 and RDPGFX_CAPVERSION_115.
-			 * The server then mixes AVC420 or AVC444 regions with the other codecs on a
-			 * surface, all of which are decoded already, so offer it whenever AVC is. */
-			if (freerdp_settings_get_bool(settings, FreeRDP_GfxCodecAVCMM))
-			{
-				if ((cap >= RDPGFX_CAPVERSION_113) &&
-				    ((flags & RDPGFX_CAPS_FLAG_AVC_DISABLED) == 0))
-					flags |= RDPGFX_CAPS_FLAG_AVCMM_ENABLE;
-			}
-
-			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
-			if (!capsSet)
-				return ERROR_BAD_CONFIGURATION;
-			capsSet->version = cap;
-			capsSet->length = 0x4;
-			capsSet->flags = flags;
-			if (!freerdp_image_scaling_supported())
-				capsSet->flags |= RDPGFX_CAPS_FLAG_SCALEDMAP_DISABLE;
+			if ((cap >= RDPGFX_CAPVERSION_113) && ((flags & RDPGFX_CAPS_FLAG_AVC_DISABLED) == 0))
+				flags |= RDPGFX_CAPS_FLAG_AVCMM_ENABLE;
 		}
+
+		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
+		if (!capsSet)
+			return ERROR_BAD_CONFIGURATION;
+		capsSet->version = cap;
+		capsSet->length = 0x4;
+		capsSet->flags = flags;
+		if (!freerdp_image_scaling_supported())
+			capsSet->flags |= RDPGFX_CAPS_FLAG_SCALEDMAP_DISABLE;
 	}
 #endif
 
 #if defined(WITH_GFX_AV1)
 	if (freerdp_settings_get_bool(settings, FreeRDP_GfxCodecAV1))
 	{
-		if (freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AV1_I420, FALSE) &&
+		if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I420, FALSE) &&
 		    !rdpgfx_is_capability_filtered(gfx, RDPGFX_CAPVERSION_FRDP_1))
 		{
 			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
@@ -740,7 +737,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
 			capsSet->length = 0x4;
 
-			if (freerdp_codec_supported(gfx->rdpcontext, FREERDP_CODEC_AV1_I444, FALSE))
+			if (freerdp_codec_supported(context, FREERDP_CODEC_AV1_I444, FALSE))
 				capsSet->flags = caps10Flags | RDPGFX_CAPS_FLAG_AV1_I444_SUPPORTED;
 			else
 				capsSet->flags |= RDPGFX_CAPS_FLAG_AV1_I444_DISABLED;
