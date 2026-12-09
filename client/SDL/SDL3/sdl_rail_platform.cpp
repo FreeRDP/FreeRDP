@@ -37,6 +37,7 @@ static RailPlatformCaps detectRailPlatformCaps()
 		caps.supportsWindowPositions = false;
 		caps.supportsTransparentWindows = true;
 		caps.supportsRestack = false;
+		caps.supportsMaximizedState = !sdl::utils::isTilingCompositor();
 		caps.band = RailBandMechanism::None;
 		caps.drag = RailDragModel::CompositorResize;
 	}

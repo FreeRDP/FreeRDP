@@ -225,6 +225,20 @@ bool sdl_wayland_set_app_id(SDL_Window* window, const char* appId)
 	return true;
 }
 
+bool sdl_wayland_set_maximized(SDL_Window* window)
+{
+	if (!window || !sdl::utils::isWaylandDriver())
+		return false;
+
+	auto toplevel = static_cast<xdg_toplevel*>(SDL_GetPointerProperty(
+	    SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_XDG_TOPLEVEL_POINTER, nullptr));
+	if (!toplevel)
+		return false;
+
+	xdg_toplevel_set_maximized(toplevel);
+	return true;
+}
+
 #else /* !WITH_SDL_WAYLAND_NATIVE */
 
 void sdl_wayland_move_prepare(WINPR_ATTR_UNUSED SDL_Window* window)
@@ -244,6 +258,11 @@ bool sdl_wayland_begin_resize(WINPR_ATTR_UNUSED SDL_Window* window,
 
 bool sdl_wayland_set_app_id(WINPR_ATTR_UNUSED SDL_Window* window,
                             WINPR_ATTR_UNUSED const char* appId)
+{
+	return false;
+}
+
+bool sdl_wayland_set_maximized(WINPR_ATTR_UNUSED SDL_Window* window)
 {
 	return false;
 }

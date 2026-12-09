@@ -1012,7 +1012,10 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 
 	/* State first: maximized/minimized gates the geometry apply below. */
 	/* Hold geometry sync until server sends restored rect to prevent re-maximizing. */
-	if (applyServerState(_maxState, "maximize", SDL_MaximizeWindow))
+	/* SDL sees a tile as maximized already and would not ask. */
+	const auto maximize =
+	    railPlatformCaps().supportsMaximizedState ? SDL_MaximizeWindow : sdl_wayland_set_maximized;
+	if (applyServerState(_maxState, "maximize", maximize))
 		armDeadline(_awaitRestoreUntil, kAwaitRestoreRectMs);
 	/* Still minimized after our SC_RESTORE: ask once more, then follow the server. */
 	if ((_localRestoreUntil != 0) && (SDL_GetTicks() >= _localRestoreUntil))
@@ -1406,6 +1409,8 @@ bool SdlRailWindow::restoreRectPending() const
 
 bool SdlRailWindow::effectivelyMaximized() const
 {
+	if (!railPlatformCaps().supportsMaximizedState)
+		return _maxState.rail;
 	return _maxState.rail ||
 	       (_win && (SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_MAXIMIZED) != 0);
 }
