@@ -556,11 +556,13 @@ static UINT video_PresentationRequest(VideoClientContext* video,
 			goto fail;
 		}
 
-		priv->currentPresentation = PresentationContext_new(
-		    video, req->PresentationId,
-		    WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelLeft + geom->left),
-		    WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelTop + geom->top), req->SourceWidth,
-		    req->SourceHeight);
+		priv->currentPresentation =
+		    PresentationContext_new(video, req->PresentationId,
+		                            WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelLeft) +
+		                                WINPR_ASSERTING_INT_CAST(uint32_t, geom->left),
+		                            WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelTop) +
+		                                WINPR_ASSERTING_INT_CAST(uint32_t, geom->top),
+		                            req->SourceWidth, req->SourceHeight);
 		if (!priv->currentPresentation)
 		{
 			WLog_ERR(TAG, "unable to create presentation video");
