@@ -225,7 +225,9 @@ rdpBitmap* bitmap_cache_get(rdpBitmapCache* bitmapCache, UINT32 id, UINT32 index
 {
 	rdpBitmap* bitmap = nullptr;
 
-	if (id >= bitmapCache->maxCells)
+	WINPR_ASSERT(bitmapCache);
+	/* cells[maxCells] is the extra slot for old servers, as in bitmap_cache_put */
+	if (!bitmapCache->cells || (id > bitmapCache->maxCells))
 	{
 		WLog_ERR(TAG, "get invalid bitmap cell id: %" PRIu32 "", id);
 		return nullptr;
@@ -248,7 +250,7 @@ rdpBitmap* bitmap_cache_get(rdpBitmapCache* bitmapCache, UINT32 id, UINT32 index
 BOOL bitmap_cache_put(rdpBitmapCache* bitmapCache, UINT32 id, UINT32 index, rdpBitmap* bitmap)
 {
 	WINPR_ASSERT(bitmapCache);
-	if (id > bitmapCache->maxCells)
+	if (!bitmapCache->cells || (id > bitmapCache->maxCells))
 	{
 		WLog_ERR(TAG, "put invalid bitmap cell id: %" PRIu32 "", id);
 		return FALSE;
