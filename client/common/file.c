@@ -357,6 +357,28 @@ static BOOL utils_str_is_empty(const char* str)
 	return FALSE;
 }
 
+/* MS-RDPBCGR 2.2.1.3.6 limits monitorCount to 16. selectedmonitors is a
+ * selection from that monitor set, so larger lists can never be used. */
+#define RDP_FILE_MAX_SELECTED_MONITORS 16
+
+/* Parse a decimal UINT32 monitor id with strtoul(), requiring the whole
+ * token to be consumed and in range. */
+WINPR_ATTR_NODISCARD
+static BOOL parse_selected_monitor_id(const char* str, UINT32* out)
+{
+	if (!str || !out)
+		return FALSE;
+
+	char* end = nullptr;
+	errno = 0;
+	const unsigned long val = strtoul(str, &end, 10);
+	if ((errno != 0) || !end || (end == str) || (*end != '\0') || (val > UINT32_MAX))
+		return FALSE;
+
+	*out = (UINT32)val;
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static SSIZE_T freerdp_client_rdp_file_add_line(rdpFile* file);
 
@@ -1134,11 +1156,13 @@ static BOOL rdp_opt_duplicate(const rdpSettings* _settings, FreeRDP_Settings_Key
 	WINPR_ASSERT(_key);
 	const char* tmp = freerdp_settings_get_string(_settings, _id);
 
+	freerdp_client_file_string_reset(_key);
 	if (tmp)
 	{
-		*_key = _strdup(tmp);
-		if (!*_key)
+		char* copy = _strdup(tmp);
+		if (!copy)
 			return FALSE;
+		*_key = copy;
 	}
 
 	return TRUE;
@@ -1388,16 +1412,25 @@ BOOL freerdp_client_populate_rdp_file_from_settings(rdpFile* file, const rdpSett
 		UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_NumMonitorIds);
 		const UINT32* MonitorIds = freerdp_settings_get_pointer(settings, FreeRDP_MonitorIds);
 
-		/* String size: 10 char UINT32 max string length, 1 char separator, one element nullptr */
-		if (count > UINT32_MAX / 11 - 1)
+		if (count > RDP_FILE_MAX_SELECTED_MONITORS)
+		{
+			WLog_ERR(TAG, "selectedmonitors count %" PRIu32 " exceeds the protocol limit of %u",
+			         count, RDP_FILE_MAX_SELECTED_MONITORS);
 			return FALSE;
-		size_t size = count * (10 + 1) + 1;
+		}
+		if ((count > 0) && !MonitorIds)
+			return FALSE;
+
+		/* String size: 10 char UINT32 max string length, 1 char separator, one element nullptr */
+		const size_t size = count * (10ull + 1ull) + 1ull;
 
 		char* str = calloc(size, sizeof(char));
+		if (!str)
+			return FALSE;
 		for (UINT32 x = 0; x < count; x++)
 		{
 			int rc = _snprintf(&str[offset], size - offset, "%" PRIu32 ",", MonitorIds[x]);
-			if (rc <= 0)
+			if ((rc <= 0) || ((size_t)rc >= size - offset))
 			{
 				free(str);
 				return FALSE;
@@ -2596,33 +2629,41 @@ BOOL freerdp_client_populate_settings_from_rdp_file_unchecked(const rdpFile* fil
 	if (~(size_t)file->SelectedMonitors)
 	{
 		size_t count = 0;
-		char** ptr = CommandLineParseCommaSeparatedValues(file->SelectedMonitors, &count);
-		UINT32* list = nullptr;
+		char** ptr = nullptr;
+		UINT32 ids[RDP_FILE_MAX_SELECTED_MONITORS] = WINPR_C_ARRAY_INIT;
+		BOOL valid = TRUE;
 
-		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_MonitorIds, nullptr, count))
+		/* CommandLineParseCommaSeparatedValues returns nullptr for empty input, so
+		 * handle the valid empty list before calling it. */
+		if (file->SelectedMonitors[0] != '\0')
 		{
-			CommandLineParserFree(ptr);
-			return FALSE;
-		}
-		list = freerdp_settings_get_pointer_writable(settings, FreeRDP_MonitorIds);
-		if (!list && (count > 0))
-		{
-			CommandLineParserFree(ptr);
-			return FALSE;
-		}
-		for (size_t x = 0; x < count; x++)
-		{
-			unsigned long val = 0;
-			errno = 0;
-			val = strtoul(ptr[x], nullptr, 0);
-			if ((val >= UINT32_MAX) && (errno != 0))
-			{
-				CommandLineParserFree(ptr);
+			ptr = CommandLineParseCommaSeparatedValues(file->SelectedMonitors, &count);
+			if (!ptr)
 				return FALSE;
+		}
+		if (count > RDP_FILE_MAX_SELECTED_MONITORS)
+		{
+			WLog_ERR(TAG, "selectedmonitors exceeds the protocol limit of %u entries",
+			         RDP_FILE_MAX_SELECTED_MONITORS);
+			valid = FALSE;
+		}
+		else
+		{
+			for (size_t x = 0; x < count; x++)
+			{
+				if (!parse_selected_monitor_id(ptr[x], &ids[x]))
+				{
+					WLog_ERR(TAG, "invalid selectedmonitors entry '%s'", ptr[x]);
+					valid = FALSE;
+					break;
+				}
 			}
-			list[x] = (UINT32)val;
 		}
 		CommandLineParserFree(ptr);
+		if (!valid)
+			return FALSE;
+		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_MonitorIds, ids, count))
+			return FALSE;
 	}
 
 	if (~file->DynamicResolution)
