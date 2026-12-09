@@ -377,11 +377,12 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 	if (contains(mime_types, WINPR_ASSERTING_INT_CAST(Sint32, nformats)))
 		return true;
 
-	/* SDL holds this session's server data right now, so this update was queued before our
-	 * later SDL_SetClipboardData took effect: typically the selection a compositor re-sends on
-	 * focus-in, racing a server format list. Announcing it would replace the fresh server
-	 * clipboard with the stale local one (and the server would then ask us for data we no
-	 * longer own). A genuine local change cancels our data before its update is queued. */
+	/* SDL or the native file backend holds this session's server data right now, so this
+	 * update was queued before our later SDL_SetClipboardData or OLE offer took effect:
+	 * typically the selection a compositor re-sends on focus-in, racing a server format
+	 * list. Announcing it would replace the fresh server clipboard with the stale local one
+	 * (and the server would then ask us for data we no longer own). A genuine local change
+	 * cancels our data before its update is queued. */
 	if (ownsClipboard())
 	{
 		WLog_Print(_log, WLOG_DEBUG, "ignoring stale local clipboard update");
@@ -859,9 +860,11 @@ std::shared_ptr<BYTE> sdlClip::getLocalData(uint32_t formatId, uint32_t& len)
 	const auto offered = localMimeTypes();
 
 	/* The local clipboard still holds what this session received from the server (the
-	 * server asked before our format list reached it). Reading it through SDL would call
-	 * ClipDataCb and ask the server for its own data, so fail the request instead. */
-	if (hasMime(offered, _mime_uuid.c_str()))
+	 * server asked before our format list reached it). Reading it through SDL or the
+	 * native file backend would call ClipDataCb and ask the server for its own data, so
+	 * fail the request instead. ownsClipboard() also detects OLE-owned offers: their
+	 * private MIME type is not visible to SDL. */
+	if (ownsClipboard())
 	{
 		WLog_Print(_log, WLOG_DEBUG, "local clipboard holds server data, not answering request");
 		return {};

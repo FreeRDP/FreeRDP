@@ -1244,9 +1244,30 @@ BOOL cliprdr_file_win32_owns_clipboard(CliprdrFileWin32Transfer* transfer)
 
 	if (!current)
 		return FALSE;
+
 	const HRESULT rc = OleIsCurrentClipboard(current);
+	if (rc == S_OK)
+	{
+		IDataObject_Release(current);
+		return TRUE;
+	}
+
+	/* The cached object no longer owns the clipboard. Drop it like the offer path drops a
+	 * replaced one (swap under the lock, release outside it), but only if it is still the
+	 * cached object: a new offer may have replaced it while the lock was released. */
+	IDataObject* stale = nullptr;
+	clipboard_lock();
+	if (s_current_clipboard == current)
+	{
+		stale = s_current_clipboard;
+		s_current_clipboard = nullptr;
+	}
+	clipboard_unlock();
+
 	IDataObject_Release(current);
-	return rc == S_OK;
+	if (stale)
+		IDataObject_Release(stale);
+	return FALSE;
 }
 
 void cliprdr_file_win32_release_clipboard(CliprdrFileWin32Transfer* transfer)
