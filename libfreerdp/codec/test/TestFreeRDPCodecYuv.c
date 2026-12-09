@@ -95,28 +95,60 @@ fail:
 	return rc;
 }
 
-int TestFreeRDPCodecYuv(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
+/* AVC444v2 converts a width that is not a multiple of 32 at the aligned width, so the planes
+ * must hold that many columns: narrower ones are refused instead of overrun. */
+static BOOL test_avc444v2_stride(YUV_CONTEXT* context, const BYTE* src, UINT32 srcStep)
 {
-	int rc = -1;
-	const UINT32 srcStep = TEST_WIDTH * 4u;
-	BYTE* src = calloc(TEST_HEIGHT, srcStep);
-	YUV_CONTEXT* threaded = yuv_context_new(TRUE, 0);
-	YUV_CONTEXT* single = yuv_context_new(TRUE, THREADING_FLAGS_DISABLE_THREADS);
+	BOOL rc = FALSE;
+	const UINT32 width = 200;
+	const RECTANGLE_16 rect = { .left = 0, .top = 0, .right = (UINT16)width, .bottom = 16 };
+	const UINT32 narrow[3] = { width, width / 2, width / 2 };
+	const UINT32 aligned[3] = { 224, 112, 112 };
+	BYTE* planes[TEST_PLANES] = WINPR_C_ARRAY_INIT;
+	BYTE* luma[3] = WINPR_C_ARRAY_INIT;
+	BYTE* chroma[3] = WINPR_C_ARRAY_INIT;
 
+	if (!alloc_planes(planes) || !yuv_context_reset(context, width, TEST_HEIGHT))
+		goto fail;
+	for (size_t x = 0; x < 3; x++)
+	{
+		luma[x] = planes[x];
+		chroma[x] = planes[x + 3];
+	}
+
+	if (yuv444_context_encode(context, 2, src, srcStep, PIXEL_FORMAT_BGRX32, narrow, luma, chroma,
+	                          &rect, 1))
+	{
+		(void)fprintf(stderr, "[%s] AVC444v2 accepted planes narrower than the aligned width\n",
+		              TEST_TAG);
+		goto fail;
+	}
+	if (!yuv444_context_encode(context, 2, src, srcStep, PIXEL_FORMAT_BGRX32, aligned, luma, chroma,
+	                           &rect, 1))
+	{
+		(void)fprintf(stderr, "[%s] AVC444v2 refused planes of the aligned width\n", TEST_TAG);
+		goto fail;
+	}
+	rc = TRUE;
+fail:
+	free_planes(planes);
+	return rc;
+}
+
+/* width 320 is a multiple of 32, 200 is not: AVC444v2 converts that from a padded copy */
+static BOOL test_width(YUV_CONTEXT* threaded, YUV_CONTEXT* single, const BYTE* src, UINT32 srcStep,
+                       UINT16 width)
+{
 	/* region tops have to be even, the chroma planes are subsampled */
 	const UINT16 tops[] = { 0, 2, 16, 34 };
 	const UINT16 heights[] = { 1, 2, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 40, 100, 198 };
 	const UINT16 lefts[] = { 0, 16 };
-	const UINT16 rights[] = { TEST_WIDTH, TEST_WIDTH - 16 };
+	const UINT16 rights[] = { width, (UINT16)(width - 16) };
 	size_t tested = 0;
 
-	if (!src || !threaded || !single)
-		goto fail;
-	if (winpr_RAND_pseudo(src, 1ull * TEST_HEIGHT * srcStep) < 0)
-		goto fail;
-	if (!yuv_context_reset(threaded, TEST_WIDTH, TEST_HEIGHT) ||
-	    !yuv_context_reset(single, TEST_WIDTH, TEST_HEIGHT))
-		goto fail;
+	if (!yuv_context_reset(threaded, width, TEST_HEIGHT) ||
+	    !yuv_context_reset(single, width, TEST_HEIGHT))
+		return FALSE;
 
 	/* 0 = YUV420, 1 and 2 = the two YUV444 variants used for AVC444 and AVC444v2 */
 	for (BYTE version = 0; version < 3; version++)
@@ -136,7 +168,7 @@ int TestFreeRDPCodecYuv(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv
 						continue;
 
 					if (!compare_rect(threaded, single, version, src, srcStep, &rect))
-						goto fail;
+						return FALSE;
 					tested++;
 				}
 			}
@@ -147,8 +179,28 @@ int TestFreeRDPCodecYuv(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv
 	if (tested < 150)
 	{
 		(void)fprintf(stderr, "[%s] only %" PRIuz " regions tested\n", TEST_TAG, tested);
-		goto fail;
+		return FALSE;
 	}
+	return TRUE;
+}
+
+int TestFreeRDPCodecYuv(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
+{
+	int rc = -1;
+	const UINT32 srcStep = TEST_WIDTH * 4u;
+	BYTE* src = calloc(TEST_HEIGHT, srcStep);
+	YUV_CONTEXT* threaded = yuv_context_new(TRUE, 0);
+	YUV_CONTEXT* single = yuv_context_new(TRUE, THREADING_FLAGS_DISABLE_THREADS);
+
+	if (!src || !threaded || !single)
+		goto fail;
+	if (winpr_RAND_pseudo(src, 1ull * TEST_HEIGHT * srcStep) < 0)
+		goto fail;
+	if (!test_width(threaded, single, src, srcStep, TEST_WIDTH) ||
+	    !test_width(threaded, single, src, srcStep, 200))
+		goto fail;
+	if (!test_avc444v2_stride(single, src, srcStep))
+		goto fail;
 	rc = 0;
 fail:
 	yuv_context_free(threaded);

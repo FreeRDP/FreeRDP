@@ -454,6 +454,126 @@ static BOOL testEncodeAvc444v2NarrowFrame(void)
 	return rc;
 }
 
+/* Encode a colour pattern of the given width as AVC444v2, decode it with a software decoder and
+ * return the worst mean colour error of a 16 column band. */
+WINPR_ATTR_NODISCARD
+static BOOL roundtripAvc444v2(UINT32 width, UINT32 height, double* worst)
+{
+	BOOL rc = FALSE;
+	const UINT32 format = PIXEL_FORMAT_BGRX32;
+	const UINT32 stride = width * 4;
+	const RECTANGLE_16 full = {
+		.left = 0, .top = 0, .right = (UINT16)width, .bottom = (UINT16)height
+	};
+	H264_CONTEXT* encoder = h264_context_new(TRUE);
+	H264_CONTEXT* decoder = h264_context_new(FALSE);
+	BYTE* src = calloc(height, stride);
+	BYTE* dst = calloc(height, stride);
+	RDPGFX_H264_METABLOCK meta = WINPR_C_ARRAY_INIT;
+	RDPGFX_H264_METABLOCK auxMeta = WINPR_C_ARRAY_INIT;
+	BYTE* luma = nullptr;
+	BYTE* chroma = nullptr;
+	UINT32 lumaSize = 0;
+	UINT32 chromaSize = 0;
+	BYTE op = 0;
+
+	*worst = 0.0;
+	if (!encoder || !decoder || !src || !dst)
+		goto fail;
+	if (!h264_context_set_option(encoder, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_CQP) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_QP, 10) ||
+	    !h264_context_reset(encoder, width, height) ||
+	    !h264_context_set_option(decoder, H264_CONTEXT_OPTION_HW_ACCEL, 0) ||
+	    !h264_context_reset(decoder, width, height))
+		goto fail;
+
+	/* each pair of columns has its own colour, so chroma placed in the wrong columns shows,
+	 * and green changes with each pair of rows, so does chroma placed in the wrong rows */
+	for (UINT32 y = 0; y < height; y++)
+	{
+		for (UINT32 x = 0; x < width; x++)
+		{
+			BYTE* p = &src[1ull * y * stride + 4ull * x];
+			const UINT32 k = x / 2;
+			p[0] = (BYTE)((k * 97) & 0xFFu);
+			p[1] = (BYTE)((k * 31 + 64 + (y / 2) * 7) & 0xFFu);
+			p[2] = (BYTE)((k * 59 + 128) & 0xFFu);
+			p[3] = 0xFF;
+		}
+	}
+
+	if (avc444_compress(encoder, src, format, stride, width, height, 2, &full, &op, &luma,
+	                    &lumaSize, &chroma, &chromaSize, &meta, &auxMeta) <= 0)
+		goto fail;
+	if ((op != 0) || !luma || !chroma)
+		goto fail;
+	if (avc444_decompress(decoder, op, meta.regionRects, meta.numRegionRects, luma, lumaSize,
+	                      auxMeta.regionRects, auxMeta.numRegionRects, chroma, chromaSize, dst,
+	                      format, stride, width, height, RDPGFX_CODECID_AVC444v2) < 0)
+		goto fail;
+
+	for (UINT32 band = 0; band < width; band += 16)
+	{
+		size_t error = 0;
+		size_t count = 0;
+		for (UINT32 y = 0; y < height; y++)
+		{
+			for (UINT32 x = band; (x < band + 16) && (x < width); x++)
+			{
+				for (size_t c = 0; c < 3; c++)
+				{
+					const size_t pos = 1ull * y * stride + 4ull * x + c;
+					error += abs((int)src[pos] - (int)dst[pos]);
+					count++;
+				}
+			}
+		}
+		const double mean = (double)error / (double)count;
+		if (mean > *worst)
+			*worst = mean;
+	}
+	rc = TRUE;
+fail:
+	free_h264_metablock(&meta);
+	free_h264_metablock(&auxMeta);
+	h264_context_free(encoder);
+	h264_context_free(decoder);
+	free(src);
+	free(dst);
+	return rc;
+}
+
+/* AVC444v2 puts the V half of the chroma picture at half the 32 aligned width, where clients
+ * (and Windows servers) expect it. A frame width that is not a multiple of 32 must survive a
+ * round trip as well as an aligned one. */
+WINPR_ATTR_NODISCARD
+static BOOL testEncodeAvc444v2Widths(void)
+{
+	const UINT32 widths[] = { 200, 224, 1360 };
+	const double limit = 6.0;
+
+	for (size_t x = 0; x < ARRAYSIZE(widths); x++)
+	{
+		double worst = 0.0;
+		/* 70 rows: more than one block of 16 rows, the last one short */
+		if (!roundtripAvc444v2(widths[x], 70, &worst))
+		{
+			(void)fprintf(stderr, "[%s] width %" PRIu32 ": round trip failed\n", __func__,
+			              widths[x]);
+			return FALSE;
+		}
+		if (worst > limit)
+		{
+			(void)fprintf(stderr,
+			              "[%s] width %" PRIu32 ": mean colour error %.1f in a column band, "
+			              "limit %.1f\n",
+			              __func__, widths[x], worst, limit);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /* 64x64 solid 0x3366CC, generated with
  * ffmpeg -f lavfi -i color=c=0x3366CC:s=64x64 -frames:v 1 -c:v libx264 -profile:v baseline
  *        -bsf:v h264_mp4toannexb,filter_units=remove_types=6 -f h264 */
@@ -1354,6 +1474,8 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 	if (!testEncodeOffsetRegion())
 		return -1;
 	if (!testEncodeAvc444v2NarrowFrame())
+		return -1;
+	if (!testEncodeAvc444v2Widths())
 		return -1;
 
 #if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)

@@ -730,6 +730,60 @@ static void CALLBACK yuv444v1_encode_work_callback(PTP_CALLBACK_INSTANCE instanc
 	}
 }
 
+/* Convert whole rows of roi->width pixels to AVC444v2. RGBToAVC444YUVv2 puts the V half of the
+ * auxiliary view at roi->width / 2, and clients read it at half the 32 aligned width
+ * (MS-RDPEGFX 3.3.8.3.3), so a frame whose width is not a multiple of 32 is converted at the
+ * aligned width: a few rows at a time from a copy that repeats the last pixel of each row. The
+ * planes must hold the aligned width. */
+WINPR_ATTR_NODISCARD
+static BOOL yuv444v2_encode_rows(primitives_t* prims, const BYTE* WINPR_RESTRICT pSrc,
+                                 DWORD SrcFormat, UINT32 nSrcStep, BYTE* pYUVLumaData[3],
+                                 BYTE* pYUVChromaData[3], const UINT32 iStride[3],
+                                 const prim_size_t* roi)
+{
+	const size_t rowsPerCopy = 16;
+	const size_t bpp = FreeRDPGetBytesPerPixel(SrcFormat);
+	const UINT32 alignedWidth = (roi->width + 31u) & ~31u;
+
+	if (alignedWidth == roi->width)
+		return prims->RGBToAVC444YUVv2(pSrc, SrcFormat, nSrcStep, pYUVLumaData, iStride,
+		                               pYUVChromaData, iStride, roi) == PRIMITIVES_SUCCESS;
+	if (bpp == 0)
+		return FALSE;
+
+	const size_t copyStep = bpp * alignedWidth;
+	BYTE* copy = winpr_aligned_malloc(copyStep * rowsPerCopy, 32);
+	if (!copy)
+		return FALSE;
+
+	BOOL rc = TRUE;
+	for (size_t y = 0; rc && (y < roi->height); y += rowsPerCopy)
+	{
+		const size_t rows = MIN(rowsPerCopy, roi->height - y);
+		for (size_t r = 0; r < rows; r++)
+		{
+			const BYTE* src = &pSrc[(y + r) * nSrcStep];
+			BYTE* dst = &copy[r * copyStep];
+			const BYTE* last = &src[bpp * (roi->width - 1)];
+			memcpy(dst, src, bpp * roi->width);
+			for (size_t x = roi->width; x < alignedWidth; x++)
+				memcpy(&dst[bpp * x], last, bpp);
+		}
+
+		/* y is even, so the chroma rows start at y / 2 */
+		BYTE* luma[3] = { &pYUVLumaData[0][y * iStride[0]], &pYUVLumaData[1][y / 2 * iStride[1]],
+			              &pYUVLumaData[2][y / 2 * iStride[2]] };
+		BYTE* chroma[3] = { &pYUVChromaData[0][y * iStride[0]],
+			                &pYUVChromaData[1][y / 2 * iStride[1]],
+			                &pYUVChromaData[2][y / 2 * iStride[2]] };
+		const prim_size_t part = { .width = alignedWidth, .height = (UINT32)rows };
+		rc = prims->RGBToAVC444YUVv2(copy, SrcFormat, (UINT32)copyStep, luma, iStride, chroma,
+		                             iStride, &part) == PRIMITIVES_SUCCESS;
+	}
+	winpr_aligned_free(copy);
+	return rc;
+}
+
 static void CALLBACK yuv444v2_encode_work_callback(PTP_CALLBACK_INSTANCE instance, void* context,
                                                    PTP_WORK work)
 {
@@ -775,9 +829,8 @@ static void CALLBACK yuv444v2_encode_work_callback(PTP_CALLBACK_INSTANCE instanc
 		const size_t offset = 1ULL * param->rect.top / 2 * param->iStride[2] + param->rect.left / 2;
 		pYUVChromaData[2] = &param->pYUVChromaData[2][offset];
 	}
-	if (prims->RGBToAVC444YUVv2(src, param->SrcFormat, param->nSrcStep, pYUVLumaData,
-	                            param->iStride, pYUVChromaData, param->iStride,
-	                            &roi) != PRIMITIVES_SUCCESS)
+	if (!yuv444v2_encode_rows(prims, src, param->SrcFormat, param->nSrcStep, pYUVLumaData,
+	                          pYUVChromaData, param->iStride, &roi))
 	{
 		WLog_ERR(TAG, "error when decoding lines");
 	}
@@ -936,16 +989,18 @@ BOOL yuv444_context_encode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE version,
 			return FALSE;
 	}
 
-	if (!context || !regionRects)
+	if (!context || !regionRects || !iStride)
 		return FALSE;
 
 	/* AVC444v2 puts the chroma detail of a row into the two halves of the auxiliary view
 	 * (MS-RDPEGFX 3.3.8.3.3): U into the left half at x / 2, V into the right half at
-	 * width / 2 + x / 2. RGBToAVC444YUVv2 places the right half at roi->width / 2 from the
-	 * left one, which is only width / 2 when the region spans the whole width; for a narrower
-	 * region (the shadow server encodes what changed) it wrote the chroma detail into the wrong
-	 * columns, and the client showed smeared, blocky colours. Convert whole rows: which parts of
-	 * the frame are sent is still decided by the change detection afterwards. */
+	 * width / 2 + x / 2, the width rounded up to a multiple of 32 (yuv444v2_encode_rows), so
+	 * the planes must hold that many columns. RGBToAVC444YUVv2 places the right half at
+	 * roi->width / 2 from the left one, which is only width / 2 when the region spans the whole
+	 * width; for a narrower region (the shadow server encodes what changed) it wrote the chroma
+	 * detail into the wrong columns, and the client showed smeared, blocky colours. Convert
+	 * whole rows: which parts of the frame are sent is still decided by the change detection
+	 * afterwards. */
 	RECTANGLE_16 stackRects[8] = WINPR_C_ARRAY_INIT;
 	RECTANGLE_16* rows = stackRects;
 	if (numRegionRects > ARRAYSIZE(stackRects))
@@ -955,16 +1010,29 @@ BOOL yuv444_context_encode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE version,
 			return FALSE;
 	}
 
+	BOOL rc = TRUE;
 	for (UINT32 x = 0; x < numRegionRects; x++)
 	{
 		rows[x] = regionRects[x];
 		rows[x].left = 0;
 		rows[x].right = (UINT16)MIN(UINT16_MAX, MAX(context->width, regionRects[x].right));
+
+		const UINT32 alignedWidth = (rows[x].right + 31u) & ~31u;
+		if ((iStride[0] < alignedWidth) || (iStride[1] < alignedWidth / 2) ||
+		    (iStride[2] < alignedWidth / 2))
+		{
+			WLog_ERR(TAG,
+			         "AVC444v2 needs planes of %" PRIu32 " columns for a width of %" PRIu16
+			         ", got strides %" PRIu32 ", %" PRIu32 ", %" PRIu32,
+			         alignedWidth, rows[x].right, iStride[0], iStride[1], iStride[2]);
+			rc = FALSE;
+			break;
+		}
 	}
 
-	const BOOL rc =
-	    pool_encode(context, yuv444v2_encode_work_callback, pSrcData, nSrcStep, SrcFormat, iStride,
-	                pYUVLumaData, pYUVChromaData, rows, numRegionRects);
+	if (rc)
+		rc = pool_encode(context, yuv444v2_encode_work_callback, pSrcData, nSrcStep, SrcFormat,
+		                 iStride, pYUVLumaData, pYUVChromaData, rows, numRegionRects);
 	if (rows != stackRects)
 		free(rows);
 	return rc;

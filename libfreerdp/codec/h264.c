@@ -37,8 +37,10 @@
 
 #define TAG FREERDP_TAG("codec")
 
+/* codedWidth is the width of the picture the encoder codes, at least the frame width */
 WINPR_ATTR_NODISCARD
-static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height)
+static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height,
+                              UINT32 codedWidth)
 {
 	BOOL isNull = FALSE;
 	UINT32 pheight = height;
@@ -53,6 +55,8 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 		if (pad > 0)
 			width += 16 - pad;
 	}
+	codedWidth = MAX(codedWidth, width);
+	stride = MAX(stride, codedWidth);
 
 	/* Add padding lines. Allows relaxing bounds checks in decoder functions */
 	stride += 32 - stride % 16;
@@ -71,8 +75,8 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 	if (stride == 0)
 		return FALSE;
 
-	if (isNull || (width != h264->width) || (height != h264->height) ||
-	    (stride != h264->iStride[0]))
+	if (isNull || (codedWidth != h264->width) || (width != h264->frameWidth) ||
+	    (height != h264->height) || (stride != h264->iStride[0]))
 	{
 		UINT32 iStride[3] = WINPR_C_ARRAY_INIT;
 		if (h264->hwAccel) /* NV12 */
@@ -106,7 +110,8 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 			return FALSE;
 		/* Only update the strides after the buffers were successfully allocated */
 		memcpy(h264->iStride, iStride, sizeof(h264->iStride));
-		h264->width = width;
+		h264->width = codedWidth;
+		h264->frameWidth = width;
 		h264->height = height;
 		h264->firstLumaFrameDone = FALSE;
 	}
@@ -116,7 +121,7 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 
 BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height)
 {
-	return yuv_ensure_buffer(h264, stride, width, height);
+	return yuv_ensure_buffer(h264, stride, width, height, width);
 }
 
 WINPR_ATTR_NODISCARD
@@ -468,7 +473,7 @@ INT32 h264_get_yuv_buffer(H264_CONTEXT* h264, UINT32 nSrcStride, UINT32 nSrcWidt
 	if (!h264 || !h264->Compressor || !h264->subsystem || !h264->subsystem->Compress)
 		return -1;
 
-	if (!yuv_ensure_buffer(h264, nSrcStride, nSrcWidth, nSrcHeight))
+	if (!yuv_ensure_buffer(h264, nSrcStride, nSrcWidth, nSrcHeight, nSrcWidth))
 		return -1;
 
 	for (size_t x = 0; x < 3; x++)
@@ -631,7 +636,16 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	if (!h264->subsystem->Compress)
 		return -1;
 
-	if (!avc420_ensure_buffer(h264, nSrcStep, nSrcWidth, nSrcHeight))
+	/* Clients read the V half of the AVC444v2 auxiliary view at half the 32 aligned width
+	 * (MS-RDPEGFX 3.3.8.3.3, the combine in yuv.c), and Windows servers code such frames at that
+	 * width: a 1360 pixel wide desktop as 1376. Coding the frame width put V at half of it,
+	 * and every colour of a frame whose width is not a multiple of 32 came out wrong. Code the
+	 * aligned width; yuv444_context_encode fills the columns beyond the frame. The region
+	 * rectangles stay inside the frame, so clients show only its columns. */
+	const UINT32 codedWidth = (version == 2) ? ((nSrcWidth + 31u) & ~31u) : nSrcWidth;
+	if ((nSrcWidth > UINT16_MAX) || (codedWidth > UINT16_MAX))
+		return -1;
+	if (!yuv_ensure_buffer(h264, nSrcStep, nSrcWidth, nSrcHeight, codedWidth))
 		return -1;
 
 	if (!avc444_ensure_buffer(h264, nSrcHeight))
@@ -670,7 +684,7 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	if (!detect_changes(h264->firstLumaFrameDone, h264->QP, &aligned, pYUV444Data, pOldYUV444Data,
 	                    h264->iStride, 0, meta))
 		goto fail;
-	/* in AVC444v2 the auxiliary view is laid out by the frame width, not by screen position */
+	/* in AVC444v2 the auxiliary view is laid out by the coded width, not by screen position */
 	if (!detect_changes(h264->firstChromaFrameDone, h264->QP, &aligned, pYUVData, pOldYUVData,
 	                    h264->iStride, (version == 2) ? h264->width : 0, auxMeta))
 		goto fail;
@@ -1089,6 +1103,7 @@ BOOL h264_context_reset(H264_CONTEXT* h264, UINT32 width, UINT32 height)
 
 	h264_buffers_free(h264);
 	h264->width = width;
+	h264->frameWidth = width;
 	h264->height = height;
 
 	if (!h264_context_init(h264))
