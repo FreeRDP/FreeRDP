@@ -372,7 +372,11 @@ BOOL drive_file_free(DRIVE_FILE* file)
 	{
 		if (file->is_dir)
 		{
-			if (!winpr_RemoveDirectory_RecursiveW(file->fullpath))
+			if (_wcscmp(file->basepath, file->fullpath) == 0)
+			{
+				WLog_DBG(TAG, "Not deleting shared root folder, ignoring.");
+			}
+			else if (!winpr_RemoveDirectory_RecursiveW(file->fullpath))
 				goto fail;
 		}
 		else if (!DeleteFileW(file->fullpath))
