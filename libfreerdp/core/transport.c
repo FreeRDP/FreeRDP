@@ -58,8 +58,7 @@
 #include "state.h"
 #include "childsession.h"
 
-#include "gateway/rdg.h"
-#include "gateway/wst.h"
+#include "gateway/gateway.h"
 #include "gateway/arm.h"
 
 #define TAG FREERDP_TAG("core.transport")
@@ -70,9 +69,8 @@ struct rdp_transport
 {
 	TRANSPORT_LAYER layer;
 	BIO* frontBio;
-	rdpRdg* rdg;
-	rdpTsg* tsg;
-	rdpWst* wst;
+	rdpGateway* gateway;
+	BOOL gatewayRedirectPending;
 	rdpTls* tls;
 	rdpContext* context;
 	rdpNla* nla;
@@ -573,6 +571,51 @@ static BOOL transport_can_retry(const rdpContext* context, BOOL status)
 	}
 }
 
+static void transport_attach_gateway_front_bio(rdpTransport* transport)
+{
+	WINPR_ASSERT(transport);
+	WINPR_ASSERT(transport->gateway);
+
+	transport->frontBio = gateway_get_front_bio_and_take_ownership(transport->gateway);
+	WINPR_ASSERT(transport->frontBio);
+	transport->layer = TRANSPORT_LAYER_TSG;
+}
+
+/** @return 1 when connected, 0 when this gateway failed (another one may be tried), -1 when the
+ *          gateway could not even be created. */
+WINPR_ATTR_NODISCARD
+static int transport_connect_gateway(rdpTransport* transport, GATEWAY_TYPE type,
+                                     const char* hostname, UINT16 port, DWORD timeout,
+                                     BOOL* rpcFallback)
+{
+	WINPR_ASSERT(transport);
+	WINPR_ASSERT(!transport->gateway);
+
+	/* Store the gateway before connecting: the RPC client looks the TSG up via
+	 * transport_get_tsg while the tunnel is being established. */
+	transport->gateway = gateway_new(transport, type);
+	if (!transport->gateway)
+	{
+		WLog_Print(transport->log, WLOG_ERROR, "creating the %s gateway failed",
+		           gateway_type_string(type));
+		return -1;
+	}
+
+	/* RPC is the fallback after RDG, reset the error condition from RDG */
+	if (type == GATEWAY_TYPE_TSG)
+		freerdp_set_last_error_log(transport->context, FREERDP_ERROR_SUCCESS);
+
+	if (!gateway_connect(transport->gateway, hostname, port, timeout, rpcFallback))
+	{
+		gateway_free(transport->gateway);
+		transport->gateway = nullptr;
+		return 0;
+	}
+
+	transport_attach_gateway_front_bio(transport);
+	return 1;
+}
+
 BOOL transport_connect(rdpTransport* transport, const char* hostname, UINT16 port, DWORD timeout)
 {
 	BOOL status = FALSE;
@@ -584,89 +627,55 @@ BOOL transport_connect(rdpTransport* transport, const char* hostname, UINT16 por
 	rdpSettings* settings = context->settings;
 	WINPR_ASSERT(settings);
 
+	if (transport->gatewayRedirectPending)
+	{
+		transport->gatewayRedirectPending = FALSE;
+		if (transport->GatewayEnabled && gateway_redirect_matches(transport->gateway, settings))
+		{
+			if (!gateway_reopen_for_redirect(transport->gateway, hostname, port, timeout))
+			{
+				gateway_free(transport->gateway);
+				transport->gateway = nullptr;
+				return FALSE;
+			}
+
+			transport_attach_gateway_front_bio(transport);
+			return TRUE;
+		}
+
+		gateway_free(transport->gateway);
+		transport->gateway = nullptr;
+	}
+
 	BOOL rpcFallback = !settings->GatewayHttpTransport;
 
 	if (transport->GatewayEnabled)
 	{
+		int rc = 0;
 		if (settings->GatewayUrl)
-		{
-			WINPR_ASSERT(!transport->wst);
-			transport->wst = wst_new(context);
+			rc = transport_connect_gateway(transport, GATEWAY_TYPE_WST, hostname, port, timeout,
+			                               nullptr);
+		if (rc < 0)
+			return FALSE;
+		status = rc > 0;
 
-			if (!transport->wst)
-			{
-				WLog_Print(transport->log, WLOG_ERROR, "wst_new failed");
-				return FALSE;
-			}
-
-			status = wst_connect(transport->wst, timeout);
-
-			if (status)
-			{
-				transport->frontBio = wst_get_front_bio_and_take_ownership(transport->wst);
-				WINPR_ASSERT(transport->frontBio);
-				BIO_set_nonblock(transport->frontBio, 0);
-				transport->layer = TRANSPORT_LAYER_TSG;
-				status = TRUE;
-			}
-			else
-			{
-				wst_free(transport->wst);
-				transport->wst = nullptr;
-			}
-		}
 		if (transport_can_retry(transport->context, status) && settings->GatewayHttpTransport)
 		{
-			WINPR_ASSERT(!transport->rdg);
-			transport->rdg = rdg_new(context);
-
-			if (!transport->rdg)
-			{
-				WLog_Print(transport->log, WLOG_ERROR, "rdg_new failed");
+			rc = transport_connect_gateway(transport, GATEWAY_TYPE_RDG, hostname, port, timeout,
+			                               &rpcFallback);
+			if (rc < 0)
 				return FALSE;
-			}
-
-			status = rdg_connect(transport->rdg, timeout, &rpcFallback);
-
-			if (status)
-			{
-				transport->frontBio = rdg_get_front_bio_and_take_ownership(transport->rdg);
-				WINPR_ASSERT(transport->frontBio);
-				BIO_set_nonblock(transport->frontBio, 0);
-				transport->layer = TRANSPORT_LAYER_TSG;
-				status = TRUE;
-			}
-			else
-			{
-				rdg_free(transport->rdg);
-				transport->rdg = nullptr;
-			}
+			status = rc > 0;
 		}
 
 		if (transport_can_retry(transport->context, status) && settings->GatewayRpcTransport &&
 		    rpcFallback)
 		{
-			WINPR_ASSERT(!transport->tsg);
-			transport->tsg = tsg_new(transport);
-
-			if (!transport->tsg)
+			rc = transport_connect_gateway(transport, GATEWAY_TYPE_TSG, hostname, port, timeout,
+			                               nullptr);
+			if (rc < 0)
 				return FALSE;
-
-			/* Reset error condition from RDG */
-			freerdp_set_last_error_log(context, FREERDP_ERROR_SUCCESS);
-			status = tsg_connect(transport->tsg, hostname, port, timeout);
-
-			if (status)
-			{
-				transport->frontBio = tsg_get_bio(transport->tsg);
-				transport->layer = TRANSPORT_LAYER_TSG;
-				status = TRUE;
-			}
-			else
-			{
-				tsg_free(transport->tsg);
-				transport->tsg = nullptr;
-			}
+			status = rc > 0;
 		}
 	}
 	else
@@ -1562,30 +1571,10 @@ DWORD transport_get_event_handles(rdpTransport* transport, HANDLE* events, DWORD
 	}
 	else
 	{
-		if (transport->rdg)
+		if (transport->gateway)
 		{
 			const DWORD tmp =
-			    rdg_get_event_handles(transport->rdg, &events[nCount], count - nCount);
-
-			if (tmp == 0)
-				return 0;
-
-			nCount += tmp;
-		}
-		else if (transport->tsg)
-		{
-			const DWORD tmp =
-			    tsg_get_event_handles(transport->tsg, &events[nCount], count - nCount);
-
-			if (tmp == 0)
-				return 0;
-
-			nCount += tmp;
-		}
-		else if (transport->wst)
-		{
-			const DWORD tmp =
-			    wst_get_event_handles(transport->wst, &events[nCount], count - nCount);
+			    gateway_get_event_handles(transport->gateway, &events[nCount], count - nCount);
 
 			if (tmp == 0)
 				return 0;
@@ -1836,6 +1825,44 @@ void transport_set_aad_mode(rdpTransport* transport, BOOL AadMode)
 	transport->AadMode = AadMode;
 }
 
+static BOOL transport_default_disconnect(rdpTransport* transport);
+
+rdpGateway* transport_take_gateway_for_redirect(rdpTransport* transport)
+{
+	/* Only a gateway owned by the default transport implementation, carrying the connection
+	 * directly or under session TLS, can be taken out of it. */
+	if (!transport || !transport->gateway ||
+	    (transport->io.TransportDisconnect != transport_default_disconnect) ||
+	    (transport->layer != TRANSPORT_LAYER_TSG && transport->layer != TRANSPORT_LAYER_TSG_TLS))
+		return nullptr;
+
+	EnterCriticalSection(&transport->ReadLock);
+	EnterCriticalSection(&transport->WriteLock);
+	rdpGateway* gateway = nullptr;
+	if (gateway_detach_for_redirect(transport->gateway))
+	{
+		gateway = transport->gateway;
+		transport->gateway = nullptr;
+	}
+	LeaveCriticalSection(&transport->WriteLock);
+	LeaveCriticalSection(&transport->ReadLock);
+	return gateway;
+}
+
+void transport_stage_gateway_redirect(rdpTransport* transport, rdpGateway* gateway)
+{
+	WINPR_ASSERT(transport);
+	WINPR_ASSERT(!transport->gateway);
+	transport->gateway = gateway;
+	transport->gatewayRedirectPending = TRUE;
+}
+
+BOOL transport_has_gateway_redirect(const rdpTransport* transport)
+{
+	return transport && transport->gatewayRedirectPending &&
+	       gateway_redirect_matches(transport->gateway, transport->context->settings);
+}
+
 BOOL transport_disconnect(rdpTransport* transport)
 {
 	if (!transport)
@@ -1863,23 +1890,8 @@ static BOOL transport_default_disconnect(rdpTransport* transport)
 			BIO_free_all(transport->frontBio);
 	}
 
-	if (transport->tsg)
-	{
-		tsg_free(transport->tsg);
-		transport->tsg = nullptr;
-	}
-
-	if (transport->rdg)
-	{
-		rdg_free(transport->rdg);
-		transport->rdg = nullptr;
-	}
-
-	if (transport->wst)
-	{
-		wst_free(transport->wst);
-		transport->wst = nullptr;
-	}
+	gateway_free(transport->gateway);
+	transport->gateway = nullptr;
 
 	transport->frontBio = nullptr;
 	transport->layer = TRANSPORT_LAYER_TCP;
@@ -1887,6 +1899,7 @@ static BOOL transport_default_disconnect(rdpTransport* transport)
 	/* The TSSSP context is bound to the TLS session that just went away. */
 	tsssp_free(transport->tsssp);
 	transport->tsssp = nullptr;
+	transport->gatewayRedirectPending = FALSE;
 	LeaveCriticalSection(&(transport->WriteLock));
 	LeaveCriticalSection(&(transport->ReadLock));
 	return status;
@@ -2099,15 +2112,19 @@ BOOL freerdp_tsssp_get_context(rdpContext* context, UINT64* pTsPkgContext)
 BOOL transport_set_tsg(rdpTransport* transport, rdpTsg* tsg)
 {
 	WINPR_ASSERT(transport);
-	tsg_free(transport->tsg);
-	transport->tsg = tsg;
-	return TRUE;
+	gateway_free(transport->gateway);
+	transport->gateway = nullptr;
+	transport->gatewayRedirectPending = FALSE;
+	if (!tsg)
+		return TRUE;
+	transport->gateway = gateway_wrap(transport->context, GATEWAY_TYPE_TSG, tsg);
+	return transport->gateway != nullptr;
 }
 
 rdpTsg* transport_get_tsg(rdpTransport* transport)
 {
 	WINPR_ASSERT(transport);
-	return transport->tsg;
+	return gateway_get_tsg(transport->gateway);
 }
 
 wStream* transport_take_from_pool(rdpTransport* transport, size_t size)
