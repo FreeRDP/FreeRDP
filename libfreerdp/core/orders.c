@@ -980,6 +980,7 @@ static inline BOOL update_read_brush(wStream* s, rdpBrush* brush, BYTE fieldFlag
 			return FALSE;
 
 		brush->data = (BYTE*)brush->p8x8;
+		brush->bpp = 1;
 		Stream_Read_UINT8(s, brush->data[7]);
 		Stream_Read_UINT8(s, brush->data[6]);
 		Stream_Read_UINT8(s, brush->data[5]);
@@ -1036,6 +1037,7 @@ static inline BOOL update_write_brush(wStream* s, rdpBrush* brush, BYTE fieldFla
 	if (fieldFlags & ORDER_FIELD_05)
 	{
 		brush->data = (BYTE*)brush->p8x8;
+		brush->bpp = 1;
 		if (!Stream_EnsureRemainingCapacity(s, 7))
 			return FALSE;
 		Stream_Write_UINT8(s, brush->data[7]);

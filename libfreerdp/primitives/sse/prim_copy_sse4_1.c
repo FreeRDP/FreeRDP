@@ -49,7 +49,11 @@ static inline pstatus_t sse_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstDat
 	const __m128i smask = mm_set_epu32(0xff0b0a09, 0xff080706, 0xff050403, 0xff020100);
 	const UINT32 rem = nWidth % 6;
 
-	const int64_t width = nWidth - rem;
+	int64_t width = nWidth - rem;
+	const UINT32 rem2 = nWidth % 4;
+	if (rem2 != 0)
+		width -= rem2;
+
 	for (int64_t y = 0; y < nHeight; y++)
 	{
 		const BYTE* WINPR_RESTRICT srcLine =
