@@ -12,7 +12,10 @@
 package com.freerdp.freerdpcore.presentation;
 
 import android.app.Application;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -31,6 +34,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -212,6 +216,25 @@ public class BackupViewModel extends AndroidViewModel
 			{
 				Log.e(TAG, "Export failed", e);
 				exportState.postValue(new BackupState(false, false, e.getMessage()));
+			}
+		});
+	}
+
+	/** Deletes the file the export picker created, as long as nothing was written to it. */
+	public void discardExportFile(Uri uri)
+	{
+		executor.execute(() -> {
+			try (Cursor cursor = getApplication().getContentResolver().query(
+			         uri, new String[] { OpenableColumns.SIZE }, null, null, null))
+			{
+				if (cursor == null || !cursor.moveToFirst() || cursor.isNull(0) ||
+				    cursor.getLong(0) != 0)
+					return;
+				DocumentsContract.deleteDocument(getApplication().getContentResolver(), uri);
+			}
+			catch (FileNotFoundException | RuntimeException e)
+			{
+				Log.w(TAG, "Failed to delete " + uri, e);
 			}
 		});
 	}
