@@ -617,6 +617,13 @@ static int rpc_client_recv_fragment(rdpRpc* rpc, wStream* fragment)
 	else if (header.common.ptype == PTYPE_BIND_ACK ||
 	         header.common.ptype == PTYPE_ALTER_CONTEXT_RESP)
 	{
+		if (rpc->State != RPC_CLIENT_STATE_WAIT_SECURE_BIND_ACK)
+		{
+			WLog_Print(rpc->log, WLOG_ERROR, "unexpected RPC bind/alter response PDU in state %s",
+			           rpc_client_state_str(rpc->State));
+			goto fail;
+		}
+
 		pdu->Flags = 0;
 		pdu->Type = header.common.ptype;
 		pdu->CallId = header.common.call_id;
