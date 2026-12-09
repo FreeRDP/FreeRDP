@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Backup / restore -->
+    <string name="settings_header_backup">Backup e ripristino</string>
+    <string name="dlg_title_backup_password">Password del backup</string>
+    <string name="dlg_msg_backup_password">Inserisci una password (almeno %1$d caratteri):</string>
+    <string name="dlg_title_backup_import_mode">Importa connessioni</string>
+    <string name="dlg_msg_backup_import_mode">Esistono già connessioni con lo stesso nome e server. mantenerle entrambe o sostituire tutte le connessioni esistenti?</string>
+    <string name="dlg_backup_merge">Mantieni entrambe</string>
+    <string name="dlg_backup_replace">Sostituisci tutto</string>
+    <string name="info_backup_busy">Elaborazione…</string>
+    <string name="error_backup_wrong_password">Password errata o file di backup danneggiato</string>
+    <string name="error_backup_failed">Backup non riuscito: %1$s</string>
+    <string name="error_backup_password_too_short">La password deve avere almeno %1$d caratteri</string>
+    <string name="error_backup_read_failed">Impossibile leggere il file di backup</string>
+    <string name="error_backup_invalid_format">File di backup aFreeRDP non valido</string>
+</resources>

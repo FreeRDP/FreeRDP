@@ -1,0 +1,484 @@
+/*
+ * ViewModel for secure backup import/export — performs crypto, JSON serialization and database
+ * operations on a background thread, reporting progress and results via LiveData.
+ *
+ * Copyright 2026 Ibrahim Sevinc <ibrahim.sevinc.mail@gmail.com>
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+ * If a copy of the MPL was not distributed with this file, You can obtain one at
+ * http://mozilla.org/MPL/2.0/.
+ */
+
+package com.freerdp.freerdpcore.presentation;
+
+import android.app.Application;
+import android.net.Uri;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.lifecycle.AndroidViewModel;
+import androidx.lifecycle.LiveData;
+import androidx.lifecycle.MutableLiveData;
+
+import com.freerdp.freerdpcore.data.AppDatabase;
+import com.freerdp.freerdpcore.data.BookmarkConverter;
+import com.freerdp.freerdpcore.data.BookmarkEntity;
+import com.freerdp.freerdpcore.domain.BookmarkBase;
+import com.freerdp.freerdpcore.security.BackupCrypto;
+import com.freerdp.freerdpcore.services.ManualBookmarkGateway;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class BackupViewModel extends AndroidViewModel
+{
+	private static final String TAG = "BackupViewModel";
+
+	/** Payload field holding the array of bookmark objects inside the decrypted JSON. */
+	private static final String PAYLOAD_FIELD_BOOKMARKS = "bookmarks";
+	private static final String PAYLOAD_FIELD_DB_VERSION = "databaseVersion";
+
+	// Fields of a single bookmark object inside the payload JSON.
+	private static final String FIELD_LABEL = "label";
+	private static final String FIELD_USERNAME = "username";
+	private static final String FIELD_PASSWORD = "password";
+	private static final String FIELD_DOMAIN = "domain";
+	private static final String FIELD_HOSTNAME = "hostname";
+	private static final String FIELD_PORT = "port";
+	private static final String FIELD_COLORS = "colors";
+	private static final String FIELD_RESOLUTION = "resolution";
+	private static final String FIELD_WIDTH = "width";
+	private static final String FIELD_HEIGHT = "height";
+	private static final String FIELD_SCALE_MODE = "scaleMode";
+	private static final String FIELD_SCALE_DESKTOP = "scaleDesktop";
+	private static final String FIELD_SCALE_DEVICE = "scaleDevice";
+	private static final String FIELD_PERF_REMOTE_FX = "perfRemoteFx";
+	private static final String FIELD_PERF_GFX = "perfGfx";
+	private static final String FIELD_PERF_H264 = "perfGfxH264";
+	private static final String FIELD_PERF_WALLPAPER = "perfWallpaper";
+	private static final String FIELD_PERF_THEMING = "perfTheming";
+	private static final String FIELD_PERF_FULL_WINDOW_DRAG = "perfFullWindowDrag";
+	private static final String FIELD_PERF_MENU_ANIMATIONS = "perfMenuAnimations";
+	private static final String FIELD_PERF_FONT_SMOOTHING = "perfFontSmoothing";
+	private static final String FIELD_PERF_DESKTOP_COMPOSITION = "perfDesktopComposition";
+	private static final String FIELD_LOAD_BALANCE_INFO = "loadBalanceInfo";
+	private static final String FIELD_REDIRECT_SDCARD = "redirectSdcard";
+	private static final String FIELD_REDIRECT_SOUND = "redirectSound";
+	private static final String FIELD_REDIRECT_MICROPHONE = "redirectMicrophone";
+	private static final String FIELD_REDIRECT_CAMERA = "redirectCamera";
+	private static final String FIELD_REDIRECT_PRINTER = "redirectPrinter";
+	private static final String FIELD_REDIRECT_CLIPBOARD = "redirectClipboard";
+	private static final String FIELD_SECURITY = "security";
+	private static final String FIELD_REMOTE_PROGRAM = "remoteProgram";
+	private static final String FIELD_ALTERNATE_SHELL = "alternateShell";
+	private static final String FIELD_WORK_DIR = "workDir";
+	private static final String FIELD_CONSOLE_MODE = "consoleMode";
+	private static final String FIELD_TLS_SEC_LEVEL = "tlsSecLevel";
+	private static final String FIELD_TLS_MIN_LEVEL = "tlsMinLevel";
+	private static final String FIELD_VM_CONNECT_MODE = "vmConnectMode";
+	private static final String FIELD_VM_CONNECT_GUID = "vmConnectGuid";
+	private static final String FIELD_ENABLE_GATEWAY = "enableGatewaySettings";
+	private static final String FIELD_GATEWAY_HOSTNAME = "gatewayHostname";
+	private static final String FIELD_GATEWAY_PORT = "gatewayPort";
+	private static final String FIELD_GATEWAY_USERNAME = "gatewayUsername";
+	private static final String FIELD_GATEWAY_PASSWORD = "gatewayPassword";
+	private static final String FIELD_GATEWAY_DOMAIN = "gatewayDomain";
+	private static final String FIELD_DEBUG_LEVEL = "debugLevel";
+	private static final String FIELD_ASYNC_CHANNEL = "asyncChannel";
+	private static final String FIELD_ASYNC_UPDATE = "asyncUpdate";
+
+	/** Result of a finished export; count is the number of bookmarks written. */
+	public static class ExportResult
+	{
+		public final int count;
+
+		ExportResult(int count)
+		{
+			this.count = count;
+		}
+	}
+
+	/** Result of a finished import; counts are newly added and skipped (duplicate) bookmarks. */
+	public static class ImportResult
+	{
+		public final int added;
+		public final int skipped;
+
+		ImportResult(int added, int skipped)
+		{
+			this.added = added;
+			this.skipped = skipped;
+		}
+	}
+
+	/** Progress state shared by both operations; message is user presentable, never a secret. */
+	public static class BackupState
+	{
+		public final boolean busy;
+		public final boolean success;
+		public final String message;
+
+		BackupState(boolean busy, boolean success, String message)
+		{
+			this.busy = busy;
+			this.success = success;
+			this.message = message;
+		}
+	}
+
+	private final MutableLiveData<BackupState> exportState = new MutableLiveData<>();
+	private final MutableLiveData<BackupState> importState = new MutableLiveData<>();
+	private final MutableLiveData<ExportResult> exportResult = new MutableLiveData<>();
+	private final MutableLiveData<ImportResult> importResult = new MutableLiveData<>();
+
+	private final ManualBookmarkGateway bookmarkGateway;
+
+	// Single-thread executor keeps crypto and DB work off the UI thread
+	private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+	public BackupViewModel(@NonNull Application application)
+	{
+		super(application);
+		bookmarkGateway =
+		    new ManualBookmarkGateway(AppDatabase.getInstance(application).bookmarkDao());
+	}
+
+	public LiveData<BackupState> getExportState()
+	{
+		return exportState;
+	}
+
+	public LiveData<BackupState> getImportState()
+	{
+		return importState;
+	}
+
+	public LiveData<ExportResult> getExportResult()
+	{
+		return exportResult;
+	}
+
+	public LiveData<ImportResult> getImportResult()
+	{
+		return importResult;
+	}
+
+	/**
+	 * Encrypts all bookmarks with the given password and writes the envelope to {@code uri}.
+	 *
+	 * @param password user password, at least {@link BackupCrypto#MIN_PASSWORD_LENGTH} chars
+	 * @param uri      destination document uri picked via CreateDocument
+	 */
+	public void exportBookmarks(char[] password, Uri uri)
+	{
+		executor.execute(() -> {
+			try
+			{
+				exportState.postValue(new BackupState(true, false, null));
+
+				ArrayList<BookmarkBase> bookmarks = bookmarkGateway.findAll();
+				String json = serializeBookmarks(bookmarks);
+
+				// Encrypt fully in memory; no plaintext temp file is ever created.
+				byte[] envelope = BackupCrypto.encrypt(
+				    json.getBytes(java.nio.charset.StandardCharsets.UTF_8), password);
+
+				try (java.io.OutputStream out =
+				         getApplication().getContentResolver().openOutputStream(uri))
+				{
+					if (out == null)
+						throw new IOException("Cannot open export destination");
+					out.write(envelope);
+				}
+
+				exportResult.postValue(new ExportResult(bookmarks.size()));
+				exportState.postValue(new BackupState(false, true, null));
+			}
+			catch (BackupCrypto.BackupCryptoException e)
+			{
+				Log.e(TAG, "Export encryption failed", e);
+				exportState.postValue(new BackupState(false, false, e.getMessage()));
+			}
+			catch (IOException | JSONException e)
+			{
+				Log.e(TAG, "Export failed", e);
+				exportState.postValue(new BackupState(false, false, e.getMessage()));
+			}
+		});
+	}
+
+	/**
+	 * Reads and decrypt the backup envelope from {@code uri}, validates the payload fully and
+	 * merges it into the database.
+	 *
+	 * Duplicate policy: a bookmark is a duplicate when label, hostname, port and username all
+	 * match an existing one (hostname compared case-insensitively); duplicates are SKIPPED, the
+	 * existing entry is left untouched.
+	 *
+	 * @param password user password, at least {@link BackupCrypto#MIN_PASSWORD_LENGTH} chars
+	 * @param uri      source document uri picked via OpenDocument
+	 */
+	public void importBookmarks(char[] password, Uri uri)
+	{
+		executor.execute(() -> {
+			try
+			{
+				importState.postValue(new BackupState(true, false, null));
+
+				byte[] envelope;
+				try (java.io.InputStream in =
+				         getApplication().getContentResolver().openInputStream(uri))
+				{
+					if (in == null)
+						throw new IOException("Cannot open backup file");
+					java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+					byte[] chunk = new byte[8192];
+					int read;
+					while ((read = in.read(chunk)) != -1)
+						buffer.write(chunk, 0, read);
+					envelope = buffer.toByteArray();
+				}
+
+				// Decrypt in memory; the plaintext never touches the filesystem.
+				byte[] payload = BackupCrypto.decrypt(envelope, password);
+				ArrayList<BookmarkEntity> incoming =
+				    parseBookmarks(new String(payload, java.nio.charset.StandardCharsets.UTF_8));
+
+				// Snapshot the existing bookmarks before touching the database.
+				Set<String> existing = new HashSet<>();
+				for (BookmarkBase bm : bookmarkGateway.findAll())
+				{
+					BookmarkEntity e = BookmarkConverter.toEntity(bm);
+					existing.add(dedupeKey(e));
+				}
+
+				ArrayList<BookmarkBase> toImport = new ArrayList<>();
+				int skipped = 0;
+				for (BookmarkEntity e : incoming)
+				{
+					if (existing.contains(dedupeKey(e)))
+					{
+						skipped++;
+						continue;
+					}
+					existing.add(dedupeKey(e));
+					toImport.add(BookmarkConverter.toBookmark(e));
+				}
+
+				bookmarkGateway.insertAll(toImport);
+
+				importResult.postValue(new ImportResult(toImport.size(), skipped));
+				importState.postValue(new BackupState(false, true, null));
+			}
+			catch (BackupCrypto.BackupCryptoException e)
+			{
+				Log.e(TAG, "Import decryption failed", e);
+				importState.postValue(new BackupState(false, false, e.getMessage()));
+			}
+			catch (IOException | JSONException e)
+			{
+				Log.e(TAG, "Import failed", e);
+				importState.postValue(new BackupState(false, false, e.getMessage()));
+			}
+		});
+	}
+
+	@Override protected void onCleared()
+	{
+		super.onCleared();
+		executor.shutdown(); // Clean up threads when ViewModel dies
+	}
+
+	/**
+	 * Serializes bookmarks into the plaintext payload JSON: {@code
+	 * {"databaseVersion":...,"bookmarks":[...]}}. Every persisted column is written so an export is
+	 * a complete backup of the manual bookmarks.
+	 */
+	private static String serializeBookmarks(java.util.List<BookmarkBase> bookmarks)
+	    throws JSONException
+	{
+		JSONArray array = new JSONArray();
+		for (BookmarkBase bm : bookmarks)
+		{
+			BookmarkEntity e = BookmarkConverter.toEntity(bm);
+			JSONObject o = new JSONObject();
+			o.put(FIELD_LABEL, nullToEmpty(e.label));
+			o.put(FIELD_USERNAME, nullToEmpty(e.username));
+			o.put(FIELD_PASSWORD, nullToEmpty(e.password));
+			o.put(FIELD_DOMAIN, nullToEmpty(e.domain));
+			o.put(FIELD_HOSTNAME, nullToEmpty(e.hostname));
+			o.put(FIELD_PORT, e.port);
+			o.put(FIELD_COLORS, e.colors);
+			o.put(FIELD_RESOLUTION, e.resolution);
+			o.put(FIELD_WIDTH, e.width);
+			o.put(FIELD_HEIGHT, e.height);
+			o.put(FIELD_SCALE_MODE, e.scaleMode);
+			o.put(FIELD_SCALE_DESKTOP, e.scaleDesktop);
+			o.put(FIELD_SCALE_DEVICE, e.scaleDevice);
+			o.put(FIELD_PERF_REMOTE_FX, e.perfRemoteFx);
+			o.put(FIELD_PERF_GFX, e.perfGfx);
+			o.put(FIELD_PERF_H264, e.perfGfxH264);
+			o.put(FIELD_PERF_WALLPAPER, e.perfWallpaper);
+			o.put(FIELD_PERF_THEMING, e.perfTheming);
+			o.put(FIELD_PERF_FULL_WINDOW_DRAG, e.perfFullWindowDrag);
+			o.put(FIELD_PERF_MENU_ANIMATIONS, e.perfMenuAnimations);
+			o.put(FIELD_PERF_FONT_SMOOTHING, e.perfFontSmoothing);
+			o.put(FIELD_PERF_DESKTOP_COMPOSITION, e.perfDesktopComposition);
+			o.put(FIELD_LOAD_BALANCE_INFO, nullToEmpty(e.loadbalanceinfo));
+			o.put(FIELD_REDIRECT_SDCARD, e.redirectSdcard);
+			o.put(FIELD_REDIRECT_SOUND, e.redirectSound);
+			o.put(FIELD_REDIRECT_MICROPHONE, e.redirectMicrophone);
+			o.put(FIELD_REDIRECT_CAMERA, e.redirectCamera);
+			o.put(FIELD_REDIRECT_PRINTER, e.redirectPrinter);
+			o.put(FIELD_REDIRECT_CLIPBOARD, e.redirectClipboard);
+			o.put(FIELD_SECURITY, e.security);
+			o.put(FIELD_REMOTE_PROGRAM, e.remoteProgram);
+			o.put(FIELD_ALTERNATE_SHELL, nullToEmpty(e.alternateShell));
+			o.put(FIELD_WORK_DIR, nullToEmpty(e.workDir));
+			o.put(FIELD_CONSOLE_MODE, e.consoleMode);
+			o.put(FIELD_TLS_SEC_LEVEL, e.tlsSecLevel);
+			o.put(FIELD_TLS_MIN_LEVEL, e.tlsMinLevel);
+			o.put(FIELD_VM_CONNECT_MODE, e.vmConnectMode);
+			o.put(FIELD_VM_CONNECT_GUID, e.vmConnectGuid);
+			o.put(FIELD_ENABLE_GATEWAY, e.enableGatewaySettings);
+			o.put(FIELD_GATEWAY_HOSTNAME, nullToEmpty(e.gatewayHostname));
+			o.put(FIELD_GATEWAY_PORT, e.gatewayPort);
+			o.put(FIELD_GATEWAY_USERNAME, nullToEmpty(e.gatewayUsername));
+			o.put(FIELD_GATEWAY_PASSWORD, nullToEmpty(e.gatewayPassword));
+			o.put(FIELD_GATEWAY_DOMAIN, nullToEmpty(e.gatewayDomain));
+			o.put(FIELD_DEBUG_LEVEL, nullToEmpty(e.debugLevel));
+			o.put(FIELD_ASYNC_CHANNEL, e.asyncChannel);
+			o.put(FIELD_ASYNC_UPDATE, e.asyncUpdate);
+			array.put(o);
+		}
+
+		JSONObject payload = new JSONObject();
+		payload.put(PAYLOAD_FIELD_DB_VERSION, AppDatabase.DB_VERSION);
+		payload.put(PAYLOAD_FIELD_BOOKMARKS, array);
+		return payload.toString();
+	}
+
+	/**
+	 * Parses the plaintext payload JSON. Every field is validated and converted to a complete
+	 * {@link BookmarkEntity} before any database access happens.
+	 */
+	private static ArrayList<BookmarkEntity> parseBookmarks(String json) throws JSONException
+	{
+		JSONObject payload = new JSONObject(json);
+		if (!payload.has(PAYLOAD_FIELD_DB_VERSION))
+			throw new JSONException("Missing database version in backup payload");
+
+		Object version = payload.get(PAYLOAD_FIELD_DB_VERSION);
+		if (!(version instanceof Integer) && !(version instanceof Long))
+			throw new JSONException("Invalid database version in backup payload");
+
+		long backupVersion = ((Number)version).longValue();
+		if (backupVersion <= 0 || backupVersion > Integer.MAX_VALUE)
+			throw new JSONException("Invalid database version in backup payload");
+		if (backupVersion != AppDatabase.DB_VERSION)
+			throw new JSONException("Incompatible database version: " + backupVersion +
+			                        ". Expected: " + AppDatabase.DB_VERSION);
+
+		JSONArray array = payload.optJSONArray(PAYLOAD_FIELD_BOOKMARKS);
+		if (array == null)
+			throw new JSONException("Backup payload has no bookmarks array");
+
+		ArrayList<BookmarkEntity> result = new ArrayList<>(array.length());
+		for (int i = 0; i < array.length(); i++)
+		{
+			JSONObject o = array.getJSONObject(i);
+			BookmarkEntity e = new BookmarkEntity();
+			e.label = requiredText(o, FIELD_LABEL);
+			e.username = optionalText(o, FIELD_USERNAME);
+			e.password = optionalText(o, FIELD_PASSWORD);
+			e.domain = optionalText(o, FIELD_DOMAIN);
+			e.hostname = requiredText(o, FIELD_HOSTNAME);
+			e.port = o.optInt(FIELD_PORT, 3389);
+			if (e.port < 1 || e.port > 65535)
+				throw new JSONException("Invalid port at bookmark " + i);
+
+			e.colors = o.optInt(FIELD_COLORS, 16);
+			e.resolution = o.optInt(FIELD_RESOLUTION, 2);
+			e.width = o.optInt(FIELD_WIDTH, 1280);
+			e.height = o.optInt(FIELD_HEIGHT, 720);
+			e.scaleMode = o.optString(FIELD_SCALE_MODE, "100");
+			e.scaleDesktop = (int)Math.round(o.optDouble(FIELD_SCALE_DESKTOP, 100.0));
+			e.scaleDevice = (int)Math.round(o.optDouble(FIELD_SCALE_DEVICE, 100.0));
+
+			e.perfRemoteFx = o.optBoolean(FIELD_PERF_REMOTE_FX, false);
+			e.perfGfx = o.optBoolean(FIELD_PERF_GFX, false);
+			e.perfGfxH264 = o.optBoolean(FIELD_PERF_H264, false);
+			e.perfWallpaper = o.optBoolean(FIELD_PERF_WALLPAPER, true);
+			e.perfTheming = o.optBoolean(FIELD_PERF_THEMING, false);
+			e.perfFullWindowDrag = o.optBoolean(FIELD_PERF_FULL_WINDOW_DRAG, false);
+			e.perfMenuAnimations = o.optBoolean(FIELD_PERF_MENU_ANIMATIONS, false);
+			e.perfFontSmoothing = o.optBoolean(FIELD_PERF_FONT_SMOOTHING, false);
+			e.perfDesktopComposition = o.optBoolean(FIELD_PERF_DESKTOP_COMPOSITION, false);
+
+			e.loadbalanceinfo = optionalText(o, FIELD_LOAD_BALANCE_INFO);
+			e.redirectSdcard = o.optBoolean(FIELD_REDIRECT_SDCARD, false);
+			e.redirectSound = o.optInt(FIELD_REDIRECT_SOUND, 0);
+			e.redirectMicrophone = o.optBoolean(FIELD_REDIRECT_MICROPHONE, false);
+			e.redirectCamera = o.optBoolean(FIELD_REDIRECT_CAMERA, false);
+			e.redirectPrinter = o.optBoolean(FIELD_REDIRECT_PRINTER, false);
+			e.redirectClipboard = o.optBoolean(FIELD_REDIRECT_CLIPBOARD, true);
+			e.security = o.optInt(FIELD_SECURITY, 0);
+			e.remoteProgram = optionalText(o, FIELD_REMOTE_PROGRAM);
+			e.alternateShell = optionalText(o, FIELD_ALTERNATE_SHELL);
+			e.workDir = optionalText(o, FIELD_WORK_DIR);
+			e.consoleMode = o.optBoolean(FIELD_CONSOLE_MODE, false);
+			e.tlsSecLevel = o.optInt(FIELD_TLS_SEC_LEVEL, 0);
+			e.tlsMinLevel = o.optInt(FIELD_TLS_MIN_LEVEL, 0);
+			e.vmConnectMode = o.optBoolean(FIELD_VM_CONNECT_MODE, false);
+			e.vmConnectGuid = o.optString(FIELD_VM_CONNECT_GUID, "");
+
+			e.enableGatewaySettings = o.optBoolean(FIELD_ENABLE_GATEWAY, false);
+			e.gatewayHostname = o.optString(FIELD_GATEWAY_HOSTNAME, "");
+			e.gatewayPort = o.optInt(FIELD_GATEWAY_PORT, 443);
+			e.gatewayUsername = o.optString(FIELD_GATEWAY_USERNAME, "");
+			e.gatewayPassword = o.optString(FIELD_GATEWAY_PASSWORD, "");
+			e.gatewayDomain = o.optString(FIELD_GATEWAY_DOMAIN, "");
+
+			e.debugLevel = o.optString(FIELD_DEBUG_LEVEL, "INFO");
+			e.asyncChannel = o.optBoolean(FIELD_ASYNC_CHANNEL, false);
+			e.asyncUpdate = o.optBoolean(FIELD_ASYNC_UPDATE, false);
+
+			result.add(e);
+		}
+		return result;
+	}
+
+	// Case-insensitive hostname; label/port/username compared as-is.
+	private static String dedupeKey(BookmarkEntity e)
+	{
+		return nullToEmpty(e.label) + "|" + nullToEmpty(e.hostname).toLowerCase(Locale.ROOT) + "|" +
+		    e.port + "|" + nullToEmpty(e.username);
+	}
+
+	private static String requiredText(JSONObject o, String field) throws JSONException
+	{
+		String value = o.optString(field, "").trim();
+		if (value.isEmpty())
+			throw new JSONException("Missing field in backup payload: " + field);
+		return value;
+	}
+
+	private static String optionalText(JSONObject o, String field)
+	{
+		return o.optString(field, "");
+	}
+
+	private static String nullToEmpty(String value)
+	{
+		return value == null ? "" : value;
+	}
+}
