@@ -2074,6 +2074,23 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 				if (!nego_update_settings_from_state(rdp->nego, rdp->settings))
 					return STATE_RUN_FAILED;
 
+				if (rdp->settings->VmConnectMode &&
+				    freerdp_settings_get_uint32(rdp->settings, FreeRDP_SelectedProtocol) ==
+				        PROTOCOL_RDP)
+				{
+					if (!freerdp_settings_set_bool(rdp->settings, FreeRDP_UseRdpSecurityLayer,
+					                               TRUE))
+						return STATE_RUN_FAILED;
+
+					if (freerdp_settings_get_uint32(rdp->settings, FreeRDP_EncryptionMethods) ==
+					        0 &&
+					    !freerdp_settings_set_uint32(
+					        rdp->settings, FreeRDP_EncryptionMethods,
+					        ENCRYPTION_METHOD_40BIT | ENCRYPTION_METHOD_56BIT |
+					            ENCRYPTION_METHOD_128BIT | ENCRYPTION_METHOD_FIPS))
+						return STATE_RUN_FAILED;
+				}
+
 				if (nego_get_state(rdp->nego) != NEGO_STATE_FINAL)
 				{
 					WLog_Print(rdp->log, WLOG_ERROR, "%s - nego_recv() fail",
@@ -2092,7 +2109,11 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 
 					if (rdp->settings->VmConnectMode)
 					{
-						if (!nego_set_state(rdp->nego, NEGO_STATE_NLA))
+						nego_enable_rdp(rdp->nego, TRUE);
+						nego_enable_tls(rdp->nego, TRUE);
+						if (!nego_set_selected_protocol(rdp->nego, PROTOCOL_RDP))
+							status = STATE_RUN_FAILED;
+						else if (!nego_set_state(rdp->nego, NEGO_STATE_NLA))
 							status = STATE_RUN_FAILED;
 						else if (!nego_set_requested_protocols(rdp->nego,
 						                                       PROTOCOL_HYBRID | PROTOCOL_SSL))
