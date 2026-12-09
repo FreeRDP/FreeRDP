@@ -36,3 +36,10 @@ bool sdl_wayland_set_app_id(SDL_Window* window, const char* appId);
 
 /* Ask the compositor to maximize the window, even if SDL sees it as maximized already. */
 bool sdl_wayland_set_maximized(SDL_Window* window);
+
+/* Check whether Wayland border insets are supported (SDL >= 3.5.0). */
+[[nodiscard]] bool sdl_wayland_has_border_insets();
+
+/* Set Wayland border insets outside xdg window geometry for resize margins (SDL >= 3.5.0). */
+[[nodiscard]] bool sdl_wayland_set_border_insets(SDL_Window* window, int left, int right, int top,
+                                                 int bottom);

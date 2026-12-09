@@ -239,6 +239,34 @@ bool sdl_wayland_set_maximized(SDL_Window* window)
 	return true;
 }
 
+bool sdl_wayland_has_border_insets()
+{
+#if SDL_VERSION_ATLEAST(3, 5, 0)
+	/* libdecor ignores the insets. */
+	return (SDL_GetVersion() >= SDL_VERSIONNUM(3, 5, 0)) &&
+	       !SDL_GetHintBoolean(SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, true);
+#else
+	return false;
+#endif
+}
+
+bool sdl_wayland_set_border_insets(WINPR_ATTR_UNUSED SDL_Window* window, WINPR_ATTR_UNUSED int left,
+                                   WINPR_ATTR_UNUSED int right, WINPR_ATTR_UNUSED int top,
+                                   WINPR_ATTR_UNUSED int bottom)
+{
+#if SDL_VERSION_ATLEAST(3, 5, 0)
+	WINPR_ASSERT(window);
+	/* Insets are excluded from the xdg toplevel window geometry. */
+	const auto props = SDL_GetWindowProperties(window);
+	return SDL_SetNumberProperty(props, SDL_PROP_WINDOW_WAYLAND_BORDER_INSET_LEFT_NUMBER, left) &&
+	       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_WAYLAND_BORDER_INSET_RIGHT_NUMBER, right) &&
+	       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_WAYLAND_BORDER_INSET_TOP_NUMBER, top) &&
+	       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_WAYLAND_BORDER_INSET_BOTTOM_NUMBER, bottom);
+#else
+	return false;
+#endif
+}
+
 #else /* !WITH_SDL_WAYLAND_NATIVE */
 
 void sdl_wayland_move_prepare(WINPR_ATTR_UNUSED SDL_Window* window)
@@ -258,6 +286,18 @@ bool sdl_wayland_begin_resize(WINPR_ATTR_UNUSED SDL_Window* window,
 
 bool sdl_wayland_set_app_id(WINPR_ATTR_UNUSED SDL_Window* window,
                             WINPR_ATTR_UNUSED const char* appId)
+{
+	return false;
+}
+
+bool sdl_wayland_has_border_insets()
+{
+	return false;
+}
+
+bool sdl_wayland_set_border_insets(WINPR_ATTR_UNUSED SDL_Window* window, WINPR_ATTR_UNUSED int left,
+                                   WINPR_ATTR_UNUSED int right, WINPR_ATTR_UNUSED int top,
+                                   WINPR_ATTR_UNUSED int bottom)
 {
 	return false;
 }

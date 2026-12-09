@@ -28,7 +28,7 @@
 #include <freerdp/utils/string.h>
 
 SdlWindow::SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect,
-                     [[maybe_unused]] Uint32 flags)
+                     [[maybe_unused]] Uint32 flags, [[maybe_unused]] bool waylandInsets)
     : _initialW(rect.w), _initialH(rect.h), _displayID(id)
 {
 	float pd = SDL_GetDisplayContentScale(id);
@@ -60,6 +60,11 @@ SdlWindow::SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect&
 	/* RAIL windows are created hidden until first paint to avoid black flash. */
 	if (flags & SDL_WINDOW_HIDDEN)
 		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+
+#if SDL_VERSION_ATLEAST(3, 5, 0)
+	if (waylandInsets)
+		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_WAYLAND_ENABLE_INSETS_BOOLEAN, true);
+#endif
 
 	_window = SDL_CreateWindowWithProperties(props);
 	SDL_DestroyProperties(props);
@@ -905,7 +910,7 @@ SdlWindow SdlWindow::create(SDL_DisplayID id, const std::string& title, Uint32 f
 SdlWindow SdlWindow::create(SDL_DisplayID id, const std::string& title, Uint32 flags,
                             const SDL_Rect& rect)
 {
-	return SdlWindow{ id, title, rect, flags };
+	return SdlWindow{ id, title, rect, flags, true };
 }
 
 /* Popup constructor: positioned relative to the parent origin. */

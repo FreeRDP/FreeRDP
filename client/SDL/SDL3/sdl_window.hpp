@@ -37,7 +37,7 @@ class SdlWindow
   public:
 	[[nodiscard]] static SdlWindow create(SDL_DisplayID id, const std::string& title, Uint32 flags,
 	                                      Uint32 width = 0, Uint32 height = 0);
-	/* Create at an explicit position+size (RAIL windows: server-driven geometry). */
+	/* Create at an explicit position+size (RAIL windows, border insets enabled). */
 	[[nodiscard]] static SdlWindow create(SDL_DisplayID id, const std::string& title, Uint32 flags,
 	                                      const SDL_Rect& rect);
 	/* Popup: no taskbar entry, no keyboard focus, Wayland-positionable (xdg_popup). */
@@ -119,7 +119,8 @@ class SdlWindow
 	void pruneVideoOverlays(const std::function<bool(Uint64)>& keep);
 
   protected:
-	SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect, Uint32 flags);
+	SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect, Uint32 flags,
+	          bool waylandInsets = false);
 	SdlWindow(SDL_Window* parent, const SDL_Rect& rect, bool transparent, bool tooltip);
 
 	[[nodiscard]] static bool fill(SDL_Window* window, Uint8 r = 0x00, Uint8 g = 0x00,
