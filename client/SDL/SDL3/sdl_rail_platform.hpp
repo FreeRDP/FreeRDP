@@ -82,6 +82,9 @@ void railPlatformPrepareWindow(SDL_Window* window);
 /* Place a window by its client rect where SDL cannot (Win32 native frame); false otherwise. */
 bool railPlatformSetWindowRect(SDL_Window* window, const SDL_Rect& rect);
 
+/** Bounds (or usable bounds) of a display in pixels; SDL reports them in points. */
+[[nodiscard]] bool railDisplayRect(SDL_DisplayID display, bool usable, SDL_Rect& rect);
+
 /* ModalLoop: redraw on the native loop's ticks; resize at start (RAIL_WMSZ_* edge) and end
  * of a native-frame resize. A default handler unregisters. */
 struct RailNativeLoopHandler

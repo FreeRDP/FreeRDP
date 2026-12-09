@@ -22,6 +22,8 @@
 #include "sdl_win32.hpp"
 #include "sdl_x11.hpp"
 
+#include <cmath>
+
 #include <freerdp/log.h>
 #include <freerdp/rail.h>
 
@@ -143,6 +145,23 @@ void railPlatformPrepareWindow(SDL_Window* window)
 		default:
 			break;
 	}
+}
+
+bool railDisplayRect(SDL_DisplayID display, bool usable, SDL_Rect& rect)
+{
+	SDL_Rect bounds{};
+	if (!SDL_GetDisplayBounds(display, &bounds))
+		return false;
+	SDL_Rect area = bounds;
+	if (usable && !SDL_GetDisplayUsableBounds(display, &area))
+		return false;
+	const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display);
+	const float density = (mode && (mode->pixel_density > 0.0f)) ? mode->pixel_density : 1.0f;
+	const auto scaled = [density](int points)
+	{ return static_cast<int>(std::lroundf(static_cast<float>(points) * density)); };
+	rect = { bounds.x + scaled(area.x - bounds.x), bounds.y + scaled(area.y - bounds.y),
+		     scaled(area.w), scaled(area.h) };
+	return true;
 }
 
 bool railPlatformSetWindowRect(SDL_Window* window, const SDL_Rect& rect)
