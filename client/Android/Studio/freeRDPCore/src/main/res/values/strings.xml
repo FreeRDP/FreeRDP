@@ -358,6 +358,7 @@
     <string name="error_backup_password_too_short">Password must be at least %1$d characters</string>
     <string name="error_backup_read_failed">Could not read the backup file</string>
     <string name="error_backup_invalid_format">Not a valid aFreeRDP backup file</string>
+    <string name="error_backup_newer_version">This backup was made with a newer version of aFreeRDP</string>
     <string name="preference_key_security_export_bookmarks" translatable="false">security.export_bookmarks</string>
     <string name="preference_key_security_import_bookmarks" translatable="false">security.import_bookmarks</string>
     <string name="accessibility_keyboard_label">aFreeRDP Physical Keyboard</string>
