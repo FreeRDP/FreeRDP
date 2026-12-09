@@ -20,6 +20,7 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.security.spec.KeySpec;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
@@ -40,6 +41,9 @@ public final class BackupCrypto
 
 	/** PBKDF2 iteration count (OWASP 2023 recommendation for PBKDF2-HmacSHA256). */
 	private static final int PBKDF2_ITERATIONS = 600000;
+
+	/** Upper bound for the iteration count read from a backup file. */
+	private static final int MAX_ITERATIONS = 10 * PBKDF2_ITERATIONS;
 
 	/** Salt length in bytes. */
 	private static final int SALT_LENGTH = 16;
@@ -128,10 +132,49 @@ public final class BackupCrypto
 	 */
 	public static byte[] decrypt(byte[] envelope, char[] password) throws BackupCryptoException
 	{
-		if (envelope == null || envelope.length == 0)
-			throw new BackupCryptoException("Empty backup file");
 		if (password == null || password.length < MIN_PASSWORD_LENGTH)
 			throw new BackupCryptoException("Password too short");
+
+		Envelope env = parseEnvelope(envelope);
+		try
+		{
+			SecretKey key = deriveKey(password, env.salt, env.iterations);
+			Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+			cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_LENGTH_BITS, env.iv));
+			return cipher.doFinal(env.cipherText);
+		}
+		catch (AEADBadTagException e)
+		{
+			throw new WrongPasswordException(e);
+		}
+		catch (GeneralSecurityException e)
+		{
+			throw new BackupCryptoException("Decryption failed", e);
+		}
+	}
+
+	/**
+	 * Checks that the envelope is one this build can read, without decrypting it.
+	 *
+	 * @throws BackupCryptoException on a malformed or unsupported envelope
+	 */
+	public static void checkEnvelope(byte[] envelope) throws BackupCryptoException
+	{
+		parseEnvelope(envelope);
+	}
+
+	private static final class Envelope
+	{
+		int iterations;
+		byte[] salt;
+		byte[] iv;
+		byte[] cipherText;
+	}
+
+	private static Envelope parseEnvelope(byte[] envelope) throws BackupCryptoException
+	{
+		if (envelope == null || envelope.length == 0)
+			throw new BackupCryptoException("Empty backup file");
 
 		JSONObject root;
 		try
@@ -144,6 +187,8 @@ public final class BackupCrypto
 		}
 
 		int version = root.optInt(ENVELOPE_FIELD_VERSION, -1);
+		if (version > FORMAT_VERSION)
+			throw new NewerVersionException(version);
 		if (version != FORMAT_VERSION)
 			throw new BackupCryptoException("Unsupported backup version: " + version);
 
@@ -151,32 +196,21 @@ public final class BackupCrypto
 		if (!KDF_PBKDF2_SHA256.equals(kdf))
 			throw new BackupCryptoException("Unsupported key derivation: " + kdf);
 
-		int iterations = root.optInt(ENVELOPE_FIELD_ITERATIONS, -1);
-		if (iterations < 1)
+		Envelope env = new Envelope();
+		env.iterations = root.optInt(ENVELOPE_FIELD_ITERATIONS, -1);
+		if (env.iterations < 1 || env.iterations > MAX_ITERATIONS)
 			throw new BackupCryptoException("Invalid iteration count");
 
-		byte[] salt = decode(root, ENVELOPE_FIELD_SALT);
-		byte[] iv = decode(root, ENVELOPE_FIELD_IV);
-		byte[] cipherText = decode(root, ENVELOPE_FIELD_DATA);
-		if (salt.length != SALT_LENGTH)
+		env.salt = decode(root, ENVELOPE_FIELD_SALT);
+		env.iv = decode(root, ENVELOPE_FIELD_IV);
+		env.cipherText = decode(root, ENVELOPE_FIELD_DATA);
+		if (env.salt.length != SALT_LENGTH)
 			throw new BackupCryptoException("Invalid salt length");
-		if (iv.length != IV_LENGTH)
+		if (env.iv.length != IV_LENGTH)
 			throw new BackupCryptoException("Invalid nonce length");
-		if (cipherText.length == 0)
+		if (env.cipherText.length <= TAG_LENGTH_BITS / 8)
 			throw new BackupCryptoException("Invalid payload");
-
-		try
-		{
-			SecretKey key = deriveKey(password, salt, iterations);
-			Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-			cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_LENGTH_BITS, iv));
-			return cipher.doFinal(cipherText);
-		}
-		catch (GeneralSecurityException e)
-		{
-			// AEADBadTagException lands here: wrong password or corrupted file.
-			throw new BackupCryptoException("Wrong password or corrupted backup file", e);
-		}
+		return env;
 	}
 
 	private static SecretKey deriveKey(char[] password, byte[] salt, int iterations)
@@ -219,6 +253,24 @@ public final class BackupCrypto
 		public BackupCryptoException(String message, Throwable cause)
 		{
 			super(message, cause);
+		}
+	}
+
+	/** Raised for a backup written by a newer format version. */
+	public static class NewerVersionException extends BackupCryptoException
+	{
+		NewerVersionException(int version)
+		{
+			super("Unsupported backup version: " + version);
+		}
+	}
+
+	/** Raised when the password is wrong or the file was modified. */
+	public static class WrongPasswordException extends BackupCryptoException
+	{
+		WrongPasswordException(Throwable cause)
+		{
+			super("Wrong password or corrupted backup file", cause);
 		}
 	}
 }

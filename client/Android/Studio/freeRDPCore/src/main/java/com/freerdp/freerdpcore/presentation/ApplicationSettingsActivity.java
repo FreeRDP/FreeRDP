@@ -167,22 +167,27 @@ public class ApplicationSettingsActivity
 			viewModel.getExportState().observe(this, this::onBackupStateChanged);
 			viewModel.getImportState().observe(this, this::onBackupStateChanged);
 			viewModel.getExportResult().observe(this, result -> {
-				if (result != null)
-					Toast
-					    .makeText(requireContext(),
-					              getString(R.string.info_export_success, result.count),
-					              Toast.LENGTH_LONG)
-					    .show();
+				if (result == null)
+					return;
+				Toast
+				    .makeText(requireContext(),
+				              getString(R.string.info_export_success, result.count),
+				              Toast.LENGTH_LONG)
+				    .show();
+				viewModel.clearFinished();
 			});
 			viewModel.getImportResult().observe(this, result -> {
-				if (result != null)
-					Toast
-					    .makeText(
-					        requireContext(),
-					        getString(R.string.info_import_success, result.added, result.skipped),
-					        Toast.LENGTH_LONG)
-					    .show();
+				if (result == null)
+					return;
+				Toast
+				    .makeText(requireContext(),
+				              getString(R.string.info_import_success, result.added, result.skipped),
+				              Toast.LENGTH_LONG)
+				    .show();
+				viewModel.clearFinished();
 			});
+
+			viewModel.getCheckedFile().observe(this, this::onBackupFileChecked);
 
 			exportLauncher = registerForActivityResult(
 			    new ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -226,9 +231,10 @@ public class ApplicationSettingsActivity
 			{
 				new AlertDialog.Builder(requireContext())
 				    .setTitle(R.string.settings_header_backup)
-				    .setMessage(getString(R.string.error_backup_failed, state.message))
+				    .setMessage(state.message)
 				    .setPositiveButton(android.R.string.ok, null)
 				    .show();
+				viewModel.clearFinished();
 			}
 		}
 
@@ -343,6 +349,14 @@ public class ApplicationSettingsActivity
 		{
 			if (uri == null)
 				return;
+			viewModel.checkBackupFile(uri);
+		}
+
+		private void onBackupFileChecked(Uri uri)
+		{
+			if (uri == null)
+				return;
+			viewModel.consumeCheckedFile();
 			showPasswordDialog(false, password -> viewModel.importBookmarks(password, uri), null);
 		}
 	}

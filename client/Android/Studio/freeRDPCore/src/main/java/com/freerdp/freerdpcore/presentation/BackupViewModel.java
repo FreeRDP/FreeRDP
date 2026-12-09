@@ -23,6 +23,7 @@ import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
+import com.freerdp.freerdpcore.R;
 import com.freerdp.freerdpcore.data.AppDatabase;
 import com.freerdp.freerdpcore.data.BookmarkConverter;
 import com.freerdp.freerdpcore.data.BookmarkEntity;
@@ -46,6 +47,9 @@ import java.util.concurrent.Executors;
 public class BackupViewModel extends AndroidViewModel
 {
 	private static final String TAG = "BackupViewModel";
+
+	/** Backups are a few KB per bookmark; anything larger is not a backup. */
+	private static final int MAX_BACKUP_SIZE = 16 * 1024 * 1024;
 
 	/** Payload field holding the array of bookmark objects inside the decrypted JSON. */
 	private static final String PAYLOAD_FIELD_BOOKMARKS = "bookmarks";
@@ -139,10 +143,19 @@ public class BackupViewModel extends AndroidViewModel
 		}
 	}
 
+	private static final class NewerBackupException extends JSONException
+	{
+		NewerBackupException(long version)
+		{
+			super("Backup from a newer database version: " + version);
+		}
+	}
+
 	private final MutableLiveData<BackupState> exportState = new MutableLiveData<>();
 	private final MutableLiveData<BackupState> importState = new MutableLiveData<>();
 	private final MutableLiveData<ExportResult> exportResult = new MutableLiveData<>();
 	private final MutableLiveData<ImportResult> importResult = new MutableLiveData<>();
+	private final MutableLiveData<Uri> checkedFile = new MutableLiveData<>();
 
 	private final ManualBookmarkGateway bookmarkGateway;
 
@@ -176,6 +189,50 @@ public class BackupViewModel extends AndroidViewModel
 		return importResult;
 	}
 
+	/** A file that passed {@link #checkBackupFile(Uri)}, null once consumed. */
+	public LiveData<Uri> getCheckedFile()
+	{
+		return checkedFile;
+	}
+
+	public void consumeCheckedFile()
+	{
+		checkedFile.setValue(null);
+	}
+
+	/** Drops finished states and results, so they are not shown again after a recreation. */
+	public void clearFinished()
+	{
+		clearIfDone(exportState);
+		clearIfDone(importState);
+		exportResult.setValue(null);
+		importResult.setValue(null);
+	}
+
+	private static void clearIfDone(MutableLiveData<BackupState> state)
+	{
+		final BackupState value = state.getValue();
+		if ((value != null) && !value.busy)
+			state.setValue(null);
+	}
+
+	/** Checks that {@code uri} is a backup file before the password is asked. */
+	public void checkBackupFile(Uri uri)
+	{
+		executor.execute(() -> {
+			try
+			{
+				BackupCrypto.checkEnvelope(readFile(uri));
+				checkedFile.postValue(uri);
+			}
+			catch (BackupCrypto.BackupCryptoException | IOException e)
+			{
+				Log.e(TAG, "Backup file check failed", e);
+				importState.postValue(new BackupState(false, false, importError(e)));
+			}
+		});
+	}
+
 	/**
 	 * Encrypts all bookmarks with the given password and writes the envelope to {@code uri}.
 	 *
@@ -207,15 +264,12 @@ public class BackupViewModel extends AndroidViewModel
 				exportResult.postValue(new ExportResult(bookmarks.size()));
 				exportState.postValue(new BackupState(false, true, null));
 			}
-			catch (BackupCrypto.BackupCryptoException e)
-			{
-				Log.e(TAG, "Export encryption failed", e);
-				exportState.postValue(new BackupState(false, false, e.getMessage()));
-			}
-			catch (IOException | JSONException e)
+			catch (BackupCrypto.BackupCryptoException | IOException | JSONException e)
 			{
 				Log.e(TAG, "Export failed", e);
-				exportState.postValue(new BackupState(false, false, e.getMessage()));
+				String detail = e.getMessage() != null ? e.getMessage() : e.toString();
+				String message = getApplication().getString(R.string.error_backup_failed, detail);
+				exportState.postValue(new BackupState(false, false, message));
 			}
 		});
 	}
@@ -257,19 +311,7 @@ public class BackupViewModel extends AndroidViewModel
 			{
 				importState.postValue(new BackupState(true, false, null));
 
-				byte[] envelope;
-				try (java.io.InputStream in =
-				         getApplication().getContentResolver().openInputStream(uri))
-				{
-					if (in == null)
-						throw new IOException("Cannot open backup file");
-					java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-					byte[] chunk = new byte[8192];
-					int read;
-					while ((read = in.read(chunk)) != -1)
-						buffer.write(chunk, 0, read);
-					envelope = buffer.toByteArray();
-				}
+				byte[] envelope = readFile(uri);
 
 				// Decrypt in memory; the plaintext never touches the filesystem.
 				byte[] payload = BackupCrypto.decrypt(envelope, password);
@@ -302,17 +344,49 @@ public class BackupViewModel extends AndroidViewModel
 				importResult.postValue(new ImportResult(toImport.size(), skipped));
 				importState.postValue(new BackupState(false, true, null));
 			}
-			catch (BackupCrypto.BackupCryptoException e)
-			{
-				Log.e(TAG, "Import decryption failed", e);
-				importState.postValue(new BackupState(false, false, e.getMessage()));
-			}
-			catch (IOException | JSONException e)
+			catch (BackupCrypto.BackupCryptoException | IOException | JSONException e)
 			{
 				Log.e(TAG, "Import failed", e);
-				importState.postValue(new BackupState(false, false, e.getMessage()));
+				importState.postValue(new BackupState(false, false, importError(e)));
 			}
 		});
+	}
+
+	private byte[] readFile(Uri uri) throws IOException, BackupCrypto.BackupCryptoException
+	{
+		try (java.io.InputStream in = getApplication().getContentResolver().openInputStream(uri))
+		{
+			if (in == null)
+				throw new IOException("Cannot open backup file");
+			java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+			byte[] chunk = new byte[8192];
+			int read;
+			while ((read = in.read(chunk)) != -1)
+			{
+				if (buffer.size() + read > MAX_BACKUP_SIZE)
+					throw new BackupCrypto.BackupCryptoException("Backup file too large");
+				buffer.write(chunk, 0, read);
+			}
+			return buffer.toByteArray();
+		}
+		catch (SecurityException | IllegalArgumentException e)
+		{
+			throw new IOException("Cannot open backup file", e);
+		}
+	}
+
+	private String importError(Exception e)
+	{
+		int id = R.string.error_backup_invalid_format;
+		if (e instanceof BackupCrypto.WrongPasswordException)
+			id = R.string.error_backup_wrong_password;
+		else if (e instanceof NewerBackupException)
+			id = R.string.error_backup_newer_version;
+		else if (e instanceof BackupCrypto.NewerVersionException)
+			id = R.string.error_backup_newer_version;
+		else if (e instanceof IOException)
+			id = R.string.error_backup_read_failed;
+		return getApplication().getString(id);
 	}
 
 	@Override protected void onCleared()
@@ -407,9 +481,9 @@ public class BackupViewModel extends AndroidViewModel
 		long backupVersion = ((Number)version).longValue();
 		if (backupVersion <= 0 || backupVersion > Integer.MAX_VALUE)
 			throw new JSONException("Invalid database version in backup payload");
-		if (backupVersion != AppDatabase.DB_VERSION)
-			throw new JSONException("Incompatible database version: " + backupVersion +
-			                        ". Expected: " + AppDatabase.DB_VERSION);
+		// Older backups only miss newer columns, which keep their defaults.
+		if (backupVersion > AppDatabase.DB_VERSION)
+			throw new NewerBackupException(backupVersion);
 
 		JSONArray array = payload.optJSONArray(PAYLOAD_FIELD_BOOKMARKS);
 		if (array == null)
@@ -425,55 +499,56 @@ public class BackupViewModel extends AndroidViewModel
 			e.password = optionalText(o, FIELD_PASSWORD);
 			e.domain = optionalText(o, FIELD_DOMAIN);
 			e.hostname = requiredText(o, FIELD_HOSTNAME);
-			e.port = o.optInt(FIELD_PORT, 3389);
+			e.port = o.optInt(FIELD_PORT, e.port);
 			if (e.port < 1 || e.port > 65535)
 				throw new JSONException("Invalid port at bookmark " + i);
 
-			e.colors = o.optInt(FIELD_COLORS, 16);
-			e.resolution = o.optInt(FIELD_RESOLUTION, 2);
-			e.width = o.optInt(FIELD_WIDTH, 1280);
-			e.height = o.optInt(FIELD_HEIGHT, 720);
-			e.scaleMode = o.optString(FIELD_SCALE_MODE, "100");
-			e.scaleDesktop = (int)Math.round(o.optDouble(FIELD_SCALE_DESKTOP, 100.0));
-			e.scaleDevice = (int)Math.round(o.optDouble(FIELD_SCALE_DEVICE, 100.0));
+			e.colors = o.optInt(FIELD_COLORS, e.colors);
+			e.resolution = o.optInt(FIELD_RESOLUTION, e.resolution);
+			e.width = o.optInt(FIELD_WIDTH, e.width);
+			e.height = o.optInt(FIELD_HEIGHT, e.height);
+			e.scaleMode = o.optString(FIELD_SCALE_MODE, e.scaleMode);
+			e.scaleDesktop = (int)Math.round(o.optDouble(FIELD_SCALE_DESKTOP, e.scaleDesktop));
+			e.scaleDevice = (int)Math.round(o.optDouble(FIELD_SCALE_DEVICE, e.scaleDevice));
 
-			e.perfRemoteFx = o.optBoolean(FIELD_PERF_REMOTE_FX, false);
-			e.perfGfx = o.optBoolean(FIELD_PERF_GFX, false);
-			e.perfGfxH264 = o.optBoolean(FIELD_PERF_H264, false);
-			e.perfWallpaper = o.optBoolean(FIELD_PERF_WALLPAPER, true);
-			e.perfTheming = o.optBoolean(FIELD_PERF_THEMING, false);
-			e.perfFullWindowDrag = o.optBoolean(FIELD_PERF_FULL_WINDOW_DRAG, false);
-			e.perfMenuAnimations = o.optBoolean(FIELD_PERF_MENU_ANIMATIONS, false);
-			e.perfFontSmoothing = o.optBoolean(FIELD_PERF_FONT_SMOOTHING, false);
-			e.perfDesktopComposition = o.optBoolean(FIELD_PERF_DESKTOP_COMPOSITION, false);
+			e.perfRemoteFx = o.optBoolean(FIELD_PERF_REMOTE_FX, e.perfRemoteFx);
+			e.perfGfx = o.optBoolean(FIELD_PERF_GFX, e.perfGfx);
+			e.perfGfxH264 = o.optBoolean(FIELD_PERF_H264, e.perfGfxH264);
+			e.perfWallpaper = o.optBoolean(FIELD_PERF_WALLPAPER, e.perfWallpaper);
+			e.perfTheming = o.optBoolean(FIELD_PERF_THEMING, e.perfTheming);
+			e.perfFullWindowDrag = o.optBoolean(FIELD_PERF_FULL_WINDOW_DRAG, e.perfFullWindowDrag);
+			e.perfMenuAnimations = o.optBoolean(FIELD_PERF_MENU_ANIMATIONS, e.perfMenuAnimations);
+			e.perfFontSmoothing = o.optBoolean(FIELD_PERF_FONT_SMOOTHING, e.perfFontSmoothing);
+			e.perfDesktopComposition =
+			    o.optBoolean(FIELD_PERF_DESKTOP_COMPOSITION, e.perfDesktopComposition);
 
 			e.loadbalanceinfo = optionalText(o, FIELD_LOAD_BALANCE_INFO);
-			e.redirectSdcard = o.optBoolean(FIELD_REDIRECT_SDCARD, false);
-			e.redirectSound = o.optInt(FIELD_REDIRECT_SOUND, 0);
-			e.redirectMicrophone = o.optBoolean(FIELD_REDIRECT_MICROPHONE, false);
-			e.redirectCamera = o.optBoolean(FIELD_REDIRECT_CAMERA, false);
-			e.redirectPrinter = o.optBoolean(FIELD_REDIRECT_PRINTER, false);
-			e.redirectClipboard = o.optBoolean(FIELD_REDIRECT_CLIPBOARD, true);
-			e.security = o.optInt(FIELD_SECURITY, 0);
+			e.redirectSdcard = o.optBoolean(FIELD_REDIRECT_SDCARD, e.redirectSdcard);
+			e.redirectSound = o.optInt(FIELD_REDIRECT_SOUND, e.redirectSound);
+			e.redirectMicrophone = o.optBoolean(FIELD_REDIRECT_MICROPHONE, e.redirectMicrophone);
+			e.redirectCamera = o.optBoolean(FIELD_REDIRECT_CAMERA, e.redirectCamera);
+			e.redirectPrinter = o.optBoolean(FIELD_REDIRECT_PRINTER, e.redirectPrinter);
+			e.redirectClipboard = o.optBoolean(FIELD_REDIRECT_CLIPBOARD, e.redirectClipboard);
+			e.security = o.optInt(FIELD_SECURITY, e.security);
 			e.remoteProgram = optionalText(o, FIELD_REMOTE_PROGRAM);
 			e.alternateShell = optionalText(o, FIELD_ALTERNATE_SHELL);
 			e.workDir = optionalText(o, FIELD_WORK_DIR);
-			e.consoleMode = o.optBoolean(FIELD_CONSOLE_MODE, false);
-			e.tlsSecLevel = o.optInt(FIELD_TLS_SEC_LEVEL, 0);
-			e.tlsMinLevel = o.optInt(FIELD_TLS_MIN_LEVEL, 0);
-			e.vmConnectMode = o.optBoolean(FIELD_VM_CONNECT_MODE, false);
-			e.vmConnectGuid = o.optString(FIELD_VM_CONNECT_GUID, "");
+			e.consoleMode = o.optBoolean(FIELD_CONSOLE_MODE, e.consoleMode);
+			e.tlsSecLevel = o.optInt(FIELD_TLS_SEC_LEVEL, e.tlsSecLevel);
+			e.tlsMinLevel = o.optInt(FIELD_TLS_MIN_LEVEL, e.tlsMinLevel);
+			e.vmConnectMode = o.optBoolean(FIELD_VM_CONNECT_MODE, e.vmConnectMode);
+			e.vmConnectGuid = o.optString(FIELD_VM_CONNECT_GUID, e.vmConnectGuid);
 
-			e.enableGatewaySettings = o.optBoolean(FIELD_ENABLE_GATEWAY, false);
-			e.gatewayHostname = o.optString(FIELD_GATEWAY_HOSTNAME, "");
-			e.gatewayPort = o.optInt(FIELD_GATEWAY_PORT, 443);
-			e.gatewayUsername = o.optString(FIELD_GATEWAY_USERNAME, "");
-			e.gatewayPassword = o.optString(FIELD_GATEWAY_PASSWORD, "");
-			e.gatewayDomain = o.optString(FIELD_GATEWAY_DOMAIN, "");
+			e.enableGatewaySettings = o.optBoolean(FIELD_ENABLE_GATEWAY, e.enableGatewaySettings);
+			e.gatewayHostname = o.optString(FIELD_GATEWAY_HOSTNAME, e.gatewayHostname);
+			e.gatewayPort = o.optInt(FIELD_GATEWAY_PORT, e.gatewayPort);
+			e.gatewayUsername = o.optString(FIELD_GATEWAY_USERNAME, e.gatewayUsername);
+			e.gatewayPassword = o.optString(FIELD_GATEWAY_PASSWORD, e.gatewayPassword);
+			e.gatewayDomain = o.optString(FIELD_GATEWAY_DOMAIN, e.gatewayDomain);
 
-			e.debugLevel = o.optString(FIELD_DEBUG_LEVEL, "INFO");
-			e.asyncChannel = o.optBoolean(FIELD_ASYNC_CHANNEL, false);
-			e.asyncUpdate = o.optBoolean(FIELD_ASYNC_UPDATE, false);
+			e.debugLevel = o.optString(FIELD_DEBUG_LEVEL, e.debugLevel);
+			e.asyncChannel = o.optBoolean(FIELD_ASYNC_CHANNEL, e.asyncChannel);
+			e.asyncUpdate = o.optBoolean(FIELD_ASYNC_UPDATE, e.asyncUpdate);
 
 			result.add(e);
 		}
