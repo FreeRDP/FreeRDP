@@ -46,11 +46,21 @@ encomsp_change_participant_control_level(EncomspServerContext* context,
 	          "ChangeParticipantControlLevel: ParticipantId: %" PRIu32 " Flags: 0x%04" PRIX16 "",
 	          pdu->ParticipantId, pdu->Flags);
 
-	mayView = (pdu->Flags & ENCOMSP_MAY_VIEW) != 0;
-	mayInteract = (pdu->Flags & ENCOMSP_MAY_INTERACT) != 0;
+	const BOOL wasInteractive = client->mayInteract;
+
+	mayView = (pdu->Flags & ENCOMSP_REQUEST_VIEW) != 0;
+	mayInteract = (pdu->Flags & ENCOMSP_REQUEST_INTERACT) != 0;
 
 	if (mayInteract && !mayView)
 		mayView = TRUE; /* may interact implies may view */
+
+	/* The PDU is a request, not a grant: the server options are the maximum
+	 * permissions a participant is entitled to. Interaction implies viewing,
+	 * so a server that allows interaction implicitly allows viewing too. */
+	const BOOL serverMayInteract = client->server->mayInteract;
+	const BOOL serverMayView = client->server->mayView || serverMayInteract;
+	mayInteract = mayInteract && serverMayInteract;
+	mayView = mayView && serverMayView;
 
 	if (mayInteract)
 	{
@@ -89,6 +99,12 @@ encomsp_change_participant_control_level(EncomspServerContext* context,
 			client->mayInteract = FALSE;
 		}
 	}
+
+	/* Interaction can be revoked while the client still holds keys down. Their key-up
+	 * events are discarded from then on, so put the shared desktop back the same way
+	 * as when the client synchronizes or leaves. */
+	if (wasInteractive && !client->mayInteract && !shadow_input_release_keys(client))
+		WLog_WARN(TAG, "not every key the client held could be released");
 
 	inLobby = !(client->mayView);
 

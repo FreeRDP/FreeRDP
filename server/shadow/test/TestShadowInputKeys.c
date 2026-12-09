@@ -6,9 +6,24 @@
 
 #include <freerdp/input.h>
 
-/* The input state machine is library-internal: compile it into the test. */
+/* The input and ENCOMSP state machines are library-internal: compile them into the test. */
 // NOLINTNEXTLINE(bugprone-suspicious-include)
 #include "../shadow_input.c"
+#undef TAG
+
+/* The encoder is outside this input state-machine fixture. Redirect the reset
+ * hook to a local stub: it is not exported by the Windows import library and a
+ * fixture client has no encoder instance to reset. */
+static int test_shadow_encoder_reset(rdpShadowEncoder* encoder)
+{
+	WINPR_UNUSED(encoder);
+	return 1;
+}
+
+#define shadow_encoder_reset test_shadow_encoder_reset
+// NOLINTNEXTLINE(bugprone-suspicious-include)
+#include "../shadow_encomsp.c"
+#undef shadow_encoder_reset
 
 #define MAX_EVENTS 32
 
@@ -81,6 +96,7 @@ static void fixture_init_client(INPUT_FIXTURE* fixture, rdpShadowClient* client,
 {
 	client->server = &fixture->server;
 	client->subsystem = &fixture->subsystem;
+	client->mayView = TRUE;
 	client->mayInteract = TRUE;
 	input->context = &client->context;
 	shadow_input_register_callbacks(input);
@@ -93,6 +109,8 @@ static BOOL fixture_init(INPUT_FIXTURE* fixture)
 		return FALSE;
 	fixture->locked = TRUE;
 	fixture->server.subsystem = &fixture->subsystem;
+	fixture->server.mayView = TRUE;
+	fixture->server.mayInteract = TRUE;
 	fixture->subsystem.KeyboardEvent = test_keyboard_event;
 	fixture->subsystem.SynchronizeEvent = test_synchronize_event;
 	fixture->subsystem.MouseEvent = test_mouse_event;
@@ -265,6 +283,75 @@ static BOOL test_input_permissions_and_offsets(void)
 	return ok;
 }
 
+static BOOL test_control_revocation_releases_keys(void)
+{
+	INPUT_FIXTURE fixture;
+	if (!fixture_init(&fixture))
+		return FALSE;
+
+	BOOL ok = TRUE;
+	const UINT8 code = 0x1D;
+
+	ok &= press(&fixture.input1, 0, code);
+	if (!ok || (keys_held(&fixture, 0, code) != 1))
+	{
+		(void)fprintf(stderr, "key press was not tracked\n");
+		fixture_uninit(&fixture);
+		return FALSE;
+	}
+
+	/* Drop interaction but keep viewing: no keyboard event from the client is
+	 * accepted afterwards, so the server must release what it injected. */
+	log_reset();
+	EncomspServerContext context = WINPR_C_ARRAY_INIT;
+	context.custom = &fixture.client1;
+	ENCOMSP_CHANGE_PARTICIPANT_CONTROL_LEVEL_PDU pdu = WINPR_C_ARRAY_INIT;
+	pdu.Flags = ENCOMSP_REQUEST_VIEW;
+	pdu.ParticipantId = 1;
+	const UINT rc = encomsp_change_participant_control_level(&context, &pdu);
+	if ((rc != CHANNEL_RC_OK) || fixture.client1.mayInteract || !fixture.client1.mayView ||
+	    (g_log.keyboardCalls != 1) || (g_log.keyboardFlags[0] != KBD_FLAGS_RELEASE) ||
+	    (g_log.keyboardCode[0] != code) || (keys_held(&fixture, 0, code) != 0) ||
+	    key_is_down(&fixture.client1, 0, code))
+	{
+		(void)fprintf(stderr,
+		              "control revocation did not release the held key "
+		              "(rc=%" PRIu32 ", calls=%" PRIu32 ", held=%" PRIu16 ")\n",
+		              rc, g_log.keyboardCalls, keys_held(&fixture, 0, code));
+		ok = FALSE;
+	}
+
+	fixture_uninit(&fixture);
+	return ok;
+}
+
+static BOOL test_control_request_is_capped_by_server_permissions(void)
+{
+	INPUT_FIXTURE fixture;
+	if (!fixture_init(&fixture))
+		return FALSE;
+
+	fixture.server.mayInteract = FALSE;
+	fixture.client1.mayInteract = FALSE;
+
+	EncomspServerContext context = WINPR_C_ARRAY_INIT;
+	context.custom = &fixture.client1;
+	ENCOMSP_CHANGE_PARTICIPANT_CONTROL_LEVEL_PDU pdu = WINPR_C_ARRAY_INIT;
+	pdu.Flags = ENCOMSP_REQUEST_INTERACT;
+	pdu.ParticipantId = 1;
+	const UINT rc = encomsp_change_participant_control_level(&context, &pdu);
+
+	BOOL ok = TRUE;
+	if ((rc != CHANNEL_RC_OK) || fixture.client1.mayInteract)
+	{
+		(void)fprintf(stderr, "interaction request escaped the server permission cap\n");
+		ok = FALSE;
+	}
+
+	fixture_uninit(&fixture);
+	return ok;
+}
+
 int TestShadowInputKeys(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -275,6 +362,10 @@ int TestShadowInputKeys(int argc, char* argv[])
 	if (!test_shared_key_cleanup())
 		return -1;
 	if (!test_input_permissions_and_offsets())
+		return -1;
+	if (!test_control_revocation_releases_keys())
+		return -1;
+	if (!test_control_request_is_capped_by_server_permissions())
 		return -1;
 	return 0;
 }
