@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <map>
 #include <string>
@@ -645,11 +646,59 @@ static SDL_Rect stripInsets(const SDL_Rect& r, const SDL_Rect& i)
 	return { r.x + i.x, r.y + i.y, r.w - i.x - i.w, r.h - i.y - i.h };
 }
 
+/* SDL sizes and positions are in points, the server's in pixels. */
+static float windowDensity(SDL_Window* window)
+{
+	const float density = SDL_GetWindowPixelDensity(window);
+	return (density > 0.0f) ? density : 1.0f;
+}
+
+static int toPoints(int pixels, float density)
+{
+	return static_cast<int>(std::lroundf(static_cast<float>(pixels) / density));
+}
+
+/* Caller holds _gfxLock. */
+SDL_Point SdlRailWindow::sizeInPoints(const SDL_Point& pixels)
+{
+	_density = windowDensity(_win->window());
+	_sizePixels = pixels;
+	_sizePoints = { std::max(1, toPoints(pixels.x, _density)),
+		            std::max(1, toPoints(pixels.y, _density)) };
+	_densityChanged = false;
+	return _sizePoints;
+}
+
+SDL_Point SdlRailWindow::localSize()
+{
+	std::unique_lock lock(_gfxLock);
+	SDL_Point points{};
+	SDL_Point pixels{};
+	if (!_win || !SDL_GetWindowSize(_win->window(), &points.x, &points.y) ||
+	    !SDL_GetWindowSizeInPixels(_win->window(), &pixels.x, &pixels.y))
+		return {};
+	const bool sameW = (points.x == _sizePoints.x);
+	const bool sameH = (points.y == _sizePoints.y);
+	if (sameW && sameH && (std::fabs(windowDensity(_win->window()) - _density) > 0.001f))
+	{
+		_densityChanged = true;
+		_geometryDirty = true;
+	}
+	/* A side we set keeps the size we set: rounding to points loses up to a pixel. */
+	return { sameW ? _sizePixels.x : pixels.x, sameH ? _sizePixels.y : pixels.y };
+}
+
+bool SdlRailWindow::takeDensityChange()
+{
+	std::unique_lock lock(_gfxLock);
+	return std::exchange(_densityChanged, false);
+}
+
 /* Caller holds _gfxLock. */
 bool SdlRailWindow::isFullDisplaySize() const
 {
 	SDL_Rect disp{};
-	return SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &disp) && (_windowRect.w >= disp.w) &&
+	return railDisplayRect(SDL_GetPrimaryDisplay(), false, disp) && (_windowRect.w >= disp.w) &&
 	       (_windowRect.h >= disp.h);
 }
 
@@ -759,7 +808,8 @@ void SdlRailWindow::placePopup(const SDL_Rect& vis, const SDL_Rect& parentRect)
 		_requestedRel = rel;
 		_requestedAt = SDL_GetTicks();
 	}
-	if (!SDL_SetWindowPosition(_win->window(), rel.x, rel.y))
+	const float density = windowDensity(_win->window());
+	if (!SDL_SetWindowPosition(_win->window(), toPoints(rel.x, density), toPoints(rel.y, density)))
 	{
 		WLog_VRB(TAG, "popup reposition unsupported id=0x%08" PRIx32 ": %s",
 		         static_cast<uint32_t>(_id), SDL_GetError());
@@ -869,10 +919,14 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 	if (_isPopup && parent && !fullscreen)
 	{
 		/* SDL popups position parent-relative (works on Wayland too, via xdg_popup). */
-		const SDL_Rect rel = { vis.x - parentRect.x, vis.y - parentRect.y, vis.w, vis.h };
-		_requestedRel = { rel.x, rel.y };
+		const SDL_Point rel = { vis.x - parentRect.x, vis.y - parentRect.y };
+		_requestedRel = rel;
+		const float density = windowDensity(parent);
+		const SDL_Rect points = { toPoints(rel.x, density), toPoints(rel.y, density),
+			                      std::max(1, toPoints(vis.w, density)),
+			                      std::max(1, toPoints(vis.h, density)) };
 		_win = std::make_unique<SdlWindow>(
-		    SdlWindow::createPopup(parent, rel, caps.supportsTransparentWindows, _overlay));
+		    SdlWindow::createPopup(parent, points, caps.supportsTransparentWindows, _overlay));
 	}
 	else if (_isPopup && !caps.supportsWindowPositions && !fullscreen)
 	{
@@ -897,8 +951,13 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		const std::string previous = hint ? hint : "";
 		if (!_appId.empty())
 			SDL_SetHint(SDL_HINT_APP_ID, _appId.c_str());
+		/* The window's own density is known once it exists, start with the display's. */
+		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+		const float density = (mode && (mode->pixel_density > 0.0f)) ? mode->pixel_density : 1.0f;
+		const SDL_Rect points = { vis.x, vis.y, std::max(1, toPoints(vis.w, density)),
+			                      std::max(1, toPoints(vis.h, density)) };
 		_win = std::make_unique<SdlWindow>(
-		    SdlWindow::create(SDL_GetPrimaryDisplay(), _title, flags, vis));
+		    SdlWindow::create(SDL_GetPrimaryDisplay(), _title, flags, points));
 		if (!_appId.empty())
 		{
 			if (hint)
@@ -914,6 +973,13 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 		return false;
 	}
 	_win->resizeable(styleResizable());
+	{
+		const SDL_Point points = sizeInPoints({ vis.w, vis.h });
+		SDL_Point current{};
+		if (SDL_GetWindowSize(_win->window(), &current.x, &current.y) &&
+		    ((current.x != points.x) || (current.y != points.y)))
+			std::ignore = _win->resize(points);
+	}
 	if (fullscreen)
 	{
 		/* Cover the whole output (panel included) - the Wayland-correct way to reach 0,0. */
@@ -1012,10 +1078,7 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 
 	/* State first: maximized/minimized gates the geometry apply below. */
 	/* Hold geometry sync until server sends restored rect to prevent re-maximizing. */
-	/* SDL sees a tile as maximized already and would not ask. */
-	const auto maximize =
-	    railPlatformCaps().supportsMaximizedState ? SDL_MaximizeWindow : sdl_wayland_set_maximized;
-	if (applyServerState(_maxState, "maximize", maximize))
+	if (applyServerState(_maxState, "maximize", SDL_MaximizeWindow))
 		armDeadline(_awaitRestoreUntil, kAwaitRestoreRectMs);
 	/* Still minimized after our SC_RESTORE: ask once more, then follow the server. */
 	if ((_localRestoreUntil != 0) && (SDL_GetTicks() >= _localRestoreUntil))
@@ -1065,12 +1128,14 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		const int padH = bandH - m.y - m.h;
 		const auto toOuter = [](int track, int pad)
 		{ return (track > 0) ? std::max(1, track + pad) : 0; };
+		const float density = windowDensity(_win->window());
 		const int minW = toOuter(_minSize.x, padW);
 		const int minH = toOuter(_minSize.y, padH);
-		SDL_SetWindowMinimumSize(_win->window(), std::clamp(minW, 0, vis.w),
-		                         std::clamp(minH, 0, vis.h));
-		int maxW = toOuter(_maxSize.x, padW);
-		int maxH = toOuter(_maxSize.y, padH);
+		SDL_SetWindowMinimumSize(_win->window(), toPoints(std::clamp(minW, 0, vis.w), density),
+		                         toPoints(std::clamp(minH, 0, vis.h), density));
+		/* The usable area below is in points already. */
+		int maxW = toPoints(toOuter(_maxSize.x, padW), density);
+		int maxH = toPoints(toOuter(_maxSize.y, padH), density);
 		/* Wayland: cap to the usable area - an oversized window cannot be dragged into reach. */
 		SDL_Rect usable{};
 		if (!railPlatformCaps().supportsWindowPositions &&
@@ -1093,6 +1158,7 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		const SDL_Rect vis = targetOuterRect();
 		/* Record applied insets so server coordinate mapping strips the exact offset. */
 		setAppliedInsets(band);
+		const SDL_Point points = sizeInPoints({ vis.w, vis.h });
 		int cw = 0;
 		int ch = 0;
 		SDL_GetWindowSize(_win->window(), &cw, &ch);
@@ -1118,27 +1184,10 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				applied = true;
 			}
 		}
-		/* A tile keeps the compositor's size, SDL does not even ask for another: report that
-		 * size back, once for each answer of the server. */
-		bool kept = false;
-		if (!railPlatformCaps().supportsWindowPositions && !_isPopup &&
-		    ((cw != vis.w) || (ch != vis.h)) &&
-		    ((SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_MAXIMIZED) != 0) &&
-		    !effectivelyMaximized())
-		{
-			kept = true;
-			const SDL_Rect pair = { cw, ch, vis.w, vis.h };
-			if (!SDL_RectsEqual(&pair, &_tileKept))
-			{
-				_tileKept = pair;
-				_wmRefusedOuter = { vis.x, vis.y, cw, ch };
-				_wmRefused = true;
-			}
-		}
-		if (!kept && ((cw != vis.w) || (ch != vis.h)))
+		if ((cw != points.x) || (ch != points.y))
 		{
 			if (!placed && !railPlatformSetWindowRect(_win->window(), vis))
-				std::ignore = _win->resize({ vis.w, vis.h });
+				std::ignore = _win->resize(points);
 			applied = true;
 			/* Settle window resize via SDL_SyncWindow before reading back geometry to avoid
 			 * adopting transient dimensions while configure events are in flight. */

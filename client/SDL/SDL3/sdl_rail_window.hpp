@@ -128,6 +128,10 @@ class SdlRailWindow
 	[[nodiscard]] bool takeUnconfirmedReport(SDL_Rect& rect);
 	void noteDisplayChange();
 	[[nodiscard]] bool takeDisplayChange(bool now);
+	/** Local window size in server pixels; SDL sizes are in points. */
+	[[nodiscard]] SDL_Point localSize();
+	/** The pixel density changed under a size we set: the size has to be applied again. */
+	[[nodiscard]] bool takeDensityChange();
 	[[nodiscard]] bool deferMaximizeUntilEcho();
 	[[nodiscard]] bool takeMaximizeAfterEcho();
 
@@ -384,6 +388,12 @@ class SdlRailWindow
 	int _lastGfxH = 0;
 	bool _needsFullBlit = true;
 	SDL_Point _requestedRel = { 0, 0 };
+	/* Caller holds _gfxLock. */
+	[[nodiscard]] SDL_Point sizeInPoints(const SDL_Point& pixels);
+	float _density = 1.0f;   /* pixels per point when the size was last applied */
+	SDL_Point _sizePixels{}; /* the size we applied, in server pixels ... */
+	SDL_Point _sizePoints{}; /* ... and in points */
+	bool _densityChanged = false;
 	Uint64 _requestedAt = 0;
 	std::optional<SDL_Point> _pendingRel; /* configured, shown with our next commit */
 	std::optional<SDL_Point> _placedRel;  /* committed, input is mapped with it */
