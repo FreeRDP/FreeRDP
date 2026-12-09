@@ -680,6 +680,37 @@ SDL_Rect SdlRailWindow::borderBand(const SDL_Rect& m) const
 	return { snap(m.x), snap(m.y), snap(m.w), snap(m.h) };
 }
 
+SDL_FPoint SdlRailWindow::hitPosition(const SDL_FPoint& pos) const
+{
+	std::unique_lock lock(_gfxLock);
+	if (!_win || _isPopup)
+		return pos;
+	/* The part of the band outside the server's own resize margin. */
+	const SDL_Rect& b = _appliedInsets;
+	const SDL_Rect& m = _resizeMargins;
+	SDL_Rect dead{};
+	dead.x = std::max(0, b.x - m.x);
+	dead.y = std::max(0, b.y - m.y);
+	dead.w = std::max(0, b.w - m.w);
+	dead.h = std::max(0, b.h - m.h);
+	int w = 0;
+	int h = 0;
+	const bool none = (dead.x == 0) && (dead.y == 0) && (dead.w == 0) && (dead.h == 0);
+	if (none || !SDL_GetWindowSizeInPixels(_win->window(), &w, &h))
+		return pos;
+	const float density = windowDensity(_win->window());
+	const SDL_FPoint px = { pos.x * density, pos.y * density };
+	const auto fw = static_cast<float>(w);
+	const auto fh = static_cast<float>(h);
+	if ((px.x < 0.0f) || (px.y < 0.0f) || (px.x >= fw) || (px.y >= fh))
+		return pos;
+	const float x =
+	    std::clamp(px.x, static_cast<float>(dead.x), fw - 1.0f - static_cast<float>(dead.w));
+	const float y =
+	    std::clamp(px.y, static_cast<float>(dead.y), fh - 1.0f - static_cast<float>(dead.h));
+	return { x / density, y / density };
+}
+
 /* Add edge insets (x=L y=T w=R h=B) to a server rect to get its outer (band-inclusive) rect. */
 static SDL_Rect addInsets(const SDL_Rect& r, const SDL_Rect& i)
 {

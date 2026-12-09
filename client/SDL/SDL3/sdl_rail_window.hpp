@@ -152,6 +152,8 @@ class SdlRailWindow
 	[[nodiscard]] bool isFrame() const;
 	/* Local window insets for resize bands. */
 	[[nodiscard]] SDL_Rect insets() const;
+	/** A position over the band outside the server's resize margin, moved onto that margin. */
+	[[nodiscard]] SDL_FPoint hitPosition(const SDL_FPoint& pos) const;
 	/* Server rect inflated by insets() = the local SDL window's on-screen geometry. */
 	[[nodiscard]] SDL_Rect outerRect() const;
 	/* Server coordinate for window-local (0,0), aligned with blit anchor. */

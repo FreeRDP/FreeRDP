@@ -1710,7 +1710,8 @@ bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint&
 	const auto windows = inputWindows(id, origin, source);
 	if (!source)
 		return false;
-	const auto mapped = sdl_window_to_input(windows, *source, pos, origin);
+	const SDL_FPoint local = _rail.enabled() ? _rail.hitPosition(id, pos) : pos;
+	const auto mapped = sdl_window_to_input(windows, *source, local, origin);
 	if (!mapped)
 		return false;
 	rpos = *mapped;

@@ -454,6 +454,13 @@ SDL_Point SdlRail::inputLayoutPosition(SdlRailWindow* appWindow)
 	return origin;
 }
 
+SDL_FPoint SdlRail::hitPosition(SDL_WindowID id, const SDL_FPoint& pos)
+{
+	std::unique_lock lock(_windowsLock);
+	auto* appWindow = getWindowBySdlId(id);
+	return appWindow ? appWindow->hitPosition(pos) : pos;
+}
+
 void SdlRail::inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
                            std::optional<size_t>& source)
 {

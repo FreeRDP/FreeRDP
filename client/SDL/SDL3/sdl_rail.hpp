@@ -98,6 +98,7 @@ class SdlRail
 	void ensureActive(SDL_WindowID id);
 	/* Append the visible RemoteApp windows for pointer mapping; see SdlContext::inputWindows.
 	 * Window id follows its display first, so its server rect is current. */
+	[[nodiscard]] SDL_FPoint hitPosition(SDL_WindowID id, const SDL_FPoint& pos);
 	void inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
 	                  std::optional<size_t>& source);
 	void notePopupMoved(SDL_WindowID id);
