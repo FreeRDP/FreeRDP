@@ -206,10 +206,37 @@ static inline BOOL shadow_client_rdpgfx_reset_graphic(rdpShadowClient* client)
 	settings = client->context.settings;
 	WINPR_ASSERT(settings);
 
+	/* Use the same normalized layout as the Monitor Layout PDU. The raw
+	 * subsystem coordinates are physical desktop coordinates and can be negative;
+	 * settings->MonitorDefArray has the primary monitor at the origin. */
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	if ((count == 0) || (count > 16))
+		return FALSE;
+
+	MONITOR_DEF monitors[16] = WINPR_C_ARRAY_INIT;
+	for (UINT32 index = 0; index < count; index++)
+	{
+		const rdpMonitor* monitor =
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, index);
+		if (!monitor || (monitor->width < 1) || (monitor->height < 1))
+			return FALSE;
+
+		const INT64 right = (INT64)monitor->x + monitor->width - 1;
+		const INT64 bottom = (INT64)monitor->y + monitor->height - 1;
+		if ((right > INT32_MAX) || (bottom > INT32_MAX))
+			return FALSE;
+
+		monitors[index].left = monitor->x;
+		monitors[index].top = monitor->y;
+		monitors[index].right = (INT32)right;
+		monitors[index].bottom = (INT32)bottom;
+		monitors[index].flags = monitor->is_primary ? MONITOR_PRIMARY : 0;
+	}
+
 	pdu.width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
 	pdu.height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
-	pdu.monitorCount = client->subsystem->numMonitors;
-	pdu.monitorDefArray = client->subsystem->monitors;
+	pdu.monitorCount = count;
+	pdu.monitorDefArray = monitors;
 	IFCALLRET(context->ResetGraphics, error, context, &pdu);
 
 	if (error)

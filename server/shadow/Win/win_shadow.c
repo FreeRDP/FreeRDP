@@ -20,6 +20,7 @@
 #include <winuser.h>
 
 #include <winpr/crt.h>
+#include <winpr/print.h>
 #include <winpr/string.h>
 #include <winpr/synch.h>
 #include <winpr/sysinfo.h>
@@ -30,6 +31,7 @@
 #include <freerdp/server/server-common.h>
 
 #include "win_shadow.h"
+#include "../shadow_subsystem.h"
 #include "win_sas.h"
 #include "win_audio.h"
 #include "../shadow_input.h"
@@ -344,13 +346,54 @@ static BOOL win_shadow_input_unicode_keyboard_event(rdpShadowSubsystem* subsyste
 	return TRUE;
 }
 
+/* Convert client framebuffer coordinates to the normalized absolute
+ * coordinates SendInput expects. Client coordinates have their origin at the
+ * bounding rectangle of the shared monitor layout; SendInput only covers a
+ * secondary monitor when MOUSEEVENTF_VIRTUALDESK is set. */
+static DWORD win_shadow_mouse_position(rdpShadowSubsystem* subsystem, UINT16 x, UINT16 y, LONG* dx,
+                                       LONG* dy)
+{
+	WINPR_ASSERT(subsystem);
+	WINPR_ASSERT(dx);
+	WINPR_ASSERT(dy);
+
+	const MONITOR_DEF* geometry = &subsystem->virtualScreen;
+	if (!subsystem->useVirtualScreen)
+	{
+		const UINT32 index =
+		    (subsystem->selectedMonitor < subsystem->numMonitors) ? subsystem->selectedMonitor : 0;
+		if (subsystem->numMonitors > 0)
+			geometry = &subsystem->monitors[index];
+	}
+
+	const INT64 desktopX = (INT64)geometry->left + x;
+	const INT64 desktopY = (INT64)geometry->top + y;
+	const INT64 virtualWidth =
+	    (INT64)subsystem->virtualScreen.right - subsystem->virtualScreen.left + 1;
+	const INT64 virtualHeight =
+	    (INT64)subsystem->virtualScreen.bottom - subsystem->virtualScreen.top + 1;
+	if ((virtualWidth < 1) || (virtualHeight < 1))
+	{
+		*dx = 0;
+		*dy = 0;
+	}
+	else
+	{
+		const INT64 relativeX = desktopX - subsystem->virtualScreen.left;
+		const INT64 relativeY = desktopY - subsystem->virtualScreen.top;
+		*dx = (LONG)((relativeX * 65535) / virtualWidth);
+		*dy = (LONG)((relativeY * 65535) / virtualHeight);
+	}
+
+	return MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+}
+
 static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
                                          UINT16 flags, UINT16 x, UINT16 y)
 {
 	(void)win_shadow_follow_input_desktop();
 	INPUT event = WINPR_C_ARRAY_INIT;
-	float width;
-	float height;
+	DWORD positionFlags = 0;
 	MOUSEINPUT* mi =
 #if defined(NONAMELESSUNION)
 	    &event.u.mi;
@@ -375,16 +418,8 @@ static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 	}
 	else
 	{
-		/* Normalize against the captured framebuffer, not GetSystemMetrics:
-		 * this process is not marked DPI aware, so the metrics are
-		 * virtualized (scaled down) on a desktop with display scaling while
-		 * the client coordinates are physical pixels of the primary screen
-		 * the subsystem geometry describes. */
-		width = (float)((winShadowSubsystem*)subsystem)->width;
-		height = (float)((winShadowSubsystem*)subsystem)->height;
-		mi->dx = (LONG)((float)x * (65535.0f / width));
-		mi->dy = (LONG)((float)y * (65535.0f / height));
-		mi->dwFlags = MOUSEEVENTF_ABSOLUTE;
+		positionFlags = win_shadow_mouse_position(subsystem, x, y, &mi->dx, &mi->dy);
+		mi->dwFlags = positionFlags;
 
 		if (flags & PTR_FLAGS_MOVE)
 		{
@@ -392,7 +427,7 @@ static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 			win_shadow_send_input("mouse", &event);
 		}
 
-		mi->dwFlags = MOUSEEVENTF_ABSOLUTE;
+		mi->dwFlags = positionFlags;
 
 		if (flags & PTR_FLAGS_BUTTON1)
 		{
@@ -432,8 +467,7 @@ static BOOL win_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 {
 	(void)win_shadow_follow_input_desktop();
 	INPUT event = WINPR_C_ARRAY_INIT;
-	float width;
-	float height;
+	DWORD positionFlags = 0;
 	MOUSEINPUT* mi =
 #if defined(NONAMELESSUNION)
 	    &event.u.mi;
@@ -447,13 +481,8 @@ static BOOL win_shadow_input_extended_mouse_event(rdpShadowSubsystem* subsystem,
 
 		if (flags & PTR_FLAGS_MOVE)
 		{
-			/* same as above: the physical framebuffer, not virtualized
-			 * GetSystemMetrics values, is the coordinate domain */
-			width = (float)((winShadowSubsystem*)subsystem)->width;
-			height = (float)((winShadowSubsystem*)subsystem)->height;
-			mi->dx = (LONG)((float)x * (65535.0f / width));
-			mi->dy = (LONG)((float)y * (65535.0f / height));
-			mi->dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE;
+			positionFlags = win_shadow_mouse_position(subsystem, x, y, &mi->dx, &mi->dy);
+			mi->dwFlags = positionFlags | MOUSEEVENTF_MOVE;
 			win_shadow_send_input("extended mouse", &event);
 		}
 
@@ -856,78 +885,129 @@ static DWORD WINAPI win_shadow_subsystem_thread(LPVOID arg)
 
 #endif
 
+typedef struct
+{
+	MONITOR_DEF* monitors;
+	UINT32 maxMonitors;
+	UINT32 count;
+} WIN_SHADOW_MONITOR_ENUM;
+
+static BOOL CALLBACK win_shadow_monitor_enum_proc(HMONITOR hmon, HDC hdc, LPRECT rect, LPARAM param)
+{
+	WINPR_UNUSED(hdc);
+	WINPR_UNUSED(rect);
+
+	WIN_SHADOW_MONITOR_ENUM* context = (WIN_SHADOW_MONITOR_ENUM*)param;
+	if (!context || (context->count >= context->maxMonitors))
+		return TRUE;
+
+	MONITORINFO mi = WINPR_C_ARRAY_INIT;
+	mi.cbSize = sizeof(mi);
+	if (!GetMonitorInfo(hmon, &mi))
+		return TRUE;
+
+	MONITOR_DEF* monitor = &context->monitors[context->count++];
+	monitor->left = mi.rcMonitor.left;
+	monitor->top = mi.rcMonitor.top;
+	/* MONITOR_DEF uses inclusive edges, RECT exclusive ones */
+	monitor->right = mi.rcMonitor.right - 1;
+	monitor->bottom = mi.rcMonitor.bottom - 1;
+	monitor->flags = (mi.dwFlags & MONITORINFOF_PRIMARY) ? MONITOR_PRIMARY : 0;
+	return TRUE;
+}
+
 static UINT32 win_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors)
 {
-	HDC hdc;
-	int index;
-	int desktopWidth;
-	int desktopHeight;
-	DWORD iDevNum = 0;
-	int numMonitors = 0;
-	MONITOR_DEF* monitor;
-	DISPLAY_DEVICE displayDevice = WINPR_C_ARRAY_INIT;
+	if (!monitors || (maxMonitors == 0))
+		return 0;
 
-	displayDevice.cb = sizeof(DISPLAY_DEVICE);
+	WIN_SHADOW_MONITOR_ENUM context = { .monitors = monitors,
+		                                .maxMonitors = MIN(maxMonitors, 16),
+		                                .count = 0 };
 
-	/* Skip adapters which are not attached to the desktop: on machines with
-	 * a BMC/management GPU (e.g. ASPEED) listed as device 0 while the real GPU
-	 * is attached later in the list, CreateDC for the unattached device fails
-	 * and the monitor rectangle stays zeroed, which results in a 1x1 surface. */
+	/* EnumDisplayMonitors enumerates the outputs actually attached to the
+	 * desktop, regardless of which display adapter owns them. Unlike the
+	 * former EnumDisplayDevices/CreateDC probe this sees every output and
+	 * preserves the signed virtual-screen coordinates of monitors left of
+	 * or above the primary. */
+	if (!EnumDisplayMonitors(nullptr, nullptr, win_shadow_monitor_enum_proc, (LPARAM)&context))
+		context.count = 0;
+
+	UINT32 primary = UINT32_MAX;
+	for (UINT32 index = 0; index < context.count; index++)
 	{
-		DWORD devNum = 0;
-		BOOL attached = FALSE;
-		DISPLAY_DEVICE probe = WINPR_C_ARRAY_INIT;
-		probe.cb = sizeof(DISPLAY_DEVICE);
-		while (EnumDisplayDevices(nullptr, devNum, &probe, 0))
+		if (monitors[index].flags & MONITOR_PRIMARY)
 		{
-			if (probe.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
-			{
-				attached = TRUE;
-				break;
-			}
-			devNum++;
-			probe.cb = sizeof(DISPLAY_DEVICE);
-		}
-		if (attached && (devNum != 0))
-		{
-			displayDevice.cb = sizeof(DISPLAY_DEVICE);
-			if (EnumDisplayDevices(nullptr, devNum, &displayDevice, 0))
-				iDevNum = devNum;
+			primary = index;
+			break;
 		}
 	}
 
-	if (EnumDisplayDevices(nullptr, iDevNum, &displayDevice, 0))
+	/* The rest of the shadow server expects the primary at index 0. */
+	if ((primary != UINT32_MAX) && (primary != 0))
 	{
-		hdc = CreateDC(displayDevice.DeviceName, nullptr, nullptr, nullptr);
-		desktopWidth = GetDeviceCaps(hdc, HORZRES);
-		desktopHeight = GetDeviceCaps(hdc, VERTRES);
-		index = 0;
-		numMonitors = 1;
-		monitor = &monitors[index];
-		monitor->left = 0;
-		monitor->top = 0;
-		/* right and bottom are inclusive, as the shadow server reads them */
-		monitor->right = desktopWidth - 1;
-		monitor->bottom = desktopHeight - 1;
-		monitor->flags = 1;
-		DeleteDC(hdc);
+		const MONITOR_DEF first = monitors[0];
+		monitors[0] = monitors[primary];
+		monitors[primary] = first;
+	}
+	else if ((primary == UINT32_MAX) && (context.count > 0))
+	{
+		monitors[0].flags = MONITOR_PRIMARY;
 	}
 
-	/* Fallback to the primary screen metrics if enumeration did not
-	 * yield a usable rectangle, otherwise shadow_screen_new computes a
-	 * 1x1 surface and clients are resized to 1x1. */
-	if ((numMonitors == 0) || (monitors[0].right <= 0) || (monitors[0].bottom <= 0))
+	/* Fallback to the primary screen metrics if enumeration did not yield a
+	 * usable rectangle, otherwise shadow_screen_new computes a 1x1 surface
+	 * and clients are resized to 1x1. */
+	BOOL usable = FALSE;
+	if (context.count > 0)
 	{
-		monitor = &monitors[0];
+		const MONITOR_DEF* monitor = &monitors[0];
+		usable = (monitor->right >= monitor->left) && (monitor->bottom >= monitor->top);
+	}
+
+	if (!usable)
+	{
+		MONITOR_DEF* monitor = &monitors[0];
 		monitor->left = 0;
 		monitor->top = 0;
 		monitor->right = GetSystemMetrics(SM_CXSCREEN) - 1;
 		monitor->bottom = GetSystemMetrics(SM_CYSCREEN) - 1;
-		monitor->flags = 1;
-		numMonitors = 1;
+		monitor->flags = MONITOR_PRIMARY;
+		context.count = 1;
 	}
 
-	return numMonitors;
+	return context.count;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL win_shadow_update_monitor_geometry(winShadowSubsystem* subsystem, int* width,
+                                               int* height)
+{
+	WINPR_ASSERT(subsystem);
+	WINPR_ASSERT(width);
+	WINPR_ASSERT(height);
+
+	rdpShadowSubsystem* base = &subsystem->base;
+	if ((base->numMonitors == 0) || (base->numMonitors > ARRAYSIZE(base->monitors)))
+		return FALSE;
+	if (base->selectedMonitor >= base->numMonitors)
+		base->selectedMonitor = 0;
+
+	base->useVirtualScreen = FALSE;
+	if (shadow_subsystem_update_virtual_screen(base) && base->server &&
+	    (base->server->selectedMonitor == UINT32_MAX))
+		base->useVirtualScreen = TRUE;
+
+	const MONITOR_DEF* geometry =
+	    base->useVirtualScreen ? &base->virtualScreen : &base->monitors[base->selectedMonitor];
+	const INT64 newWidth = (INT64)geometry->right - geometry->left + 1;
+	const INT64 newHeight = (INT64)geometry->bottom - geometry->top + 1;
+	if ((newWidth < 1) || (newWidth > INT32_MAX) || (newHeight < 1) || (newHeight > INT32_MAX))
+		return FALSE;
+
+	*width = (int)newWidth;
+	*height = (int)newHeight;
+	return TRUE;
 }
 
 /* Win counterpart of x11_shadow_check_resize: track desktop display mode
@@ -943,43 +1023,39 @@ int win_shadow_check_resize(winShadowSubsystem* subsystem)
 	if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm))
 		return 0;
 
-	/* compare unsigned: an int cast would wrap resolutions above INT_MAX */
-	if (((UINT32)dm.dmPelsWidth == (UINT32)subsystem->width) &&
-	    ((UINT32)dm.dmPelsHeight == (UINT32)subsystem->height))
-		return 0;
-
-	MONITOR_DEF* virtualScreen = &(subsystem->base.virtualScreen);
+	/* The primary stays at index 0. Compare it before refreshing the full
+	 * topology: subsystem->width/height is the virtual-screen size when the
+	 * whole desktop is shared, so comparing the primary mode against it would
+	 * report a resize on every capture tick. */
+	if (subsystem->base.numMonitors > 0)
+	{
+		const MONITOR_DEF* primary = &subsystem->base.monitors[0];
+		const INT64 primaryWidth = (INT64)primary->right - primary->left + 1;
+		const INT64 primaryHeight = (INT64)primary->bottom - primary->top + 1;
+		if (((INT64)dm.dmPelsWidth == primaryWidth) && ((INT64)dm.dmPelsHeight == primaryHeight))
+			return 0;
+	}
 
 	/* refresh the monitor definition; a false alarm from a non-primary
 	 * device bails out below to avoid per-tick flapping */
 	subsystem->base.numMonitors = win_shadow_enum_monitors(subsystem->base.monitors, 16);
 
-	if (subsystem->base.numMonitors < 1)
+	int newWidth = 0;
+	int newHeight = 0;
+	if (!win_shadow_update_monitor_geometry(subsystem, &newWidth, &newHeight))
 		return 0;
 
-	{
-		const MONITOR_DEF* primary = &subsystem->base.monitors[0];
-		const int newWidth = primary->right - primary->left + 1;
-		const int newHeight = primary->bottom - primary->top + 1;
+	if ((newWidth == subsystem->width) && (newHeight == subsystem->height))
+		return 0;
 
-		if ((newWidth == subsystem->width) && (newHeight == subsystem->height))
-			return 0;
+	/* The screen does not exist yet while the subsystem is initialized;
+	 * in that case updating the geometry below is all that is needed. */
+	if (subsystem->base.server && subsystem->base.server->screen &&
+	    !shadow_screen_resize(subsystem->base.server->screen))
+		return -1;
 
-		/* The screen does not exist yet while the subsystem is initialized;
-		 * in that case updating the geometry below is all that is needed. */
-		if (subsystem->base.server && subsystem->base.server->screen &&
-		    !shadow_screen_resize(subsystem->base.server->screen))
-			return -1;
-
-		subsystem->width = newWidth;
-		subsystem->height = newHeight;
-	}
-
-	virtualScreen->left = 0;
-	virtualScreen->top = 0;
-	virtualScreen->right = subsystem->width - 1;
-	virtualScreen->bottom = subsystem->height - 1;
-	virtualScreen->flags = 1;
+	subsystem->width = newWidth;
+	subsystem->height = newHeight;
 
 	WLog_INFO(TAG, "desktop resized to %dx%d", subsystem->width, subsystem->height);
 	return 1;
@@ -1016,7 +1092,6 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 {
 	winShadowSubsystem* subsystem = (winShadowSubsystem*)arg;
 	int status;
-	MONITOR_DEF* virtualScreen;
 
 	/* This binary carries no dpiAware manifest, so on a desktop with
 	 * display scaling the process is virtualized: geometry APIs
@@ -1035,15 +1110,18 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 
 	win_shadow_check_input_integrity();
 	subsystem->base.numMonitors = win_shadow_enum_monitors(subsystem->base.monitors, 16);
-	if (subsystem->base.numMonitors > 0)
+	if (!win_shadow_update_monitor_geometry(subsystem, &subsystem->width, &subsystem->height))
 	{
-		const MONITOR_DEF* primary = &subsystem->base.monitors[0];
-		subsystem->width = primary->right - primary->left + 1;
-		subsystem->height = primary->bottom - primary->top + 1;
-	}
-
-	if ((subsystem->width <= 0) || (subsystem->height <= 0))
-	{
+		MONITOR_DEF* monitor = &subsystem->base.monitors[0];
+		monitor->left = 0;
+		monitor->top = 0;
+		monitor->right = GetSystemMetrics(SM_CXSCREEN) - 1;
+		monitor->bottom = GetSystemMetrics(SM_CYSCREEN) - 1;
+		monitor->flags = MONITOR_PRIMARY;
+		subsystem->base.numMonitors = 1;
+		subsystem->base.selectedMonitor = 0;
+		subsystem->base.useVirtualScreen = FALSE;
+		subsystem->base.virtualScreen = *monitor;
 		subsystem->width = GetSystemMetrics(SM_CXSCREEN);
 		subsystem->height = GetSystemMetrics(SM_CYSCREEN);
 	}
@@ -1064,13 +1142,9 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 	if (status < 0)
 		WLog_WARN(TAG, "DXGI init failed, the capture thread retries at a low rate");
 #endif
-	virtualScreen = &(subsystem->base.virtualScreen);
-	virtualScreen->left = 0;
-	virtualScreen->top = 0;
-	virtualScreen->right = subsystem->width - 1;
-	virtualScreen->bottom = subsystem->height - 1;
-	virtualScreen->flags = 1;
-	WLog_INFO(TAG, "width: %d height: %d", subsystem->width, subsystem->height);
+	WLog_INFO(TAG, "width: %d height: %d monitors: %" PRIu32 " virtual-screen: %d",
+	          subsystem->width, subsystem->height, subsystem->base.numMonitors,
+	          subsystem->base.useVirtualScreen);
 
 	if (!win_shadow_audio_init(subsystem))
 		WLog_WARN(TAG, "audio: no formats to offer: no sound");

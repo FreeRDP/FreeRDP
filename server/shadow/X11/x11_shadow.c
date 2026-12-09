@@ -47,6 +47,7 @@
 #include <freerdp/codec/region.h>
 
 #include "x11_shadow.h"
+#include "../shadow_subsystem.h"
 
 #define TAG SERVER_TAG("shadow.x11")
 
@@ -57,6 +58,24 @@ static int x11_shadow_subsystem_uninit(rdpShadowSubsystem* sub);
 static void x11_shadow_xshm_uninit(x11ShadowSubsystem* subsystem);
 WINPR_ATTR_NODISCARD
 static int x11_shadow_xshm_init(x11ShadowSubsystem* subsystem);
+
+/* The X11 root window spans the virtual screen. Keep subsystem->width/height
+ * as the root dimensions for capture and only maintain the monitor topology
+ * here; the common shadow code derives the shared surface geometry from it. */
+WINPR_ATTR_NODISCARD
+static BOOL x11_shadow_update_virtual_screen(x11ShadowSubsystem* subsystem)
+{
+	WINPR_ASSERT(subsystem);
+
+	rdpShadowSubsystem* common = &subsystem->common;
+	common->useVirtualScreen = FALSE;
+	if (!shadow_subsystem_update_virtual_screen(common))
+		return FALSE;
+
+	if (common->server && (common->server->selectedMonitor == UINT32_MAX))
+		common->useVirtualScreen = TRUE;
+	return TRUE;
+}
 
 #ifdef WITH_PAM
 
@@ -1116,10 +1135,10 @@ static int x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 
 	if (attr.width != (INT64)subsystem->width || attr.height != (INT64)subsystem->height)
 	{
-		MONITOR_DEF* virtualScreen = &(subsystem->common.virtualScreen);
-
 		/* Screen size changed. Refresh monitor definitions and trigger screen resize */
 		subsystem->common.numMonitors = x11_shadow_enum_monitors(subsystem->common.monitors, 16);
+		if (!x11_shadow_update_virtual_screen(subsystem))
+			return -1;
 		if (!shadow_screen_resize(subsystem->common.server->screen))
 			return -1;
 
@@ -1128,12 +1147,6 @@ static int x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 
 		subsystem->width = (UINT32)attr.width;
 		subsystem->height = (UINT32)attr.height;
-
-		virtualScreen->left = 0;
-		virtualScreen->top = 0;
-		virtualScreen->right = attr.width - 1;
-		virtualScreen->bottom = attr.height - 1;
-		virtualScreen->flags = 1;
 
 		/* The shared-memory pixmap and image are sized for the old root
 		 * window. Recreate them before the next capture; if that fails the
@@ -1984,21 +1997,14 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	          CreateFileDescriptorEvent(nullptr, FALSE, FALSE, subsystem->xfds, WINPR_FD_READ)))
 		goto fail;
 
-	{
-		MONITOR_DEF* virtualScreen = &(subsystem->common.virtualScreen);
-		virtualScreen->left = 0;
-		virtualScreen->top = 0;
-		WINPR_ASSERT(subsystem->width <= INT32_MAX);
-		WINPR_ASSERT(subsystem->height <= INT32_MAX);
-		virtualScreen->right = (INT32)subsystem->width - 1;
-		virtualScreen->bottom = (INT32)subsystem->height - 1;
-		virtualScreen->flags = 1;
-		WLog_INFO(TAG,
-		          "X11 Extensions: XFixes: %" PRId32 " Xinerama: %" PRId32 " XDamage: %" PRId32
-		          " XShm: %" PRId32 "",
-		          subsystem->use_xfixes, subsystem->use_xinerama, subsystem->use_xdamage,
-		          subsystem->use_xshm);
-	}
+	if (!x11_shadow_update_virtual_screen(subsystem))
+		goto fail;
+
+	WLog_INFO(TAG,
+	          "X11 Extensions: XFixes: %" PRId32 " Xinerama: %" PRId32 " XDamage: %" PRId32
+	          " XShm: %" PRId32 "",
+	          subsystem->use_xfixes, subsystem->use_xinerama, subsystem->use_xdamage,
+	          subsystem->use_xshm);
 
 	return 1;
 

@@ -1378,6 +1378,93 @@ static BOOL shadow_server_check_peer_restrictions(freerdp_listener* listener)
 	return TRUE;
 }
 
+/* Publish the monitor topology the subsystem shares. The core sends these
+ * settings in the server Monitor Layout PDU before the graphics pipeline is
+ * opened; Reset Graphics reports the same normalized settings later. */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_server_init_monitor_layout(rdpShadowServer* server)
+{
+	WINPR_ASSERT(server);
+	WINPR_ASSERT(server->settings);
+	WINPR_ASSERT(server->subsystem);
+
+	rdpShadowSubsystem* subsystem = server->subsystem;
+	if ((subsystem->numMonitors == 0) || (subsystem->numMonitors > ARRAYSIZE(subsystem->monitors)))
+		return FALSE;
+	if (subsystem->selectedMonitor >= subsystem->numMonitors)
+		subsystem->selectedMonitor = 0;
+
+	MONITOR_DEF single = subsystem->monitors[subsystem->selectedMonitor];
+	const MONITOR_DEF* layout = subsystem->monitors;
+	UINT32 count = subsystem->numMonitors;
+	INT64 width = 0;
+	INT64 height = 0;
+
+	if (subsystem->useVirtualScreen)
+	{
+		width = (INT64)subsystem->virtualScreen.right - subsystem->virtualScreen.left + 1;
+		height = (INT64)subsystem->virtualScreen.bottom - subsystem->virtualScreen.top + 1;
+
+		/* [MS-RDPBCGR] 2.2.1.3.6.1 limits the virtual desktop extents to 32766. */
+		if ((width < 1) || (height < 1) || (width > 32766) || (height > 32766))
+		{
+			WLog_WARN(TAG,
+			          "virtual screen %" PRId64 "x%" PRId64
+			          " is outside the RDP limit of 32766x32766: sharing the selected monitor",
+			          width, height);
+			subsystem->useVirtualScreen = FALSE;
+		}
+	}
+
+	if (!subsystem->useVirtualScreen)
+	{
+		layout = &single;
+		count = 1;
+		width = (INT64)single.right - single.left + 1;
+		height = (INT64)single.bottom - single.top + 1;
+	}
+
+	if ((width < 1) || (height < 1) || (width > 32766) || (height > 32766))
+		return FALSE;
+
+	rdpMonitor* monitors = (rdpMonitor*)calloc(count, sizeof(rdpMonitor));
+	if (!monitors)
+		return FALSE;
+
+	for (UINT32 index = 0; index < count; index++)
+	{
+		const MONITOR_DEF* src = &layout[index];
+		rdpMonitor* dst = &monitors[index];
+
+		dst->x = src->left;
+		dst->y = src->top;
+		dst->width = (INT32)((INT64)src->right - src->left + 1);
+		dst->height = (INT32)((INT64)src->bottom - src->top + 1);
+		dst->is_primary = (src->flags & MONITOR_PRIMARY) != 0;
+		dst->orig_screen = subsystem->useVirtualScreen ? index : subsystem->selectedMonitor;
+		dst->attributes.physicalWidth = (UINT32)dst->width;
+		dst->attributes.physicalHeight = (UINT32)dst->height;
+		dst->attributes.orientation = ORIENTATION_LANDSCAPE;
+		dst->attributes.desktopScaleFactor = 100;
+		dst->attributes.deviceScaleFactor = 100;
+	}
+
+	/* A single monitor is the primary of the shared desktop even when it is
+	 * not the primary of the physical one. */
+	if (count == 1)
+		monitors[0].is_primary = TRUE;
+
+	const BOOL rc =
+	    freerdp_settings_set_monitor_def_array_sorted(server->settings, monitors, count);
+	free(monitors);
+	if (!rc)
+		return FALSE;
+
+	if (!freerdp_settings_set_uint32(server->settings, FreeRDP_DesktopWidth, (UINT32)width))
+		return FALSE;
+	return freerdp_settings_set_uint32(server->settings, FreeRDP_DesktopHeight, (UINT32)height);
+}
+
 int shadow_server_init(rdpShadowServer* server)
 {
 	int status = 0;
@@ -1420,6 +1507,9 @@ int shadow_server_init(rdpShadowServer* server)
 
 	status = shadow_subsystem_init(server->subsystem, server);
 	if (status < 0)
+		goto fail;
+
+	if (!shadow_server_init_monitor_layout(server))
 		goto fail;
 
 	return status;
@@ -1467,6 +1557,7 @@ rdpShadowServer* shadow_server_new(void)
 
 	server->SupportMultiRectBitmapUpdates = TRUE;
 	server->port = 3389;
+	server->selectedMonitor = UINT32_MAX;
 	server->mayView = TRUE;
 	server->mayInteract = TRUE;
 	server->h264RateControlMode = H264_RATECONTROL_VBR;
