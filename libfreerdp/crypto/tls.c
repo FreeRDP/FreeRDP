@@ -1507,7 +1507,8 @@ static BOOL is_accepted(rdpTls* tls, const rdpCertificate* cert)
 	FreeRDP_Settings_Keys_String keyAccepted = FreeRDP_AcceptedCert;
 	FreeRDP_Settings_Keys_UInt32 keyLength = FreeRDP_AcceptedCertLength;
 
-	if (!tls->isHttpRequest)
+	// Never compare HTTP requests against RDP certificates that might already have been accepted
+	if (tls->isHttpRequest)
 		return FALSE;
 
 	if (tls->isGatewayTransport)
