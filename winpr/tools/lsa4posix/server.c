@@ -27,11 +27,14 @@
 #include "lsa4posix.h"
 #include "lsa_proto.h"
 #include "ap_tsssp.h"
+#include "ap_logon.h"
+#include "logon_msg.h"
 
 #define TAG LSA4POSIX_TAG
 
-/* The TSSSP authentication package id handed out by LSA_LOOKUP_PACKAGE. */
+/* The authentication package ids handed out by LSA_LOOKUP_PACKAGE. */
 #define LSA4POSIX_TSSSP_PACKAGE_ID 1
+#define LSA4POSIX_LOGON_PACKAGE_ID 2
 
 WINPR_ATTR_NODISCARD
 static BOOL rw_all(int fd, BYTE* data, size_t len, BOOL writing)
@@ -143,6 +146,12 @@ static BOOL handle_lookup(int fd, const LSA_MSG_HDR* req, LsaProtoReader* r)
 		status = STATUS_SUCCESS;
 		packageId = LSA4POSIX_TSSSP_PACKAGE_ID;
 	}
+	else if ((nameLen == strlen(LSA4POSIX_PACKAGE_NAME)) &&
+	         (memcmp(name, LSA4POSIX_PACKAGE_NAME, nameLen) == 0))
+	{
+		status = STATUS_SUCCESS;
+		packageId = LSA4POSIX_LOGON_PACKAGE_ID;
+	}
 	free(name);
 
 	LSA_MSG_HDR rh = { req->type, LSA_MSG_FLAG_RESPONSE, req->requestId };
@@ -173,6 +182,13 @@ static BOOL handle_call(int fd, const LSA_MSG_HDR* req, LsaProtoReader* r)
 		if (!ap_tsssp_call_package(submit, submitLen, &protocolStatus, &ret, &retLen))
 			WLog_WARN(TAG, "TSSSP call package failed: 0x%08" PRIx32, (UINT32)protocolStatus);
 	}
+	else if (packageId == LSA4POSIX_LOGON_PACKAGE_ID)
+	{
+		if (!ap_logon_call_package(submit, submitLen, &protocolStatus, &ret, &retLen))
+			WLog_WARN(TAG, "LSA4POSIX call package failed: 0x%08" PRIx32, (UINT32)protocolStatus);
+	}
+	if (submit)
+		SecureZeroMemory(submit, submitLen); /* a logon carries the password */
 	free(submit);
 
 	LSA_MSG_HDR rh = { req->type, LSA_MSG_FLAG_RESPONSE, req->requestId };
@@ -270,6 +286,8 @@ void lsa4posix_serve_connection(int fd)
 		}
 
 		lsa_proto_reader_done(&r);
+		/* a request can carry a password (a logon, or the identity of a credential) */
+		SecureZeroMemory(Stream_Buffer(in), Stream_Capacity(in));
 		Stream_Free(in, TRUE);
 		if (!ok)
 			break;
