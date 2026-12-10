@@ -2104,7 +2104,8 @@ BOOL SdlRail::window_icon(rdpContext* context, const WINDOW_ORDER_INFO* orderInf
 		          info->cacheId, info->cacheEntry, orderInfo->windowId);
 		return TRUE;
 	}
-	appWindow->setIcon(*icon);
+	const bool big = (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_ICON_BIG) != 0;
+	appWindow->setIcon(*icon, big);
 
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
 	return TRUE;
@@ -2133,7 +2134,7 @@ BOOL SdlRail::window_cached_icon(rdpContext* context, const WINDOW_ORDER_INFO* o
 		          cached.cacheId, cached.cacheEntry, orderInfo->windowId);
 		return TRUE;
 	}
-	appWindow->setIcon(*icon);
+	appWindow->setIcon(*icon, (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_ICON_BIG) != 0);
 
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
 	return TRUE;
