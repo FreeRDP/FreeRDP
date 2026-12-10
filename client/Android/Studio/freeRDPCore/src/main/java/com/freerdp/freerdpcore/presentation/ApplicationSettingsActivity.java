@@ -11,19 +11,17 @@
 package com.freerdp.freerdpcore.presentation;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
-import android.text.format.DateFormat;
-import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
@@ -169,22 +167,27 @@ public class ApplicationSettingsActivity
 			viewModel.getExportState().observe(this, this::onBackupStateChanged);
 			viewModel.getImportState().observe(this, this::onBackupStateChanged);
 			viewModel.getExportResult().observe(this, result -> {
-				if (result != null)
-					Toast
-					    .makeText(requireContext(),
-					              getString(R.string.info_export_success, result.count),
-					              Toast.LENGTH_LONG)
-					    .show();
+				if (result == null)
+					return;
+				Toast
+				    .makeText(requireContext(),
+				              getString(R.string.info_export_success, result.count),
+				              Toast.LENGTH_LONG)
+				    .show();
+				viewModel.clearFinished();
 			});
 			viewModel.getImportResult().observe(this, result -> {
-				if (result != null)
-					Toast
-					    .makeText(
-					        requireContext(),
-					        getString(R.string.info_import_success, result.added, result.skipped),
-					        Toast.LENGTH_LONG)
-					    .show();
+				if (result == null)
+					return;
+				Toast
+				    .makeText(requireContext(),
+				              getString(R.string.info_import_success, result.added, result.skipped),
+				              Toast.LENGTH_LONG)
+				    .show();
+				viewModel.clearFinished();
 			});
+
+			viewModel.getCheckedFile().observe(this, this::onBackupFileChecked);
 
 			exportLauncher = registerForActivityResult(
 			    new ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -228,28 +231,63 @@ public class ApplicationSettingsActivity
 			{
 				new AlertDialog.Builder(requireContext())
 				    .setTitle(R.string.settings_header_backup)
-				    .setMessage(getString(R.string.error_backup_failed, state.message))
+				    .setMessage(state.message)
 				    .setPositiveButton(android.R.string.ok, null)
 				    .show();
+				viewModel.clearFinished();
 			}
 		}
 
-		private void showPasswordDialog(Consumer<char[]> action)
+		private static EditText newPasswordField(Context context)
+		{
+			EditText field = new EditText(context);
+			field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+			return field;
+		}
+
+		private static void setPasswordVisible(boolean visible, EditText... fields)
+		{
+			final int variation = visible ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+			                              : InputType.TYPE_TEXT_VARIATION_PASSWORD;
+			for (EditText field : fields)
+			{
+				if (field == null)
+					continue;
+				field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+				field.setSelection(field.length());
+			}
+		}
+
+		private void showPasswordDialog(boolean confirm, Consumer<char[]> action, Runnable onCancel)
 		{
 			Context context = requireContext();
-			EditText passwordView = new EditText(context);
-			passwordView.setInputType(InputType.TYPE_CLASS_TEXT |
-			                          InputType.TYPE_TEXT_VARIATION_PASSWORD);
+			final EditText passwordView = newPasswordField(context);
+			final EditText confirmView = confirm ? newPasswordField(context) : null;
+			LinearLayout layout = new LinearLayout(context);
+			layout.setOrientation(LinearLayout.VERTICAL);
+			layout.addView(passwordView);
+			if (confirmView != null)
+			{
+				confirmView.setHint(R.string.dlg_hint_backup_password_confirm);
+				layout.addView(confirmView);
+			}
+			CheckBox showPassword = new CheckBox(context);
+			showPassword.setText(R.string.dlg_backup_show_password);
+			showPassword.setOnCheckedChangeListener(
+			    (button, checked) -> setPasswordVisible(checked, passwordView, confirmView));
+			layout.addView(showPassword);
 
 			AlertDialog dialog =
 			    new AlertDialog.Builder(context)
 			        .setTitle(R.string.dlg_title_backup_password)
 			        .setMessage(getString(R.string.dlg_msg_backup_password,
 			                              BackupCrypto.MIN_PASSWORD_LENGTH))
-			        .setView(passwordView)
+			        .setView(layout)
 			        .setPositiveButton(android.R.string.ok, null) // handler set below, see onShow
-			        .setNegativeButton(android.R.string.cancel, (d, w) -> d.dismiss())
+			        .setNegativeButton(android.R.string.cancel, (d, w) -> d.cancel())
 			        .create();
+			if (onCancel != null)
+				dialog.setOnCancelListener(d -> onCancel.run());
 
 			// Intercept the positive button while the dialog is still shown: a too-short
 			// password shows a hint and keeps the dialog open so the user can retry instead
@@ -270,6 +308,14 @@ public class ApplicationSettingsActivity
 						    .show();
 						return; // keep dialog open for retry
 					}
+					if (confirmView != null && !password.equals(confirmView.getText().toString()))
+					{
+						Toast
+						    .makeText(context, R.string.error_backup_password_mismatch,
+						              Toast.LENGTH_LONG)
+						    .show();
+						return;
+					}
 					action.accept(password.toCharArray());
 					d.dismiss();
 				});
@@ -280,7 +326,7 @@ public class ApplicationSettingsActivity
 
 		private void startExport()
 		{
-			String fileName = String.format(Locale.US, "afreerdp-backup-%1$tm%1$td%1$tY.json",
+			String fileName = String.format(Locale.US, "afreerdp-backup-%1$tY%1$tm%1$td.json",
 			                                Calendar.getInstance().getTime());
 			exportLauncher.launch(fileName);
 		}
@@ -289,7 +335,9 @@ public class ApplicationSettingsActivity
 		{
 			if (uri == null)
 				return;
-			showPasswordDialog(password -> viewModel.exportBookmarks(password, uri));
+			final Runnable deleteFile = () -> viewModel.discardExportFile(uri);
+			showPasswordDialog(true,
+			                   password -> viewModel.exportBookmarks(password, uri), deleteFile);
 		}
 
 		private void startImport()
@@ -301,7 +349,15 @@ public class ApplicationSettingsActivity
 		{
 			if (uri == null)
 				return;
-			showPasswordDialog(password -> viewModel.importBookmarks(password, uri));
+			viewModel.checkBackupFile(uri);
+		}
+
+		private void onBackupFileChecked(Uri uri)
+		{
+			if (uri == null)
+				return;
+			viewModel.consumeCheckedFile();
+			showPasswordDialog(false, password -> viewModel.importBookmarks(password, uri), null);
 		}
 	}
 

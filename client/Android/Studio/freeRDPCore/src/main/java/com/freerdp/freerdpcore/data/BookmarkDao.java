@@ -49,19 +49,6 @@ public interface BookmarkDao {
 
 	@Query("DELETE FROM bookmarks WHERE id = :id") void deleteById(long id);
 
-	@Query("DELETE FROM bookmarks") void deleteAll();
-
-	/**
-	 * Atomically replaces the whole table: clears all rows then inserts the given ones.
-	 * Runs in a transaction so a failure never leaves an empty or half-imported table.
-	 */
-	@Transaction default void replaceAll(List<BookmarkEntity> entities)
-	{
-		deleteAll();
-		for (BookmarkEntity entity : entities)
-			insert(entity);
-	}
-
 	/**
 	 * Atomically inserts the given bookmarks, keeping every existing row.
 	 * Used by backup import merge: duplicates are filtered by the caller beforehand,

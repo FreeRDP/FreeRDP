@@ -69,23 +69,8 @@ public class ManualBookmarkGateway
 	}
 
 	/**
-	 * Atomically replaces every stored bookmark with the given ones (used by backup import
-	 * in replace mode). Ids of the passed bookmarks are updated with their new row ids.
-	 */
-	public void replaceAll(List<BookmarkBase> bookmarks)
-	{
-		List<BookmarkEntity> entities = new ArrayList<>(bookmarks.size());
-		for (BookmarkBase bookmark : bookmarks)
-			entities.add(BookmarkConverter.toEntity(bookmark));
-		dao.replaceAll(entities);
-		for (int i = 0; i < bookmarks.size(); i++)
-			bookmarks.get(i).setId(entities.get(i).id);
-	}
-
-	/**
 	 * Atomically inserts the given bookmarks while keeping every existing row (used by
-	 * backup import in merge mode). Ids of the passed bookmarks are updated with their
-	 * new row ids.
+	 * backup import).
 	 */
 	public void insertAll(List<BookmarkBase> bookmarks)
 	{
@@ -93,8 +78,6 @@ public class ManualBookmarkGateway
 		for (BookmarkBase bookmark : bookmarks)
 			entities.add(BookmarkConverter.toEntity(bookmark));
 		dao.insertAll(entities);
-		for (int i = 0; i < bookmarks.size(); i++)
-			bookmarks.get(i).setId(entities.get(i).id);
 	}
 
 	public ArrayList<BookmarkBase> findByLabelOrHostnameLike(String pattern)
