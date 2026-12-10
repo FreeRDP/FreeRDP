@@ -1118,7 +1118,24 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				applied = true;
 			}
 		}
-		if ((cw != vis.w) || (ch != vis.h))
+		/* A tile keeps the compositor's size, SDL does not even ask for another: report that
+		 * size back, once for each answer of the server. */
+		bool kept = false;
+		if (!railPlatformCaps().supportsWindowPositions && !_isPopup &&
+		    ((cw != vis.w) || (ch != vis.h)) &&
+		    ((SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_MAXIMIZED) != 0) &&
+		    !effectivelyMaximized())
+		{
+			kept = true;
+			const SDL_Rect pair = { cw, ch, vis.w, vis.h };
+			if (!SDL_RectsEqual(&pair, &_tileKept))
+			{
+				_tileKept = pair;
+				_wmRefusedOuter = { vis.x, vis.y, cw, ch };
+				_wmRefused = true;
+			}
+		}
+		if (!kept && ((cw != vis.w) || (ch != vis.h)))
 		{
 			if (!placed && !railPlatformSetWindowRect(_win->window(), vis))
 				std::ignore = _win->resize({ vis.w, vis.h });
