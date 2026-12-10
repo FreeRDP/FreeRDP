@@ -2700,11 +2700,12 @@ WINPR_ATTR_NODISCARD
 static BOOL rdg_send_redirect_close(rdpRdg* rdg)
 {
 	BYTE buf[12] = WINPR_C_ARRAY_INIT;
+	const size_t bsize = sizeof(buf);
 	wStream s = WINPR_C_ARRAY_INIT;
 	Stream_StaticInit(&s, buf, sizeof(buf));
 	Stream_Write_UINT16(&s, PKT_TYPE_CLOSE_CHANNEL);
 	Stream_Write_UINT16(&s, 0);
-	Stream_Write_UINT32(&s, sizeof(buf));
+	Stream_Write_UINT32(&s, bsize);
 	Stream_Write_UINT32(&s, 0);
 	Stream_SealLength(&s);
 	return rdg_write_packet(rdg, &s);

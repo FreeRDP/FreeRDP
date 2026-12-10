@@ -524,7 +524,7 @@ static int tsssp_recv_token(rdpTsssp* tsssp, wStream* s)
 	SecBuffer inBuffers[3] = WINPR_C_ARRAY_INIT;
 	inBuffers[0].BufferType = SECBUFFER_TOKEN;
 	inBuffers[0].pvBuffer = Stream_Pointer(s);
-	inBuffers[0].cbBuffer = (ULONG)length;
+	inBuffers[0].cbBuffer = WINPR_ASSERTING_INT_CAST(ULONG, length);
 
 	ULONG inCount = 2;
 	if (tsssp->certBuffer)
