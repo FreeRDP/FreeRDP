@@ -1608,8 +1608,22 @@ bool SdlContext::handleEvent(const SDL_MouseButtonEvent& ev)
 	return SdlTouch::handleEvent(this, copy.button);
 }
 
+bool SdlContext::handlePenEvent(const SDL_Event& ev)
+{
+	if (!SdlPen::available(this))
+		return true;
+	/* Same mapping as the mouse, so it covers desktop and RemoteApp windows. */
+	SDL_FPoint pos{};
+	if (!screenToRdp(ev.pmotion.windowID, { ev.pmotion.x, ev.pmotion.y }, pos))
+		return true;
+	return _pen.handleEvent(this, ev, pos);
+}
+
 bool SdlContext::handleEvent(const SDL_TouchFingerEvent& ev)
 {
+	/* SDL also reports the pen as a finger. Drop that when it is sent as a pen. */
+	if ((ev.touchID == SDL_PEN_TOUCHID) && SdlPen::available(this))
+		return true;
 	if (!getWindowForId(ev.windowID))
 		return true;
 	/* Finger positions are normalized to the window size in points. */
@@ -1857,6 +1871,19 @@ bool SdlContext::handleEvent(const SDL_Event& ev)
 			const auto& cev = ev.tfinger;
 			return handleEvent(cev);
 		}
+		case SDL_EVENT_PEN_DOWN:
+		case SDL_EVENT_PEN_UP:
+		case SDL_EVENT_PEN_MOTION:
+		case SDL_EVENT_PEN_BUTTON_DOWN:
+		case SDL_EVENT_PEN_BUTTON_UP:
+		case SDL_EVENT_PEN_AXIS:
+			return handlePenEvent(ev);
+		case SDL_EVENT_PEN_PROXIMITY_OUT:
+			/* Without this the server keeps the pen hovering and it fights with the mouse. */
+			if (!SdlPen::available(this))
+				return true;
+			return sdl::utils::inputSent(context(), getWLog(),
+			                             freerdp_client_pen_cancel_all(common()), "pen");
 		case SDL_EVENT_MOUSE_MOTION:
 
 		{
@@ -2161,6 +2188,14 @@ bool SdlContext::setCursor(const rdpPointer* cursor)
 rdpPointer* SdlContext::cursor() const
 {
 	return _cursor.get();
+}
+
+SDL_Window* SdlContext::cursorWindow() const
+{
+	/* A pen does not give a window the mouse focus. */
+	if (auto window = SDL_GetMouseFocus())
+		return window;
+	return SDL_GetWindowFromID(_pen.window());
 }
 
 bool SdlContext::restoreCursor()
