@@ -550,64 +550,69 @@ static BOOL wts_write_drdynvc_create_request(wStream* s, UINT32 ChannelId, const
 	return TRUE;
 }
 
-static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, const BYTE* data,
-                                  size_t s, UINT32 flags, size_t t)
+WINPR_ATTR_NODISCARD
+static BOOL WTSProcessChannelDataShowProtocol(rdpPeerChannel* channel, UINT16 channelId,
+                                              const BYTE* data, size_t size, UINT32 flags, size_t t)
 {
-	BOOL ret = TRUE;
-	size_t size = s;
-	const size_t totalSize = t;
-
 	WINPR_ASSERT(channel);
 	WINPR_ASSERT(channel->vcm);
 	WINPR_UNUSED(channelId);
 
-	if (channel->channelFlags & CHANNEL_OPTION_SHOW_PROTOCOL)
+	BOOL firstPass = TRUE;
+
+	while (size)
 	{
-		BOOL firstPass = TRUE;
+		const UINT32 payloadLen = (size > CHANNEL_CHUNK_LENGTH)
+		                              ? CHANNEL_CHUNK_LENGTH
+		                              : WINPR_ASSERTING_INT_CAST(UINT32, size);
+		size -= payloadLen;
 
-		while (size)
+		/* here we skip other flags than CHANNEL_FLAG_FIRST and CHANNEL_FLAG_LAST
+		 * as it's the only ones treated by ChannelPduTracker.
+		 */
+		UINT32 newFlags = 0;
+		if (firstPass)
 		{
-			const UINT32 payloadLen = (size > CHANNEL_CHUNK_LENGTH)
-			                              ? CHANNEL_CHUNK_LENGTH
-			                              : WINPR_ASSERTING_INT_CAST(UINT32, size);
-			size -= payloadLen;
-
-			/* here we skip other flags than CHANNEL_FLAG_FIRST and CHANNEL_FLAG_LAST
-			 * as it's the only ones treated by ChannelPduTracker.
-			 */
-			UINT32 newFlags = 0;
-			if (firstPass)
+			firstPass = FALSE;
+			if (flags & CHANNEL_FLAG_FIRST)
 			{
-				firstPass = FALSE;
-				if (flags & CHANNEL_FLAG_FIRST)
-				{
-					channel->offset = 0;
-					channel->total = t;
-					newFlags = CHANNEL_FLAG_FIRST;
-				}
+				channel->offset = 0;
+				channel->total = t;
+				newFlags = CHANNEL_FLAG_FIRST;
 			}
-
-			if (!size && (flags & CHANNEL_FLAG_LAST))
-				newFlags |= CHANNEL_FLAG_LAST;
-
-			const CHANNEL_PDU_HEADER header = { .length = payloadLen, .flags = newFlags };
-
-			channel->offset += payloadLen;
-			if ((channel->total != t) || (channel->offset > t))
-			{
-				WLog_ERR(TAG, "channelId %" PRIu16 " received %" PRIuz " but limit is %" PRIuz,
-				         channelId, channel->offset, t);
-				return FALSE;
-			}
-
-			if (!wts_queue_receive_data(channel, &header, sizeof(header), data, payloadLen))
-				return FALSE;
-
-			data += payloadLen;
 		}
-		return TRUE;
-	}
 
+		if (!size && (flags & CHANNEL_FLAG_LAST))
+			newFlags |= CHANNEL_FLAG_LAST;
+
+		const CHANNEL_PDU_HEADER header = { .length = payloadLen, .flags = newFlags };
+
+		channel->offset += payloadLen;
+		if ((channel->total != t) || (channel->offset > t))
+		{
+			WLog_ERR(TAG, "channelId %" PRIu16 " received %" PRIuz " but limit is %" PRIuz,
+			         channelId, channel->offset, t);
+			return FALSE;
+		}
+
+		if (!wts_queue_receive_data(channel, &header, sizeof(header), data, payloadLen))
+			return FALSE;
+
+		data += payloadLen;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL WTSProcessChannelDataProcess(rdpPeerChannel* channel, UINT16 channelId,
+                                         const BYTE* data, size_t size, UINT32 flags,
+                                         size_t totalSize)
+{
+	BOOL ret = TRUE;
+
+	WINPR_ASSERT(channel);
+	WINPR_ASSERT(channel->vcm);
+	WINPR_UNUSED(channelId);
 	if ((flags & CHANNEL_FLAG_FIRST) != 0)
 	{
 		Stream_ResetPosition(channel->receiveData);
@@ -643,6 +648,18 @@ static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, con
 		return FALSE;
 
 	return ret;
+}
+
+static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, const BYTE* data,
+                                  size_t s, UINT32 flags, size_t t)
+{
+	WINPR_ASSERT(channel);
+	WINPR_ASSERT(channel->vcm);
+	WINPR_UNUSED(channelId);
+
+	if (channel->channelFlags & CHANNEL_OPTION_SHOW_PROTOCOL)
+		return WTSProcessChannelDataShowProtocol(channel, channelId, data, s, flags, t);
+	return WTSProcessChannelDataProcess(channel, channelId, data, s, flags, t);
 }
 
 static BOOL WTSReceiveChannelData(freerdp_peer* client, UINT16 channelId, const BYTE* data,
