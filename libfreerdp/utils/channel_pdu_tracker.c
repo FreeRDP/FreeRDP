@@ -30,7 +30,6 @@ struct ChannelPduTracker
 	wStream* currentPacket;
 	char buffer[CHANNEL_PDU_LENGTH];
 	size_t offset;
-	UINT32 totalLength;
 	wLog* log;
 };
 
@@ -57,55 +56,33 @@ wStream* ChannelPduTracker_poll(ChannelPduTracker* tracker, BOOL* ok)
 		*ok = TRUE;
 		return nullptr;
 	}
-	const size_t actual = recvSz - sizeof(CHANNEL_PDU_HEADER);
+
 	const CHANNEL_PDU_HEADER* header =
 	    WINPR_PACKED_ALIGN_CAST(const CHANNEL_PDU_HEADER*, tracker->buffer);
-
-	/* Check non fragmented packet sizes. */
-	if (((header->flags & CHANNEL_FLAG_FIRST) == 0) && (tracker->totalLength == 0))
+	if (header->length > CHANNEL_CHUNK_LENGTH)
 	{
-		if (header->length > CHANNEL_CHUNK_LENGTH)
-		{
-			WLog_Print(tracker->log, WLOG_ERROR, "chunk size %" PRIu32 " is too big",
-			           header->length);
-			return nullptr;
-		}
+		WLog_Print(tracker->log, WLOG_ERROR, "chunk size %" PRIu32 " is too big", header->length);
+		return nullptr;
+	}
 
-		if (actual != header->length)
-		{
-			WLog_Print(tracker->log, WLOG_ERROR,
-			           "Expected chunk size %" PRIu32 " does not match received data size %" PRIuz,
-			           header->length, actual);
-			return nullptr;
-		}
+	const size_t actual = recvSz - sizeof(CHANNEL_PDU_HEADER);
+	if (actual != header->length)
+	{
+		WLog_Print(tracker->log, WLOG_ERROR,
+		           "Expected chunk size %" PRIu32 " does not match received data size %" PRIuz,
+		           header->length, actual);
+		return nullptr;
 	}
 
 	tracker->offset = 0;
-
-	/* Fragmented packets.
-	 * The first one defines the length of the PDU.
-	 * This must not change until CHANNEL_FLAG_LAST is received.
-	 */
 	if ((header->flags & CHANNEL_FLAG_FIRST) != 0)
-	{
 		Stream_ResetPosition(tracker->currentPacket);
-		tracker->totalLength = header->length;
-	}
-	else if (tracker->totalLength)
-	{
-		if (header->length != tracker->totalLength)
-		{
-			WLog_Print(tracker->log, WLOG_ERROR,
-			           "totalLength %" PRIu32 " changed to %" PRIu32 " midway, discarding",
-			           tracker->totalLength, header->length);
-			return nullptr;
-		}
-	}
 
-	if (!Stream_EnsureRemainingCapacity(tracker->currentPacket, actual))
+	if (!Stream_EnsureRemainingCapacity(tracker->currentPacket, header->length))
 		return nullptr;
 
-	Stream_Write(tracker->currentPacket, &tracker->buffer[sizeof(CHANNEL_PDU_HEADER)], actual);
+	Stream_Write(tracker->currentPacket, &tracker->buffer[sizeof(CHANNEL_PDU_HEADER)],
+	             header->length);
 
 	if ((header->flags & CHANNEL_FLAG_LAST) == 0)
 	{
@@ -115,8 +92,6 @@ wStream* ChannelPduTracker_poll(ChannelPduTracker* tracker, BOOL* ok)
 
 	Stream_SealLength(tracker->currentPacket);
 	Stream_ResetPosition(tracker->currentPacket);
-	tracker->totalLength = 0;
-
 	wStream* ret = tracker->currentPacket;
 
 	tracker->currentPacket = Stream_New(nullptr, 4096);
