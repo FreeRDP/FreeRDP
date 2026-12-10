@@ -15,6 +15,7 @@ if(BUILD_TESTING_INTERNAL)
     TESTS
     TestStreamDump.c
     TestRdstls.c
+    TestRdg.c
     TestServerChannels.c
     TestDisconnect.c
     TestMcs.c

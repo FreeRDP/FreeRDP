@@ -102,7 +102,7 @@ static BOOL credssp_encrypt(CREDSSP_CONTEXT* context, const SecBuffer* plaintext
 	buffers[0].pvBuffer = buf;
 	buffers[1].BufferType = SECBUFFER_DATA;
 	buffers[1].cbBuffer = plaintext->cbBuffer;
-	buffers[1].pvBuffer = buf + trailer;
+	buffers[1].pvBuffer = &buf[trailer];
 	CopyMemory(buffers[1].pvBuffer, plaintext->pvBuffer, plaintext->cbBuffer);
 
 	SecBufferDesc desc = { SECBUFFER_VERSION, 2, buffers };

@@ -115,6 +115,7 @@ static BOOL test_fixture_new(RdpsndServerTestFixture* fixture, const AUDIO_FORMA
 	if (!fixture->client)
 		return FALSE;
 
+	g_fixture = fixture;
 	fixture->client->ContextSize = sizeof(rdpContext);
 	if (!freerdp_peer_context_new(fixture->client))
 		goto fail;
@@ -152,11 +153,11 @@ static BOOL test_fixture_new(RdpsndServerTestFixture* fixture, const AUDIO_FORMA
 	if (!test_drain_server(fixture))
 		goto fail;
 
-	g_fixture = fixture;
 	return TRUE;
 
 fail:
 	test_fixture_free(fixture);
+	g_fixture = nullptr;
 	return FALSE;
 }
 

@@ -48,6 +48,7 @@
 #include "../crypto/privatekey.h"
 #include "../crypto/certificate.h"
 #include "gateway/arm.h"
+#include "gateway/gateway.h"
 
 #include "utils.h"
 
@@ -514,7 +515,7 @@ BOOL rdp_client_connect(rdpRdp* rdp)
 	return activated;
 }
 
-BOOL rdp_client_disconnect(rdpRdp* rdp)
+static BOOL rdp_client_disconnect_internal(rdpRdp* rdp, rdpGateway** redirectGateway)
 {
 	rdpContext* context = nullptr;
 
@@ -528,6 +529,9 @@ BOOL rdp_client_disconnect(rdpRdp* rdp)
 	 * transport and fastpath they use. */
 	if (!rdp_client_transition_to_state(rdp, CONNECTION_STATE_INITIAL))
 		return FALSE;
+
+	if (redirectGateway)
+		*redirectGateway = transport_take_gateway_for_redirect(rdp->transport);
 
 	if (rdp->nego)
 	{
@@ -555,11 +559,16 @@ BOOL rdp_client_disconnect(rdpRdp* rdp)
 	return TRUE;
 }
 
-BOOL rdp_client_disconnect_and_clear(rdpRdp* rdp)
+BOOL rdp_client_disconnect(rdpRdp* rdp)
+{
+	return rdp_client_disconnect_internal(rdp, nullptr);
+}
+
+static BOOL rdp_client_disconnect_and_clear_internal(rdpRdp* rdp, rdpGateway** redirectGateway)
 {
 	rdpContext* context = nullptr;
 
-	if (!rdp_client_disconnect(rdp))
+	if (!rdp_client_disconnect_internal(rdp, redirectGateway))
 		return FALSE;
 
 	WINPR_ASSERT(rdp);
@@ -573,6 +582,11 @@ BOOL rdp_client_disconnect_and_clear(rdpRdp* rdp)
 	context->LastError = FREERDP_ERROR_SUCCESS;
 	clearChannelError(context);
 	return utils_reset_abort(rdp);
+}
+
+BOOL rdp_client_disconnect_and_clear(rdpRdp* rdp)
+{
+	return rdp_client_disconnect_and_clear_internal(rdp, nullptr);
 }
 
 static BOOL rdp_client_reconnect_channels(rdpRdp* rdp, BOOL redirect)
@@ -664,13 +678,13 @@ static BOOL rdp_client_redirect_try_netbios(rdpSettings* settings)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL rdp_client_redirect_int(rdpRdp* rdp)
+static BOOL rdp_client_redirect_int(rdpRdp* rdp, rdpGateway** redirectGateway)
 {
 	WINPR_ASSERT(rdp);
 
 	BOOL status = 0;
 
-	if (!rdp_client_disconnect_and_clear(rdp))
+	if (!rdp_client_disconnect_and_clear_internal(rdp, redirectGateway))
 		return FALSE;
 
 	/* Only disconnect & close the channels here.
@@ -737,6 +751,12 @@ static BOOL rdp_client_redirect_int(rdpRdp* rdp)
 	if (!ok)
 		return FALSE;
 
+	if (*redirectGateway)
+	{
+		transport_stage_gateway_redirect(rdp->transport, *redirectGateway);
+		*redirectGateway = nullptr;
+	}
+
 	rdp->redirectionCount++;
 	status = rdp_client_connect(rdp);
 
@@ -756,7 +776,11 @@ BOOL rdp_client_redirect(rdpRdp* rdp)
 		return FALSE;
 	}
 	rdp->is_redirecting = TRUE;
-	const BOOL rc = rdp_client_redirect_int(rdp);
+	/* A gateway taken for reuse but not staged, because the redirection failed before
+	 * connecting again, is still ours. */
+	rdpGateway* redirectGateway = nullptr;
+	const BOOL rc = rdp_client_redirect_int(rdp, &redirectGateway);
+	gateway_free(redirectGateway);
 	rdp->is_redirecting = FALSE;
 	return rc;
 }

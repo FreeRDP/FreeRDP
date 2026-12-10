@@ -17,8 +17,7 @@
  * limitations under the License.
  */
 
-#ifndef FREERDP_LIB_CORE_TRANSPORT_H
-#define FREERDP_LIB_CORE_TRANSPORT_H
+#pragma once
 
 typedef enum
 {
@@ -36,6 +35,7 @@ typedef enum
 #include "rdstls.h"
 
 #include "gateway/tsg.h"
+#include "gateway/gateway.h"
 
 #include <winpr/sspi.h>
 #include <winpr/wlog.h>
@@ -101,6 +101,19 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL transport_attach_layer(rdpTransport* transport, rdpTransportLayer* layer);
 
 FREERDP_LOCAL BOOL transport_disconnect(rdpTransport* transport);
+
+/** Take the gateway out of the transport so it survives a redirection, see gateway.h.
+ *  @return nullptr when there is no gateway or it cannot be reused; the transport keeps it then. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL rdpGateway* transport_take_gateway_for_redirect(rdpTransport* transport);
+
+/** Hand a gateway taken by transport_take_gateway_for_redirect to the next transport_connect,
+ *  which reuses it if the redirected connection goes through the same gateway. */
+FREERDP_LOCAL void transport_stage_gateway_redirect(rdpTransport* transport, rdpGateway* gateway);
+
+/** Whether the next transport_connect will reuse a staged gateway. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL transport_has_gateway_redirect(const rdpTransport* transport);
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL transport_connect_rdp(rdpTransport* transport);
@@ -265,5 +278,3 @@ FREERDP_LOCAL void transport_set_early_user_auth_mode(rdpTransport* transport, B
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL const BIO_METHOD* BIO_s_transport_layer(void);
-
-#endif /* FREERDP_LIB_CORE_TRANSPORT_H */

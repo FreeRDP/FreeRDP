@@ -97,7 +97,7 @@ static BOOL CALLBACK rdpgfx_stats_init_names(WINPR_ATTR_UNUSED PINIT_ONCE once,
 {
 	for (UINT32 x = 0; x < RDPGFX_CODECID_MAX; x++)
 	{
-		const char* codec = rdpgfx_get_codec_id_string(x);
+		const char* codec = rdpgfx_get_codec_id_string(WINPR_ASSERTING_INT_CAST(UINT16, x));
 		(void)_snprintf(bytesGfxCodecNames[x], sizeof(bytesGfxCodecNames[x]), "%s_BYTES", codec);
 		for (size_t y = 0; y < RDPGFX_DECODER_STATS; y++)
 			(void)_snprintf(decoderNames[x][y], sizeof(decoderNames[x][y]), "%s%s", codec,

@@ -28,10 +28,13 @@ freerdp_include_directory_add(${OPENSSL_INCLUDE_DIR})
 set(${MODULE_PREFIX}_GATEWAY_DIR "gateway")
 
 set(${MODULE_PREFIX}_GATEWAY_SRCS
+    ${${MODULE_PREFIX}_GATEWAY_DIR}/gateway.c
+    ${${MODULE_PREFIX}_GATEWAY_DIR}/gateway.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/tsg.c
     ${${MODULE_PREFIX}_GATEWAY_DIR}/tsg.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rdg.c
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rdg.h
+    ${${MODULE_PREFIX}_GATEWAY_DIR}/rdg_private.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rpc.c
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rpc.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rpc_bind.c

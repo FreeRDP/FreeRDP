@@ -53,8 +53,8 @@ static BOOL Stream_Reset(wStream* s)
 WINPR_ATTR_NODISCARD
 static int websocket_write_all(BIO* bio, const BYTE* data, size_t length);
 
-BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataPacket,
-                                     UINT32 maskingKey)
+WINPR_ATTR_NODISCARD
+static BOOL websocket_context_mask(wStream* sPacket, wStream* sDataPacket, UINT32 maskingKey)
 {
 	const size_t len = Stream_Length(sDataPacket);
 	Stream_ResetPosition(sDataPacket);
@@ -80,6 +80,17 @@ BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataP
 	}
 
 	Stream_SealLength(sPacket);
+	return TRUE;
+}
+
+BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataPacket,
+                                     UINT32 maskingKey)
+{
+	if (!websocket_context_mask(sPacket, sDataPacket, maskingKey))
+	{
+		Stream_Free(sPacket, TRUE);
+		return FALSE;
+	}
 
 	ERR_clear_error();
 	const size_t size = Stream_Length(sPacket);
@@ -130,27 +141,53 @@ wStream* websocket_context_packet_new(size_t len, WEBSOCKET_OPCODE opcode, UINT3
 	return sWS;
 }
 
-BOOL websocket_context_write_wstream(websocket_context* context, BIO* bio, wStream* sPacket,
+wStream* websocket_context_frame_new(websocket_context* context, wStream* sPacket,
                                      WEBSOCKET_OPCODE opcode)
 {
 	WINPR_ASSERT(context);
+	WINPR_ASSERT(sPacket);
 
 	if (context->closeSent)
-		return FALSE;
-
-	if (opcode == WebsocketCloseOpcode)
-		context->closeSent = TRUE;
-
-	WINPR_ASSERT(bio);
-	WINPR_ASSERT(sPacket);
+		return nullptr;
 
 	const size_t len = Stream_Length(sPacket);
 	uint32_t maskingKey = 0;
 	wStream* sWS = websocket_context_packet_new(len, opcode, &maskingKey);
 	if (!sWS)
+		return nullptr;
+
+	if (!websocket_context_mask(sWS, sPacket, maskingKey))
+	{
+		Stream_Free(sWS, TRUE);
+		return nullptr;
+	}
+
+	/* Whether or not the frame is sent in the end, nothing may follow a close frame. */
+	if (opcode == WebsocketCloseOpcode)
+		context->closeSent = TRUE;
+	return sWS;
+}
+
+BOOL websocket_context_is_closing(const websocket_context* context)
+{
+	WINPR_ASSERT(context);
+	return context->closeSent;
+}
+
+BOOL websocket_context_write_wstream(websocket_context* context, BIO* bio, wStream* sPacket,
+                                     WEBSOCKET_OPCODE opcode)
+{
+	WINPR_ASSERT(bio);
+
+	wStream* sWS = websocket_context_frame_new(context, sPacket, opcode);
+	if (!sWS)
 		return FALSE;
 
-	return websocket_context_mask_and_send(bio, sWS, sPacket, maskingKey);
+	ERR_clear_error();
+	const size_t size = Stream_Length(sWS);
+	const int status = websocket_write_all(bio, Stream_Buffer(sWS), size);
+	Stream_Free(sWS, TRUE);
+	return !((status < 0) || ((size_t)status != size));
 }
 
 int websocket_write_all(BIO* bio, const BYTE* data, size_t length)

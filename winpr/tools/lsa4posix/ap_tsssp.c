@@ -528,7 +528,7 @@ BOOL ap_tsssp_call_package(const BYTE* submit, UINT32 submitLen, NTSTATUS* proto
 
 	SecBuffer buffers[2] = WINPR_C_ARRAY_INIT;
 	buffers[0].BufferType = SECBUFFER_TOKEN;
-	buffers[0].pvBuffer = (void*)body;
+	buffers[0].pvBuffer = WINPR_CAST_CONST_PTR_AWAY(body, void*);
 	buffers[0].cbBuffer = sizes.cbSecurityTrailer;
 	buffers[1].BufferType = SECBUFFER_DATA;
 	buffers[1].pvBuffer = data;

@@ -430,7 +430,8 @@ BOOL winpr_tscredentials_encode_remoteguard(const KERB_TICKET_LOGON* ticket, con
 		WCHAR ntlm[] = { winpr_wchar_ToLE('N'), winpr_wchar_ToLE('T'), winpr_wchar_ToLE('L'),
 			             winpr_wchar_ToLE('M') };
 		WinPrAsn1_OctetString ntlmName = { sizeof(ntlm), (BYTE*)ntlm };
-		WinPrAsn1_OctetString ntlmBuffer = { ntlmCredLen, (BYTE*)ntlmCred };
+		WinPrAsn1_OctetString ntlmBuffer = { ntlmCredLen,
+			                                 WINPR_CAST_CONST_PTR_AWAY(ntlmCred, BYTE*) };
 
 		if (!WinPrAsn1EncContextualSeqContainer(enc, 1)) /* supplementalCreds [1] (SEQUENCE OF) */
 			goto fail;
