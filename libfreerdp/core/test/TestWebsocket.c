@@ -191,8 +191,7 @@ static BOOL websocket_test_oversized_ping_rejected(void)
 {
 	/* FIN|PING, 64 bit payload length 64 MiB. This must be rejected after the ten header
 	 * bytes: RFC 6455 control frames may carry at most 125 bytes. */
-	static const BYTE frame[] = { 0x89, 0x7f, 0x00, 0x00, 0x00,
-		                          0x00, 0x04, 0x00, 0x00, 0x00 };
+	static const BYTE frame[] = { 0x89, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00 };
 	return websocket_expect_rejected_before_payload(frame, sizeof(frame), "oversized ping");
 }
 

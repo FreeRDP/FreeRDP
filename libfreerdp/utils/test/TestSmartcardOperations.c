@@ -1190,9 +1190,8 @@ static BOOL test_get_status_change_decode_response_count_mismatch_impl(UINT32 io
 
 	if (status == SCARD_S_SUCCESS)
 	{
-		(void)fprintf(stderr,
-		              "%s: accepted cReaders=10 with only %" PRIu32 " NDR elements\n",
-		              n, elementCount);
+		(void)fprintf(stderr, "%s: accepted cReaders=10 with only %" PRIu32 " NDR elements\n", n,
+		              elementCount);
 		smartcard_operation_free(&opOut, FALSE);
 		return FALSE;
 	}
@@ -1205,10 +1204,10 @@ WINPR_ATTR_NODISCARD
 static BOOL test_get_status_change_decode_response_count_mismatch(void)
 {
 	if (!test_get_status_change_decode_response_count_mismatch_impl(SCARD_IOCTL_GETSTATUSCHANGEA,
-	                                                               0))
+	                                                                0))
 		return FALSE;
 	if (!test_get_status_change_decode_response_count_mismatch_impl(SCARD_IOCTL_GETSTATUSCHANGEA,
-	                                                               1))
+	                                                                1))
 		return FALSE;
 	return TRUE;
 }
