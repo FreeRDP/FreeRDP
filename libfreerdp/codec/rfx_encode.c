@@ -36,24 +36,21 @@
 
 #include "rfx_encode.h"
 
-static void rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t width,
+WINPR_ATTR_NODISCARD
+static BOOL rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t width,
                                   uint32_t height, uint32_t rowstride, UINT32 pixel_format,
                                   const BYTE* WINPR_RESTRICT palette, INT16* WINPR_RESTRICT r_buf,
                                   INT16* WINPR_RESTRICT g_buf, INT16* WINPR_RESTRICT b_buf)
 {
-	const BYTE* src = nullptr;
-	INT16 r = 0;
-	INT16 g = 0;
-	INT16 b = 0;
-	INT16* r_last = nullptr;
-	INT16* g_last = nullptr;
-	INT16* b_last = nullptr;
-	uint32_t x_exceed = 64 - width;
-	uint32_t y_exceed = 64 - height;
+	uint32_t x_exceed = 64 - MIN(64, width);
+	uint32_t y_exceed = 64 - MIN(64, height);
+
+	if ((width == 0) || (height == 0))
+		return TRUE;
 
 	for (uint32_t y = 0; y < height; y++)
 	{
-		src = rgb_data + 1ULL * y * rowstride;
+		const BYTE* src = &rgb_data[1ULL * y * rowstride];
 
 		switch (pixel_format)
 		{
@@ -149,7 +146,7 @@ static void rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t 
 
 			case PIXEL_FORMAT_RGB8:
 				if (!palette)
-					break;
+					return FALSE;
 
 				for (size_t x = 0; x < width; x++)
 				{
@@ -172,7 +169,7 @@ static void rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t 
 
 			case PIXEL_FORMAT_A4:
 				if (!palette)
-					break;
+					return FALSE;
 
 				for (size_t x = 0; x < width; x++)
 				{
@@ -186,16 +183,16 @@ static void rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t 
 				break;
 
 			default:
-				break;
+				return FALSE;
 		}
 
 		/* Fill the horizontal region outside of 64x64 tile size with the right-most pixel for best
 		 * quality */
 		if (x_exceed > 0)
 		{
-			r = *(r_buf - 1);
-			g = *(g_buf - 1);
-			b = *(b_buf - 1);
+			const INT16 r = *(r_buf - 1);
+			const INT16 g = *(g_buf - 1);
+			const INT16 b = *(b_buf - 1);
 
 			for (size_t x = 0; x < x_exceed; x++)
 			{
@@ -209,9 +206,9 @@ static void rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t 
 	/* Fill the vertical region outside of 64x64 tile size with the last line. */
 	if (y_exceed > 0)
 	{
-		r_last = r_buf - 64;
-		g_last = g_buf - 64;
-		b_last = b_buf - 64;
+		const INT16* r_last = r_buf - 64;
+		const INT16* g_last = g_buf - 64;
+		const INT16* b_last = b_buf - 64;
 
 		while (y_exceed > 0)
 		{
@@ -224,6 +221,7 @@ static void rfx_encode_format_rgb(const BYTE* WINPR_RESTRICT rgb_data, uint32_t 
 			y_exceed--;
 		}
 	}
+	return TRUE;
 }
 
 /* rfx_encode_rgb_to_ycbcr code now resides in the primitives library. */
@@ -292,9 +290,10 @@ BOOL rfx_encode_rgb(RFX_CONTEXT* WINPR_RESTRICT context, RFX_TILE* WINPR_RESTRIC
 	    INT16*, ((&pBuffer[((8192ULL + 32ULL) * 2ULL) + 16ULL]))); /* cr_b_buffer */
 	PROFILER_ENTER(context->priv->prof_rfx_encode_rgb)
 	PROFILER_ENTER(context->priv->prof_rfx_encode_format_rgb)
-	rfx_encode_format_rgb(tile->data, tile->width, tile->height, tile->scanline,
-	                      context->pixel_format, context->palette, pSrcDst[0], pSrcDst[1],
-	                      pSrcDst[2]);
+	if (!rfx_encode_format_rgb(tile->data, tile->width, tile->height, tile->scanline,
+	                           context->pixel_format, context->palette, pSrcDst[0], pSrcDst[1],
+	                           pSrcDst[2]))
+		goto fail;
 	PROFILER_EXIT(context->priv->prof_rfx_encode_format_rgb)
 	PROFILER_ENTER(context->priv->prof_rfx_rgb_to_ycbcr)
 
