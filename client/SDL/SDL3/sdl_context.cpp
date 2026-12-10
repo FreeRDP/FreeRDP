@@ -2184,6 +2184,14 @@ rdpPointer* SdlContext::cursor() const
 	return _cursor.get();
 }
 
+SDL_Window* SdlContext::cursorWindow() const
+{
+	/* A pen does not give a window the mouse focus. */
+	if (auto window = SDL_GetMouseFocus())
+		return window;
+	return SDL_GetWindowFromID(_pen.window());
+}
+
 bool SdlContext::restoreCursor()
 {
 	WLog_Print(getWLog(), WLOG_TRACE, "restore cursor: %d", _cursorType);

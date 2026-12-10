@@ -33,6 +33,12 @@ class SdlPen
 	 * input coordinates. */
 	[[nodiscard]] bool handleEvent(SdlContext* sdl, const SDL_Event& ev, const SDL_FPoint& pos);
 
+	/* The window of the last pen event, 0 if there was none. */
+	[[nodiscard]] SDL_WindowID window() const
+	{
+		return _window;
+	}
+
   private:
 	struct State
 	{
@@ -43,4 +49,5 @@ class SdlPen
 		bool barrelAtPress = false;
 	};
 	std::map<SDL_PenID, State> _pens;
+	SDL_WindowID _window = 0;
 };

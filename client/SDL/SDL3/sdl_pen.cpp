@@ -43,6 +43,7 @@ bool SdlPen::handleEvent(SdlContext* sdl, const SDL_Event& ev, const SDL_FPoint&
 	const bool eraser = (input & SDL_PEN_INPUT_ERASER_TIP) != 0;
 	const bool barrel = (input & SDL_PEN_INPUT_BUTTON_1) != 0;
 	State& pen = _pens[which];
+	_window = ev.pmotion.windowID;
 
 	if (!freerdp_client_is_pen(common, device))
 	{
