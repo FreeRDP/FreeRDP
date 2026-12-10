@@ -2423,6 +2423,9 @@ int rdp_check_fds(rdpRdp* rdp)
 	WINPR_ASSERT(rdp);
 	transport = rdp->transport;
 
+	/* what channel threads received for the connection's thread */
+	rdp_run_deferred(rdp);
+
 	tsg = transport_get_tsg(transport);
 	if (tsg)
 	{
@@ -2530,6 +2533,68 @@ fail:
  * @return new RDP module
  */
 
+typedef struct
+{
+	rdp_deferred_fn fn;
+	BYTE type;
+	wStream* s;
+} rdpDeferred;
+
+static void rdp_deferred_free(void* obj)
+{
+	rdpDeferred* d = obj;
+	if (!d)
+		return;
+	Stream_Free(d->s, TRUE);
+	free(d);
+}
+
+BOOL rdp_defer(rdpRdp* rdp, rdp_deferred_fn fn, BYTE type, wStream* s)
+{
+	WINPR_ASSERT(rdp);
+	WINPR_ASSERT(fn);
+
+	rdpDeferred* d = calloc(1, sizeof(rdpDeferred));
+	if (!d || !rdp->deferred)
+	{
+		free(d);
+		Stream_Free(s, TRUE);
+		return FALSE;
+	}
+	d->fn = fn;
+	d->type = type;
+	d->s = s;
+	// NOLINTBEGIN(clang-analyzer-unix.Malloc)
+	if (!Queue_Enqueue(rdp->deferred, d))
+	{
+		rdp_deferred_free(d);
+		return FALSE;
+	}
+	return TRUE;
+	// NOLINTEND(clang-analyzer-unix.Malloc)
+}
+
+void rdp_run_deferred(rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	if (!rdp->deferred)
+		return;
+
+	/* only what is queued now: a busy channel thread cannot keep the loop here */
+	for (size_t n = Queue_Count(rdp->deferred); n > 0; n--)
+	{
+		rdpDeferred* d = Queue_Dequeue(rdp->deferred);
+		if (!d)
+			break;
+		if (!d->fn(rdp, d->type, d->s))
+			WLog_Print(rdp->log, WLOG_WARN,
+			           "channel data of type 0x%02" PRIx8 " handed over from a channel thread "
+			           "could not be handled",
+			           d->type);
+		rdp_deferred_free(d);
+	}
+}
+
 rdpRdp* rdp_new(rdpContext* context)
 {
 	DWORD flags = 0;
@@ -2625,6 +2690,11 @@ rdpRdp* rdp_new(rdpContext* context)
 	if (!rdp->multitransport)
 		goto fail;
 
+	rdp->deferred = Queue_New(TRUE, -1, -1);
+	if (!rdp->deferred)
+		goto fail;
+	Queue_Object(rdp->deferred)->fnObjectFree = rdp_deferred_free;
+
 	rdp->bulk = bulk_new(context);
 
 	if (!rdp->bulk)
@@ -2697,6 +2767,7 @@ BOOL rdp_reset(rdpRdp* rdp)
 
 	bulk_reset(rdp->bulk);
 	multitransport_reset(rdp->multitransport);
+	Queue_Clear(rdp->deferred);
 
 	rdp_reset_free(rdp);
 
@@ -2749,6 +2820,7 @@ void rdp_free(rdpRdp* rdp)
 		autodetect_free(rdp->autodetect);
 		heartbeat_free(rdp->heartbeat);
 		multitransport_free(rdp->multitransport);
+		Queue_Free(rdp->deferred);
 		freerdp_bulk_free(rdp->bulk);
 		free(rdp->io);
 		PubSub_Free(rdp->pubSub);
@@ -3388,12 +3460,13 @@ size_t rdp_get_event_handles(rdpRdp* rdp, HANDLE* handles, uint32_t count)
 	if (nCount == 0)
 		return 0;
 
-	/* room for the abort, timer and multitransport events */
-	if ((nCount > count) || (count - nCount < 3))
+	/* room for the abort, timer, multitransport and deferred work events */
+	if ((nCount > count) || (count - nCount < 4))
 		return 0;
 
 	handles[nCount++] = utils_get_abort_event(rdp);
 	handles[nCount++] = freerdp_timer_get_event(rdp->timer);
 	handles[nCount++] = multitransport_get_event_handle(rdp->multitransport);
+	handles[nCount++] = Queue_Event(rdp->deferred);
 	return nCount;
 }
