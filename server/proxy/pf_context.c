@@ -387,6 +387,14 @@ void proxy_data_set_client_context(proxyData* pdata, pClientContext* context)
 	pdata->pc = (rdpContext*)context;
 	if (context)
 		context->pdata = pdata;
+
+	if (context)
+	{
+		proxyDataInternal* intern = (proxyDataInternal*)pdata;
+		if (intern->pc)
+			freerdp_client_context_free(&intern->pc->cctx.context);
+		intern->pc = context;
+	}
 }
 
 pClientContext* proxy_data_get_client_context(proxyData* pdata)
