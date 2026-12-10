@@ -128,6 +128,41 @@ extern "C"
 
 	FREERDP_API BOOL freerdp_input_send_focus_in_event(rdpInput* input, UINT16 toggleStates);
 
+	/** @brief Sends input events on a dynamic channel instead of the main channel.
+	 *
+	 *  @param custom What was passed to freerdp_input_set_channel
+	 *  @param events count fast-path input events ([MS-RDPBCGR] 2.2.8.1.2.2), back to back
+	 *  @param length The length of events in bytes
+	 *  @param count The number of events, at most 15
+	 *  @return TRUE if the events were sent; FALSE sends them on the main channel instead
+	 *  @since version 3.35.0
+	 */
+	typedef BOOL (*freerdp_input_channel_send_fkt_t)(void* custom, const BYTE* events,
+	                                                 size_t length, size_t count);
+
+	/** @brief Lets a dynamic channel carry the keyboard and mouse input, for one the Core Input
+	 *  channel ([MS-RDPECI]). From then on the fast-path input events are sent with send instead
+	 *  of on the main channel, until it is called again with send set to nullptr.
+	 *
+	 *  A send in progress keeps custom: fnFree, if set, is called with it once the channel was
+	 *  replaced or removed and no send uses it any more.
+	 *
+	 *  @param context The connection
+	 *  @param send The sender, nullptr to send on the main channel again
+	 *  @param fnFree Called with custom when it is no longer used, may be nullptr
+	 *  @param custom Passed to send and fnFree
+	 *  @return TRUE on success
+	 *  @since version 3.35.0
+	 */
+	FREERDP_API BOOL freerdp_input_set_channel(rdpContext* context,
+	                                           freerdp_input_channel_send_fkt_t send,
+	                                           void (*fnFree)(void* custom), void* custom);
+
+	/** @brief TRUE while a dynamic channel carries the input, see freerdp_input_set_channel.
+	 *  @since version 3.35.0
+	 */
+	FREERDP_API BOOL freerdp_input_has_channel(rdpContext* context);
+
 	/** @brief stringify \b enum KBD_SYNC_FLAGS
 	 *
 	 *  @param flags \b enum KBD_SYNC_FLAGS flags
