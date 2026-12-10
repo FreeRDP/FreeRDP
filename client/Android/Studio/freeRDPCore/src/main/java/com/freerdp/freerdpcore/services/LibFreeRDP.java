@@ -273,6 +273,18 @@ public class LibFreeRDP
 		return "-" + name;
 	}
 
+	private static String escapeListValue(String value)
+	{
+		return value.replaceAll("([\\\\,'\"])", "\\\\$1");
+	}
+
+	private static String quoteListElement(String element)
+	{
+		if (element.indexOf(',') < 0)
+			return element;
+		return "\"" + element + "\"";
+	}
+
 	public static boolean setConnectionInfo(Context context, long inst, BookmarkBase bookmark)
 	{
 		BookmarkBase.ScreenSettings screenSettings = bookmark.getActiveScreenSettings();
@@ -423,9 +435,10 @@ public class LibFreeRDP
 
 		if (!advanced.getRemoteProgram().isEmpty())
 		{
-			args.add("/app:program:" + advanced.getRemoteProgram());
+			String app = "/app:" + quoteListElement("program:" + advanced.getRemoteProgram());
 			if (!advanced.getWorkDir().isEmpty())
-				args.add("/app:workdir:" + advanced.getWorkDir());
+				app += "," + quoteListElement("workdir:" + advanced.getWorkDir());
+			args.add(app);
 		}
 		else
 		{
@@ -467,17 +480,17 @@ public class LibFreeRDP
 			arg = gateway.getUsername();
 			if (!arg.isEmpty())
 			{
-				carg.append(",u:" + arg);
+				carg.append(",u:" + escapeListValue(arg));
 			}
 			arg = gateway.getDomain();
 			if (!arg.isEmpty())
 			{
-				carg.append(",d:" + arg);
+				carg.append(",d:" + escapeListValue(arg));
 			}
 			arg = gateway.getPassword();
 			if (!arg.isEmpty())
 			{
-				carg.append(",p:" + arg);
+				carg.append(",p:" + escapeListValue(arg));
 			}
 			args.add(carg.toString());
 		}

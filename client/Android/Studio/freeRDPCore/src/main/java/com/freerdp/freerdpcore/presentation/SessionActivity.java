@@ -389,7 +389,8 @@ public class SessionActivity extends AppCompatActivity
 		mClipboardManager.removeClipboardboardChangedListener(this);
 
 		// free session
-		GlobalApp.freeSession(session.getInstance());
+		if (session != null)
+			GlobalApp.freeSession(session.getInstance());
 
 		session = null;
 	}

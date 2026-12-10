@@ -42,6 +42,7 @@ public class BookmarkViewModel extends AndroidViewModel
 	// LiveData for observing state changes from the Activity
 	private final MutableLiveData<BookmarkBase> bookmarkLiveData = new MutableLiveData<>();
 	private final MutableLiveData<Boolean> saveCompleteEvent = new MutableLiveData<>();
+	private final MutableLiveData<Boolean> importFailedEvent = new MutableLiveData<>();
 
 	private boolean settingsChanged = false;
 	private boolean newBookmark = false;
@@ -64,6 +65,11 @@ public class BookmarkViewModel extends AndroidViewModel
 	public LiveData<BookmarkBase> getBookmarkLiveData()
 	{
 		return bookmarkLiveData;
+	}
+
+	public LiveData<Boolean> getImportFailedEvent()
+	{
+		return importFailedEvent;
 	}
 
 	public LiveData<Boolean> getSaveCompleteEvent()
@@ -143,9 +149,11 @@ public class BookmarkViewModel extends AndroidViewModel
 						RDPFileHelper.importFrom(
 						    getApplication().getContentResolver().openInputStream(uri), bookmark);
 					}
-					catch (IOException e)
+					catch (IOException | SecurityException e)
 					{
 						Log.e(TAG, "Failed reading RDP file", e);
+						importFailedEvent.postValue(true);
+						return;
 					}
 					isNew = true;
 				}
