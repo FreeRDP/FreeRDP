@@ -580,6 +580,18 @@ bool SdlRailWindow::takeDisplayChange(bool now)
 	return true;
 }
 
+bool SdlRailWindow::reportPending() const
+{
+	std::unique_lock lock(_gfxLock);
+	return !_reported.empty();
+}
+
+bool SdlRailWindow::visible() const
+{
+	std::unique_lock lock(_gfxLock);
+	return _visible;
+}
+
 bool SdlRailWindow::deferMaximizeUntilEcho()
 {
 	std::unique_lock lock(_gfxLock);
@@ -1313,6 +1325,7 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				_userDragged = false;
 			}
 			_mapped = false;
+			_clampedFrom = { 0, 0, 0, 0 };
 		}
 		if (_isPopup && !_visible)
 		{
