@@ -32,6 +32,8 @@ set(SRCS
     sdl_input_mapping.hpp
     sdl_touch.cpp
     sdl_touch.hpp
+    sdl_pen.cpp
+    sdl_pen.hpp
     sdl_pointer.cpp
     sdl_pointer.hpp
     sdl_disp.cpp

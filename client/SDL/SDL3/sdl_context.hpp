@@ -41,6 +41,7 @@
 #include "sdl_disp.hpp"
 #include "sdl_clip.hpp"
 #include "sdl_input.hpp"
+#include "sdl_pen.hpp"
 #include "sdl_rail.hpp"
 #include "sdl_overlay.hpp"
 #include "sdl_wheel.hpp"
@@ -246,6 +247,7 @@ class SdlContext
 	[[nodiscard]] bool handleEvent(const SDL_MouseMotionEvent& ev);
 	[[nodiscard]] bool handleEvent(const SDL_MouseWheelEvent& ev);
 	[[nodiscard]] bool handleEvent(const SDL_TouchFingerEvent& ev);
+	[[nodiscard]] bool handlePenEvent(const SDL_Event& ev);
 
 	void addOrUpdateDisplay(SDL_DisplayID id);
 	void deleteDisplay(SDL_DisplayID id);
@@ -317,6 +319,7 @@ class SdlContext
 	SDL_WindowID _notificationWindow = 0;
 	std::string _notificationSavedTitle;
 
+	SdlPen _pen;
 	std::map<SDL_DisplayID, rdpMonitor> _displays;
 	std::map<SDL_WindowID, SdlWindow> _windows;
 
