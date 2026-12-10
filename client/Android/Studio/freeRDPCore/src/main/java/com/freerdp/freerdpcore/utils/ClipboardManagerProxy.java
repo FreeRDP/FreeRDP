@@ -19,6 +19,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.text.Spanned;
 import android.text.style.CharacterStyle;
+import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -26,6 +27,8 @@ import java.io.InputStream;
 
 public abstract class ClipboardManagerProxy
 {
+	private static final String TAG = "ClipboardManagerProxy";
+
 	public static ClipboardManagerProxy getClipboardManager(Context ctx)
 	{
 		return new HCClipboardManager(ctx);
@@ -68,14 +71,12 @@ public abstract class ClipboardManagerProxy
 
 		@Override public void setClipboardData(String data)
 		{
-			mClipboardManager.setPrimaryClip(
-			    ClipData.newPlainText(mLabel, data == null ? "" : data));
+			setPrimaryClip(ClipData.newPlainText(mLabel, data == null ? "" : data));
 		}
 
 		@Override public void setClipboardHtml(String text, String html)
 		{
-			mClipboardManager.setPrimaryClip(
-			    ClipData.newHtmlText(mLabel, text == null ? "" : text, html));
+			setPrimaryClip(ClipData.newHtmlText(mLabel, text == null ? "" : text, html));
 		}
 
 		@Override public void setClipboardImage(byte[] pngData)
@@ -83,7 +84,20 @@ public abstract class ClipboardManagerProxy
 			ClipboardImageProvider.setImageData(pngData);
 			ClipData clip = new ClipData(mLabel, new String[] { "image/png" },
 			                             new ClipData.Item(ClipboardImageProvider.CONTENT_URI));
-			mClipboardManager.setPrimaryClip(clip);
+			setPrimaryClip(clip);
+		}
+
+		private void setPrimaryClip(ClipData clip)
+		{
+			try
+			{
+				mClipboardManager.setPrimaryClip(clip);
+			}
+			catch (RuntimeException e)
+			{
+				// a clip over the binder transaction limit (about 1 MB) throws
+				Log.w(TAG, "Failed to set the clipboard", e);
+			}
 		}
 
 		@Override public void onPrimaryClipChanged()
