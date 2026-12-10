@@ -76,6 +76,7 @@ static DWORD g_SessionId = 1;
 static wHashTable* g_ServerHandles = nullptr;
 static INIT_ONCE g_HandleInitializer = INIT_ONCE_STATIC_INIT;
 
+WINPR_ATTR_NODISCARD
 static rdpPeerChannel* wts_get_dvc_channel_by_id(WTSVirtualChannelManager* vcm, UINT32 ChannelId)
 {
 	WINPR_ASSERT(vcm);
@@ -93,6 +94,7 @@ static LONG wts_queue_receive_cost(size_t length)
 	           : WINPR_ASSERTING_INT_CAST(LONG, (length + overhead));
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1, size_t Length1,
                                    const void* Buffer2, size_t Length2)
 {
@@ -152,6 +154,7 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_queue_send_item(rdpPeerChannel* channel, BYTE* Buffer, UINT32 Length)
 {
 	WINPR_ASSERT(channel);
@@ -165,6 +168,7 @@ static BOOL wts_queue_send_item(rdpPeerChannel* channel, BYTE* Buffer, UINT32 Le
 	                         (void*)(UINT_PTR)length);
 }
 
+WINPR_ATTR_NODISCARD
 static unsigned wts_read_variable_uint(wStream* s, int cbLen, UINT32* val)
 {
 	WINPR_ASSERT(s);
@@ -198,6 +202,7 @@ static unsigned wts_read_variable_uint(wStream* s, int cbLen, UINT32* val)
 	}
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_capabilities_response(rdpPeerChannel* channel, wStream* s)
 {
 	UINT16 Version = 0;
@@ -230,6 +235,7 @@ static BOOL wts_read_drdynvc_capabilities_response(rdpPeerChannel* channel, wStr
 	return MessageQueue_Post(vcm->queue, nullptr, 0, nullptr, nullptr);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_create_response(rdpPeerChannel* channel, wStream* s)
 {
 	UINT32 CreationStatus = 0;
@@ -267,6 +273,7 @@ static BOOL wts_read_drdynvc_create_response(rdpPeerChannel* channel, wStream* s
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_data_first(rdpPeerChannel* channel, wStream* s, int cbLen)
 {
 	WINPR_ASSERT(channel);
@@ -301,6 +308,7 @@ static BOOL wts_read_drdynvc_data_first(rdpPeerChannel* channel, wStream* s, int
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_data(rdpPeerChannel* channel, wStream* s)
 {
 	BOOL ret = FALSE;
@@ -499,6 +507,7 @@ static BOOL wts_read_drdynvc_pdu(rdpPeerChannel* channel)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static int wts_write_variable_uint(wStream* s, UINT32 val)
 {
 	int cb = 0;
@@ -533,6 +542,7 @@ static void wts_write_drdynvc_header(wStream* s, BYTE Cmd, UINT32 ChannelId)
 	*bm = (((Cmd & 0x0F) << 4) | cbChId) & 0xFF;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_write_drdynvc_create_request(wStream* s, UINT32 ChannelId, const char* ChannelName)
 {
 	size_t len = 0;
@@ -650,6 +660,7 @@ static BOOL WTSProcessChannelDataProcess(rdpPeerChannel* channel, UINT16 channel
 	return ret;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, const BYTE* data,
                                   size_t s, UINT32 flags, size_t t)
 {
@@ -662,6 +673,7 @@ static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, con
 	return WTSProcessChannelDataProcess(channel, channelId, data, s, flags, t);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL WTSReceiveChannelData(freerdp_peer* client, UINT16 channelId, const BYTE* data,
                                   size_t size, UINT32 flags, size_t totalSize)
 {
@@ -809,6 +821,7 @@ HANDLE WTSVirtualChannelManagerGetEventHandle(HANDLE hServer)
 	return MessageQueue_Event(vcm->queue);
 }
 
+WINPR_ATTR_NODISCARD
 static rdpMcsChannel* wts_get_joined_channel_by_name(rdpMcs* mcs, const char* channel_name)
 {
 	if (!mcs || !channel_name || !strnlen(channel_name, CHANNEL_NAME_LEN + 1))
@@ -827,6 +840,7 @@ static rdpMcsChannel* wts_get_joined_channel_by_name(rdpMcs* mcs, const char* ch
 	return nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static rdpMcsChannel* wts_get_joined_channel_by_id(rdpMcs* mcs, const UINT16 channel_id)
 {
 	if (!mcs || !channel_id)
@@ -1147,6 +1161,7 @@ static void array_channel_free(void* ptr)
 	channel_free(channel);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL dynChannelMatch(const void* v1, const void* v2)
 {
 	const UINT32* p1 = (const UINT32*)v1;
@@ -1154,6 +1169,7 @@ static BOOL dynChannelMatch(const void* v1, const void* v2)
 	return *p1 == *p2;
 }
 
+WINPR_ATTR_NODISCARD
 static UINT32 channelId_Hash(const void* key)
 {
 	const UINT32* v = (const UINT32*)key;
@@ -1166,6 +1182,7 @@ static void clearHandles(void)
 	g_ServerHandles = nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL CALLBACK initializeHandles(WINPR_ATTR_UNUSED PINIT_ONCE once,
                                        WINPR_ATTR_UNUSED PVOID param,
                                        WINPR_ATTR_UNUSED PVOID* context)
@@ -1176,6 +1193,7 @@ static BOOL CALLBACK initializeHandles(WINPR_ATTR_UNUSED PINIT_ONCE once,
 	return g_ServerHandles != nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static bool setup(void)
 {
 	return InitOnceExecuteOnce(&g_HandleInitializer, initializeHandles, nullptr, nullptr);
@@ -1523,6 +1541,7 @@ static void peer_channel_queue_free_message(void* obj)
 	msg->context = nullptr;
 }
 
+WINPR_ATTR_MALLOC(channel_free, 1)
 static rdpPeerChannel* channel_new(WTSVirtualChannelManager* vcm, freerdp_peer* client,
                                    UINT32 ChannelId, UINT16 index, UINT16 type, size_t chunkSize,
                                    const char* name, UINT32 flags)
@@ -1551,6 +1570,7 @@ fail:
 	return nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static HANDLE WINAPI FreeRDP_WTSVirtualChannelOpenStatic(HANDLE hServer,
                                                          WINPR_ATTR_UNUSED DWORD SessionId,
                                                          LPSTR pVirtualName, UINT32 Flags)
