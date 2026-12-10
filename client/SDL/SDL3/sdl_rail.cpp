@@ -752,6 +752,7 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		}
 		if (!win.effectivelyMaximized())
 			followDisplay(&win, false);
+		keepOnDesktop(win);
 		if (win.takeMaximizeAfterEcho() && win.effectivelyMaximized())
 			sendSystemCommand(&win, SC_MAXIMIZE);
 		if (win.takeRestoreRetry())
@@ -1574,6 +1575,88 @@ void SdlRail::clampIntoDesktop(const SdlRailWindow& appWindow, int& x, int& y, i
 		area = mon;
 	x += std::clamp(s.x, area.x, area.x + std::max(0, area.w - s.w)) - s.x;
 	y += std::clamp(s.y, area.y, area.y + std::max(0, area.h - s.h)) - s.y;
+}
+
+/* Wayland: the server paints only the part of a window on its monitors. */
+void SdlRail::keepOnDesktop(SdlRailWindow& win)
+{
+	if (railPlatformCaps().supportsWindowPositions || !win.window() || win.isDeleted() ||
+	    !win.visible())
+		return;
+	const auto wid = static_cast<uint32_t>(win.id());
+	if (win.effectivelyMaximized() || win.railMinimized() || win.localMoveActive() ||
+	    (_localMove.id == wid) || (_moveLoop.id == win.id()) || win.loopEndPending() ||
+	    win.stateTransitionPending() || win.awaitingRestoreRect())
+		return;
+	/* A move sent before is still to be answered. */
+	if (win.reportPending() || win.geomApplyPending())
+		return;
+	/* A held button may be a drag run by the server. */
+	if (SDL_GetMouseState(nullptr, nullptr) != 0)
+		return;
+
+	const SDL_Rect vis = win.outerRect();
+	const SDL_Rect s = win.serverRect(vis);
+	if ((s.w <= 0) || (s.h <= 0))
+		return;
+
+	WINPR_ASSERT(_context);
+	const auto* settings = _context->context()->settings;
+	WINPR_ASSERT(settings);
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	const int64_t full = static_cast<int64_t>(s.w) * s.h;
+	int64_t covered = 0;
+	int64_t best = -1;
+	SDL_Rect area{};
+	for (UINT32 i = 0; i < count; i++)
+	{
+		const auto* mon = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, i));
+		if (!mon || (mon->width <= 0) || (mon->height <= 0))
+			continue;
+		const SDL_Rect m = { mon->x, mon->y, mon->width, mon->height };
+		SDL_Rect part{};
+		const int64_t overlap =
+		    SDL_GetRectIntersection(&s, &m, &part) ? static_cast<int64_t>(part.w) * part.h : 0;
+		covered = std::min(full, covered + overlap);
+		if (overlap > best)
+		{
+			best = overlap;
+			area = m;
+		}
+	}
+	if (best < 0)
+	{
+		/* No monitor list: the desktop is one screen. */
+		area.w = WINPR_ASSERTING_INT_CAST(
+		    int, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth));
+		area.h = WINPR_ASSERTING_INT_CAST(
+		    int, freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+		SDL_Rect part{};
+		if (SDL_GetRectIntersection(&s, &area, &part))
+			covered = static_cast<int64_t>(part.w) * part.h;
+	}
+	else if (best == 0)
+	{
+		/* On no monitor at all: the one the window is on locally. */
+		SDL_Rect mon{};
+		if (monitorRect(SDL_GetDisplayForWindow(win.window()), mon))
+			area = mon;
+	}
+	if ((covered >= full) || (area.w <= 0) || (area.h <= 0))
+		return;
+
+	/* The server's coordinates are not checked: no overflow on the way. */
+	const auto clamped = [](int64_t pos, int64_t len, int64_t lo, int64_t size)
+	{ return std::clamp<int64_t>(pos, lo, lo + std::max<int64_t>(0, size - len)); };
+	const int x = static_cast<int>(clamped(s.x, s.w, area.x, area.w));
+	const int y = static_cast<int>(clamped(s.y, s.h, area.y, area.h));
+	if (((x == s.x) && (y == s.y)) || !win.noteDesktopClamp(win.windowRect()))
+		return;
+	WLog_DBG(TAG, "off desktop id=0x%08" PRIx32 " %d,%d -> %d,%d", wid, s.x, s.y, x, y);
+	/* The band keeps its place; a size still to be applied stays pending. */
+	reportAndAdopt(&win, x + (vis.x - s.x), y + (vis.y - s.y), vis.w, vis.h, true);
+	_pointerEpoch++;
 }
 
 void SdlRail::noteDragResize(SDL_WindowID id, int w, int h)

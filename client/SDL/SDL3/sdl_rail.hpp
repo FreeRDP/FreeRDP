@@ -174,6 +174,7 @@ class SdlRail
 	void reportMaximizedWorkArea(SdlRailWindow* appWindow);
 	/* Clamp an outer origin so its server rect stays on the desktop. */
 	void clampIntoDesktop(const SdlRailWindow& appWindow, int& x, int& y, int w, int h) const;
+	void keepOnDesktop(SdlRailWindow& win);
 	/* Send a RAIL_SYSCOMMAND_ORDER for the window. Caller holds _windowsLock. */
 	void sendSystemCommand(SdlRailWindow* appWindow, uint16_t command);
 	/* Realize the server's top-level z-order (X11 only, focus-neutral). Caller holds _windowsLock.
