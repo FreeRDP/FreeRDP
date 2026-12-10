@@ -143,7 +143,7 @@ bool sdl_Pointer_Set_Process(SdlContext* sdl)
 	auto isw = static_cast<float>(pointer->width);
 	auto ish = static_cast<float>(pointer->height);
 
-	auto window = SDL_GetMouseFocus();
+	auto window = sdl->cursorWindow();
 	if (!window)
 		return sdl_Pointer_SetDefault(context);
 

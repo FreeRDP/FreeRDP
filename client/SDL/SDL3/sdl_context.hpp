@@ -103,6 +103,8 @@ class SdlContext
 	[[nodiscard]] bool setCursor(const rdpPointer* cursor);
 	[[nodiscard]] rdpPointer* cursor() const;
 	[[nodiscard]] bool restoreCursor();
+	/* The window the cursor belongs to: under the mouse, else the last one the pen was in. */
+	[[nodiscard]] SDL_Window* cursorWindow() const;
 
 	void setMonitorIds(const std::vector<SDL_DisplayID>& ids);
 	[[nodiscard]] const std::vector<SDL_DisplayID>& monitorIds() const;
