@@ -3427,6 +3427,7 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 	SHADOW_GFX_STATUS gfxstatus = WINPR_C_ARRAY_INIT;
 	BOOL dispTried = FALSE;
 	UINT64 outputBlockedSince = 0;
+	UINT64 nextChannelCheck = 0;
 	rdpUpdate* update = nullptr;
 
 	WINPR_ASSERT(client);
@@ -3538,10 +3539,20 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 		                    shadow_client_autodetect_timeout(client));
 		/* With a UDP tunnel on offer the channel manager is checked every second: it moves
 		 * the channels to the tunnel once it has waited long enough for the client's answers
-		 * to their creation, and nothing signals that moment. */
+		 * to their creation, and nothing signals that moment. Use a deadline rather than
+		 * WAIT_TIMEOUT: frequent frame or input events must not starve the check. */
 		const BOOL udp = (freerdp_settings_get_uint32(settings, FreeRDP_MultitransportFlags) &
 		                  SOFTSYNC_TCP_TO_UDP) != 0;
-		if (udp && (timeout > 1000))
+		if (udp && client->activated)
+		{
+			const UINT64 now = GetTickCount64();
+			if (nextChannelCheck == 0)
+				nextChannelCheck = now + 1000;
+			const UINT64 left = (now < nextChannelCheck) ? nextChannelCheck - now : 0;
+			if (left < timeout)
+				timeout = (DWORD)left;
+		}
+		else if (udp && (timeout > 1000))
 			timeout = 1000;
 		/* Output the client has not taken yet is written on, now and again soon. Once it is
 		 * gone the frame that waited for that goes out without another wait. */
@@ -3713,14 +3724,18 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 			}
 		}
 
-		if ((WaitForSingleObject(ChannelEvent, 0) == WAIT_OBJECT_0) ||
-		    (udp && (status == WAIT_TIMEOUT) && client->activated))
+		const UINT64 now = GetTickCount64();
+		const BOOL channelCheckDue =
+		    udp && client->activated && (nextChannelCheck != 0) && (now >= nextChannelCheck);
+		if ((WaitForSingleObject(ChannelEvent, 0) == WAIT_OBJECT_0) || channelCheckDue)
 		{
 			if (!shadow_client_drain_channels(client, TRUE))
 			{
 				WLog_ERR(TAG, "WTSVirtualChannelManagerCheckFileDescriptor failure");
 				goto fail;
 			}
+			if (udp && client->activated)
+				nextChannelCheck = now + 1000;
 		}
 
 #if defined(CHANNEL_RDPGFX_SERVER)
