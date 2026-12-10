@@ -105,8 +105,8 @@ bool SdlPen::handleEvent(SdlContext* sdl, const SDL_Event& ev, const SDL_FPoint&
 	return sdl::utils::inputSent(
 	    sdl->context(), sdl->getWLog(),
 	    freerdp_client_handle_pen(common, flags, device, static_cast<INT32>(pos.x),
-		                          static_cast<INT32>(pos.y), static_cast<double>(pen.pressure),
-		                          static_cast<int>(std::lround(pen.tiltX)),
-		                          static_cast<int>(std::lround(pen.tiltY))),
+	                              static_cast<INT32>(pos.y), static_cast<double>(pen.pressure),
+	                              static_cast<int>(std::lround(pen.tiltX)),
+	                              static_cast<int>(std::lround(pen.tiltY))),
 	    "pen");
 }

@@ -505,7 +505,8 @@ int websocket_context_read(websocket_context* encodingContext, BIO* bio, BYTE* p
 				    (encodingContext->payloadLength > WEBSOCKET_CONTROL_PAYLOAD_LIMIT))
 				{
 					WLog_WARN(TAG,
-					          "websocket control frame payload size %" PRIuz " exceeds 125, aborting",
+					          "websocket control frame payload size %" PRIuz
+					          " exceeds 125, aborting",
 					          encodingContext->payloadLength);
 					/* fatal, callers must not take a stale retry flag for a blocked read */
 					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);

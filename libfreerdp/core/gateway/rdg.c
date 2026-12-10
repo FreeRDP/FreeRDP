@@ -1992,8 +1992,7 @@ static BOOL rdg_control_packet_payload_size_valid(int type, size_t payloadSize)
 			return payloadSize == 8;
 		case PKT_TYPE_SERVICE_MESSAGE:
 			/* cbMessageLen is a UINT16 followed by that many message bytes. */
-			return (payloadSize >= sizeof(UINT16)) &&
-			       (payloadSize <= sizeof(UINT16) + UINT16_MAX);
+			return (payloadSize >= sizeof(UINT16)) && (payloadSize <= sizeof(UINT16) + UINT16_MAX);
 		default:
 			/* Unknown packets are tolerated for forward compatibility. Their payload is
 			 * discarded in bounded chunks below instead of being allocated. */
@@ -2027,8 +2026,8 @@ static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength
 	// NOLINTNEXTLINE(bugprone-sizeof-expression)
 	WINPR_ASSERT(sizeof(RdgPacketHeader) < INT_MAX);
 
-	const BOOL payloadIgnored = (type != PKT_TYPE_CLOSE_CHANNEL) &&
-	                            (type != PKT_TYPE_SERVICE_MESSAGE);
+	const BOOL payloadIgnored =
+	    (type != PKT_TYPE_CLOSE_CHANNEL) && (type != PKT_TYPE_SERVICE_MESSAGE);
 	if (payloadSize && payloadIgnored)
 	{
 		/* Reauthentication, close responses and unknown packets are currently ignored once
@@ -2099,8 +2098,7 @@ static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength
 
 			const size_t remaining = payloadSize - Stream_GetPosition(s);
 			const size_t remainingCapacity = Stream_GetRemainingCapacity(s);
-			const size_t readSize =
-			    (remaining < remainingCapacity) ? remaining : remainingCapacity;
+			const size_t readSize = (remaining < remainingCapacity) ? remaining : remainingCapacity;
 
 			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, Stream_Pointer(s), readSize,
 			                         &rdg->transferEncoding);
