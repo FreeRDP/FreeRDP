@@ -20,6 +20,7 @@
 #include "../sdl_clip_format_selection.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 [[nodiscard]]
@@ -69,6 +70,24 @@ int main()
 
 	const std::vector<CliprdrFormat> empty;
 	rc &= expect(textFormat(empty) == 0, "an empty list selects no text format");
+
+	std::vector<std::string> advertisedFiles;
+	sdl_clip_format_selection::appendWindowsFileFormats(advertisedFiles, true, false);
+	rc &= expect(advertisedFiles.size() == 2,
+	             "a native Windows file copy advertises two OLE file formats");
+	rc &= expect((advertisedFiles.size() == 2) &&
+	                 (std::strcmp(advertisedFiles[0].c_str(), "FileGroupDescriptorW") == 0) &&
+	                 (std::strcmp(advertisedFiles[1].c_str(), "FileContents") == 0),
+	             "a native Windows file copy advertises descriptor and contents formats");
+
+	std::vector<std::string> noFiles;
+	sdl_clip_format_selection::appendWindowsFileFormats(noFiles, false, false);
+	rc &= expect(noFiles.empty(), "no OLE file formats are advertised without a native file copy");
+
+	std::vector<std::string> alreadyAdvertised{ "FileGroupDescriptorW" };
+	sdl_clip_format_selection::appendWindowsFileFormats(alreadyAdvertised, true, true);
+	rc &= expect(alreadyAdvertised.size() == 1,
+	             "native file formats are not duplicated when SDL already exposed a URI list");
 
 	return rc ? 0 : 1;
 }
