@@ -280,6 +280,12 @@ void SdlRail::handleMaximized(SDL_WindowID id)
 			WLog_WARN(TAG, "sdl_push_user_event failed");
 		return;
 	}
+	if (!railPlatformCaps().supportsMaximizedState)
+	{
+		WLog_DBG(TAG, "local maximize ignored id=0x%08" PRIx32 " (tiling compositor)",
+		         static_cast<UINT32>(appWindow->id()));
+		return;
+	}
 	/* Move first: the server maximizes on its window's monitor. */
 	followDisplay(appWindow, true);
 	appWindow->setRailMaximized(true);
@@ -649,6 +655,7 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 	/* Windows displaced by a same-id recreate (addWindow) also die here, on the main thread. */
 	_deadWindows.clear();
 
+	bool tileMaximized = false;
 	/* App windows first so popup parents exist before their popups. */
 	for (auto& it : _windows)
 	{
@@ -696,6 +703,13 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			         static_cast<uint32_t>(win.id()), unconfirmed.w, unconfirmed.h);
 			sendClientWindowMove(&win, unconfirmed);
 		}
+		/* The server maximized a tile: its work area is the tile. */
+		if (!railPlatformCaps().supportsMaximizedState && win.window() && win.railMaximized())
+		{
+			_tileWorkArea = true;
+			tileMaximized = true;
+			reportMaximizedWorkArea(&win);
+		}
 		if (!win.effectivelyMaximized())
 			followDisplay(&win, false);
 		if (win.takeMaximizeAfterEcho() && win.effectivelyMaximized())
@@ -705,6 +719,13 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			WLog_DBG(TAG, "restore resent id=0x%08" PRIx32, static_cast<uint32_t>(win.id()));
 			sendSystemCommand(&win, SC_RESTORE);
 		}
+	}
+	/* No maximized tile left: send the display's work area again. */
+	if (_tileWorkArea && !tileMaximized)
+	{
+		_tileWorkArea = false;
+		_sentWorkArea = {};
+		std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
 	}
 
 	/* Request full repaint after first window is realized (fixes reconnect blank windows). */
@@ -1484,7 +1505,12 @@ void SdlRail::noteDragResize(SDL_WindowID id, int w, int h)
 void SdlRail::reportMaximizedWorkArea(SdlRailWindow* appWindow)
 {
 	/* Ignore unconfirmed maximize states that still include resize insets. */
-	if ((SDL_GetWindowFlags(appWindow->window()) & SDL_WINDOW_MAXIMIZED) == 0)
+	/* On a tiling compositor only the server's maximize counts. */
+	const bool maximized =
+	    railPlatformCaps().supportsMaximizedState
+	        ? ((SDL_GetWindowFlags(appWindow->window()) & SDL_WINDOW_MAXIMIZED) != 0)
+	        : appWindow->railMaximized();
+	if (!maximized)
 		return;
 	int w = 0;
 	int h = 0;
@@ -1563,8 +1589,10 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 	/* Drop transient echo events while client geometry application is in flight. */
 	if (w->geomApplyPending())
 	{
-		/* Allow live Wayland compositor resize to advance beyond in-flight apply. */
-		const bool overtaken = !posKnown && ((lw > vis.w) || (lh > vis.h));
+		/* Allow live Wayland compositor resize to advance beyond in-flight apply. A tile
+		 * keeps the compositor's size. */
+		const bool overtaken = !posKnown && ((lw > vis.w) || (lh > vis.h) ||
+		                                     !railPlatformCaps().supportsMaximizedState);
 		if (!overtaken)
 			return;
 		w->clearGeomApplyPending();

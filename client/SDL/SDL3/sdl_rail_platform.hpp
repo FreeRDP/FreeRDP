@@ -57,6 +57,8 @@ struct RailPlatformCaps
 	bool supportsWindowPositions = true;
 	bool supportsTransparentWindows = true;
 	bool supportsRestack = false;
+	/* The maximized state marks a maximized window; tiling compositors set it on every one. */
+	bool supportsMaximizedState = true;
 	RailBandMechanism band = RailBandMechanism::None;
 	RailDragModel drag = RailDragModel::None;
 };

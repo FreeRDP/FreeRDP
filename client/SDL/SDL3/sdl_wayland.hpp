@@ -33,3 +33,6 @@ bool sdl_wayland_begin_resize(SDL_Window* window, uint32_t xdgEdge);
 
 /* Set the xdg_toplevel app_id, so compositors can tell apart the applications of a RemoteApp. */
 bool sdl_wayland_set_app_id(SDL_Window* window, const char* appId);
+
+/* Ask the compositor to maximize the window, even if SDL sees it as maximized already. */
+bool sdl_wayland_set_maximized(SDL_Window* window);

@@ -345,6 +345,7 @@ class SdlRailWindow
 	bool _maximizeAfterEcho = false; /* SC_MAXIMIZE once _reported is answered */
 	bool _wmRefused = false;        /* WM refused resize; adopt its geometry (takeWmOverride) */
 	SDL_Rect _wmRefusedOuter = { 0, 0, 0, 0 };
+	SDL_Rect _tileKept = { 0, 0, 0, 0 }; /* local size and server size last reported for a tile */
 	bool _resizeAnchorRight = false;  /* anchor stale frame to the right edge (left-side resize) */
 	bool _resizeAnchorBottom = false; /* anchor stale frame to the bottom edge (top-side resize) */
 	/* Timeout deadline for anchored frames during resize completion. */
