@@ -1078,7 +1078,10 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 
 	/* State first: maximized/minimized gates the geometry apply below. */
 	/* Hold geometry sync until server sends restored rect to prevent re-maximizing. */
-	if (applyServerState(_maxState, "maximize", SDL_MaximizeWindow))
+	/* SDL sees a tile as maximized already and would not ask. */
+	const auto maximize =
+	    railPlatformCaps().supportsMaximizedState ? SDL_MaximizeWindow : sdl_wayland_set_maximized;
+	if (applyServerState(_maxState, "maximize", maximize))
 		armDeadline(_awaitRestoreUntil, kAwaitRestoreRectMs);
 	/* Still minimized after our SC_RESTORE: ask once more, then follow the server. */
 	if ((_localRestoreUntil != 0) && (SDL_GetTicks() >= _localRestoreUntil))
@@ -1184,7 +1187,28 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				applied = true;
 			}
 		}
-		if ((cw != points.x) || (ch != points.y))
+		/* A tile keeps the compositor's size, SDL does not even ask for another: report that
+		 * size back, once for each answer of the server. */
+		bool kept = false;
+		if (!railPlatformCaps().supportsWindowPositions && !_isPopup &&
+		    ((cw != points.x) || (ch != points.y)) &&
+		    ((SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_MAXIMIZED) != 0) &&
+		    !effectivelyMaximized())
+		{
+			kept = true;
+			SDL_Point local{};
+			if (SDL_GetWindowSizeInPixels(_win->window(), &local.x, &local.y))
+			{
+				const SDL_Rect pair = { local.x, local.y, vis.w, vis.h };
+				if (!SDL_RectsEqual(&pair, &_tileKept))
+				{
+					_tileKept = pair;
+					_wmRefusedOuter = { vis.x, vis.y, local.x, local.y };
+					_wmRefused = true;
+				}
+			}
+		}
+		if (!kept && ((cw != points.x) || (ch != points.y)))
 		{
 			if (!placed && !railPlatformSetWindowRect(_win->window(), vis))
 				std::ignore = _win->resize(points);
