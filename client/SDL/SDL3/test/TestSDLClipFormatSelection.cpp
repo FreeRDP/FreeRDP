@@ -76,8 +76,8 @@ int main()
 	rc &= expect(advertisedFiles.size() == 2,
 	             "a native Windows file copy advertises two OLE file formats");
 	rc &= expect((advertisedFiles.size() == 2) &&
-	                 (std::strcmp(advertisedFiles[0].c_str(), "FileGroupDescriptorW") == 0) &&
-	                 (std::strcmp(advertisedFiles[1].c_str(), "FileContents") == 0),
+	                 (std::strcmp(advertisedFiles.at(0).c_str(), "FileGroupDescriptorW") == 0) &&
+	                 (std::strcmp(advertisedFiles.at(1).c_str(), "FileContents") == 0),
 	             "a native Windows file copy advertises descriptor and contents formats");
 
 	std::vector<std::string> noFiles;

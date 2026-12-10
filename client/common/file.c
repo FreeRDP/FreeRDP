@@ -359,7 +359,7 @@ static BOOL utils_str_is_empty(const char* str)
 
 /* MS-RDPBCGR 2.2.1.3.6 limits monitorCount to 16. selectedmonitors is a
  * selection from that monitor set, so larger lists can never be used. */
-#define RDP_FILE_MAX_SELECTED_MONITORS 16
+#define RDP_FILE_MAX_SELECTED_MONITORS 16u
 
 /* Parse a decimal UINT32 monitor id with strtoul(), requiring the whole
  * token to be consumed and in range. */
