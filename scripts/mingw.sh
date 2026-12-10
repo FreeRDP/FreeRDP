@@ -60,11 +60,10 @@ for i in "$@"; do
   esac
 done
 
-if [ "$ARG_SHARED" -ne "0" ];
-then
-    TYPE="shared"
+if [ "$ARG_SHARED" -ne "0" ]; then
+  TYPE="shared"
 else
-    TYPE="static"
+  TYPE="static"
 fi
 
 BASE_BUILD_DIR="$SCRIPT_PATH/../build-mingw"
