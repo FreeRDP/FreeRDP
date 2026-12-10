@@ -1878,6 +1878,12 @@ bool SdlContext::handleEvent(const SDL_Event& ev)
 		case SDL_EVENT_PEN_BUTTON_UP:
 		case SDL_EVENT_PEN_AXIS:
 			return handlePenEvent(ev);
+		case SDL_EVENT_PEN_PROXIMITY_OUT:
+			/* Without this the server keeps the pen hovering and it fights with the mouse. */
+			if (!SdlPen::available(this))
+				return true;
+			return sdl::utils::inputSent(context(), getWLog(),
+			                             freerdp_client_pen_cancel_all(common()), "pen");
 		case SDL_EVENT_MOUSE_MOTION:
 
 		{
