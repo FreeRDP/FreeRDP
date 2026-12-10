@@ -517,7 +517,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_8;
 		capsSet->length = 4;
 		capsSet->flags = 0;
@@ -537,7 +537,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_81;
 		capsSet->length = 4;
 		capsSet->flags = 0;
@@ -578,7 +578,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_10;
 		capsSet->length = 4;
 		capsSet->flags = caps10Flags;
@@ -588,7 +588,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_101;
 		capsSet->length = 0x10;
 		capsSet->flags = 0;
@@ -598,7 +598,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_102;
 		capsSet->length = 0x4;
 		capsSet->flags = caps10Flags;
@@ -614,7 +614,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_103;
 		capsSet->length = 0x4;
 		capsSet->flags = caps10Flags & ~RDPGFX_CAPS_FLAG_SMALL_CACHE;
@@ -624,7 +624,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_104;
 		capsSet->length = 0x4;
 		capsSet->flags = caps10Flags;
@@ -639,7 +639,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 		{
 			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 			if (!capsSet)
-				return ERROR_BAD_CONFIGURATION;
+				return FALSE;
 			capsSet->version = RDPGFX_CAPVERSION_105;
 			capsSet->length = 0x4;
 			capsSet->flags = caps10Flags;
@@ -649,7 +649,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 		{
 			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 			if (!capsSet)
-				return ERROR_BAD_CONFIGURATION;
+				return FALSE;
 			capsSet->version = RDPGFX_CAPVERSION_106;
 			capsSet->length = 0x4;
 			capsSet->flags = caps10Flags;
@@ -659,7 +659,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 		{
 			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 			if (!capsSet)
-				return ERROR_BAD_CONFIGURATION;
+				return FALSE;
 			capsSet->version = RDPGFX_CAPVERSION_106_ERR;
 			capsSet->length = 0x4;
 			capsSet->flags = caps10Flags;
@@ -670,7 +670,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	{
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = RDPGFX_CAPVERSION_107;
 		capsSet->length = 0x4;
 		capsSet->flags = caps10Flags;
@@ -716,7 +716,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 
 		RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 		if (!capsSet)
-			return ERROR_BAD_CONFIGURATION;
+			return FALSE;
 		capsSet->version = cap;
 		capsSet->length = 0x4;
 		capsSet->flags = flags;
@@ -733,7 +733,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 		{
 			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 			if (!capsSet)
-				return ERROR_BAD_CONFIGURATION;
+				return FALSE;
 			capsSet->version = RDPGFX_CAPVERSION_FRDP_1;
 			capsSet->length = 0x4;
 
@@ -763,7 +763,7 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 		{
 			RDPGFX_CAPSET* capsSet = nextCapset(ppdu, nrCapsSets);
 			if (!capsSet)
-				return ERROR_BAD_CONFIGURATION;
+				return FALSE;
 			capsSet->version = RDPGFX_CAPVERSION_FRDP_2;
 			capsSet->length = 0x4;
 
