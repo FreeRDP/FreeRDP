@@ -658,8 +658,7 @@ static UINT gdi_SurfaceCommand_AV2(rdpGdi* gdi, RdpgfxClientContext* context,
 
 	for (UINT32 i = 0; i < meta->numRegionRects; i++)
 	{
-		if (!region16_union_rect(&(surface->invalidRegion), &(surface->invalidRegion),
-		                         &(meta->regionRects[i])))
+		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
 			goto fail;
 	}
 
