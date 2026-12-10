@@ -88,7 +88,7 @@ sdl_window_to_input(const std::vector<SdlInputWindow>& windows, size_t source,
 	if (source >= windows.size())
 		return std::nullopt;
 
-	const auto* target = &windows[source];
+	const auto* target = &windows.at(source);
 	auto local = pos;
 	const auto& bounds = target->local;
 	if ((bounds.w > 0) && (bounds.h > 0) && !sdl_pointer_in_window(pos, bounds, bounds))
