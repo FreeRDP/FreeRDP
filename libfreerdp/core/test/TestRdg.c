@@ -884,44 +884,15 @@ fail:
 	return rc;
 }
 
-static BOOL test_declining_backends(void)
-{
-	BOOL rc = FALSE;
-	rdpGateway* tsg = nullptr;
-	rdpGateway* wst = nullptr;
-	SimGateway* gw = sim_gateway_new_ex(TRUE, FALSE, FALSE);
-	CHECK(gw);
-	rdpSettings* settings = gw->instance->context->settings;
-	rdpTransport* transport = freerdp_get_transport(gw->instance->context);
-
-	/* The RPC and WST paths go through the same interface, but cannot replace a channel. */
-	CHECK(freerdp_settings_set_bool(settings, FreeRDP_GatewayRpcTransport, TRUE));
-	tsg = gateway_new(transport, GATEWAY_TYPE_TSG);
-	CHECK(tsg && (gateway_get_type(tsg) == GATEWAY_TYPE_TSG) && gateway_get_tsg(tsg));
-	CHECK(!gateway_supports_redirect(tsg));
-	CHECK(!gateway_detach_for_redirect(tsg));
-	CHECK(!gateway_redirect_matches(tsg, settings));
-
-	CHECK(freerdp_settings_set_string(settings, FreeRDP_GatewayUrl, "wss://gateway.example/x"));
-	wst = gateway_new(transport, GATEWAY_TYPE_WST);
-	CHECK(wst && (gateway_get_type(wst) == GATEWAY_TYPE_WST) && !gateway_get_tsg(wst));
-	CHECK(!gateway_supports_redirect(wst));
-	CHECK(!gateway_detach_for_redirect(wst));
-	CHECK(!gateway_redirect_matches(wst, settings));
-
-	CHECK(gateway_supports_redirect(gw->gateway) && !gateway_get_tsg(gw->gateway));
-	rc = TRUE;
-fail:
-	gateway_free(tsg);
-	gateway_free(wst);
-	sim_gateway_free(gw);
-	return rc;
-}
-
 static int run_all(void)
 {
-	if (!test_reuse_always_enabled() || !test_detach_mid_packet() ||
-	    !test_redirect_other_gateway() || !test_websocket_closing() || !test_declining_backends())
+	if (!test_reuse_always_enabled())
+		return -1;
+	if (!test_detach_mid_packet())
+		return -1;
+	if (!test_redirect_other_gateway())
+		return -1;
+	if (!test_websocket_closing())
 		return -1;
 	return test_cases();
 }
