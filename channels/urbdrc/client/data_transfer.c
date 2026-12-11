@@ -315,9 +315,7 @@ static UINT urbdrc_process_io_control(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* 
 	UINT32 InputBufferSize = 0;
 	UINT32 OutputBufferSize = 0;
 	UINT32 RequestId = 0;
-	UINT32 usbd_status = USBD_STATUS_SUCCESS;
 	wStream* out = nullptr;
-	int success = 0;
 	URBDRC_PLUGIN* urbdrc = nullptr;
 
 	if (!callback || !s || !udevman || !pdev)
@@ -342,11 +340,8 @@ static UINT urbdrc_process_io_control(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* 
 	Stream_Read_UINT32(s, OutputBufferSize);
 	Stream_Read_UINT32(s, RequestId);
 
-	if (OutputBufferSize > UINT32_MAX - 4)
-		return ERROR_INVALID_DATA;
-
 	InterfaceId = ((STREAM_ID_PROXY << 30) | pdev->get_ReqCompletion(pdev));
-	out = urb_create_iocompletion(InterfaceId, MessageId, RequestId, OutputBufferSize + 4);
+	out = urb_create_iocompletion(InterfaceId, MessageId, RequestId, OutputBufferSize);
 
 	if (!out)
 		return ERROR_OUTOFMEMORY;
@@ -365,17 +360,9 @@ static UINT urbdrc_process_io_control(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* 
 
 		case IOCTL_INTERNAL_USB_GET_PORT_STATUS: /** 0x00220013 */
 			WLog_Print(urbdrc->log, WLOG_DEBUG, "ioctl: IOCTL_INTERNAL_USB_GET_PORT_STATUS");
-			success = pdev->query_device_port_status(pdev, &usbd_status, &OutputBufferSize,
-			                                         Stream_Pointer(out));
 
-			if (success)
+			if (OutputBufferSize >= 4)
 			{
-				if (!Stream_SafeSeek(out, OutputBufferSize))
-				{
-					Stream_Free(out, TRUE);
-					return ERROR_INVALID_DATA;
-				}
-
 				if (pdev->isExist(pdev) == 0)
 					Stream_Write_UINT32(out, 0);
 				else
@@ -900,12 +887,16 @@ static UINT urb_bulk_or_interrupt_transfer(IUDEVICE* pdev, GENERIC_CHANNEL_CALLB
 		}
 	}
 
-	/**  process TS_URB_BULK_OR_INTERRUPT_TRANSFER */
+	/**  process TS_URB_BULK_OR_INTERRUPT_TRANSFER
+	 *
+	 * No timeout: a bulk or interrupt URB stays pending until it completes or the server
+	 * cancels it with CANCEL_REQUEST. An interrupt IN endpoint in particular completes only
+	 * once the device has data, so an idle HID device would otherwise fail its poll. */
 	const int rc = pdev->bulk_or_interrupt_transfer(
 	    pdev, callback, MessageId, RequestId, EndpointAddress, TransferFlags, noAck,
 	    OutputBufferSize,
 	    (transferDir == USBD_TRANSFER_DIRECTION_OUT) ? Stream_Pointer(s) : nullptr, transferDir,
-	    urb_bulk_transfer_cb, 10000);
+	    urb_bulk_transfer_cb, 0);
 
 	return (uint32_t)rc;
 }
@@ -925,7 +916,13 @@ static void urb_isoch_transfer_cb(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* call
 
 	if (!noAck)
 	{
-		UINT32 packetSize = (status == 0) ? NumberOfPackets * 12 : 0;
+		const UINT32 packetSize = (status == 0) ? NumberOfPackets * 12u : 0;
+		if ((NumberOfPackets > UINT32_MAX / 12) || (packetSize > UINT16_MAX - 20))
+		{
+			Stream_Free(out, TRUE);
+			return;
+		}
+
 		const UINT32 payloadSize = urb_completion_payload_size(transferDir, OutputBufferSize);
 		Stream_ResetPosition(out);
 
@@ -1001,6 +998,15 @@ static UINT urb_isoch_transfer(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* callbac
 
 	if (!Stream_CheckAndLogRequiredLengthOfSize(TAG, s, NumberOfPackets, 12ull))
 		return ERROR_INVALID_DATA;
+
+	if (NumberOfPackets > (UINT16_MAX - 20) / 12)
+	{
+		WLog_ERR(TAG,
+		         "[MS-RDPEUSB] 2.2.9.8 TS_URB_ISOCH_TRANSFER::NumberOfPackets %" PRIu32
+		         " too large, maximum allowed is %d",
+		         NumberOfPackets, (UINT16_MAX - 20) / 12);
+		return ERROR_INVALID_DATA;
+	}
 
 	packetDescriptorData = Stream_Pointer(s);
 	Stream_Seek(s, 12ULL * NumberOfPackets);
@@ -1345,7 +1351,11 @@ static UINT urb_os_feature_descriptor_request(IUDEVICE* pdev, GENERIC_CHANNEL_CA
 	                                          &OutputBufferSize, Stream_Pointer(out), 1000);
 
 	if (ret < 0)
-		WLog_Print(urbdrc->log, WLOG_DEBUG, "os_feature_descriptor_request: error num %d", ret);
+	{
+		WLog_Print(urbdrc->log, WLOG_ERROR, "os_feature_descriptor_request: error num %d", ret);
+		Stream_Free(out, TRUE);
+		return ERROR_INTERNAL_ERROR;
+	}
 
 	return urb_write_completion(pdev, callback, noAck, out, InterfaceId, MessageId, RequestId,
 	                            usbd_status, OutputBufferSize, transferDir);

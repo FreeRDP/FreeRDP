@@ -40,6 +40,10 @@ typedef struct
 	CLIPRDR_FORMAT* serverFormats;
 	CliprdrClientContext* cliprdr;
 	UINT32 clipboardCapabilities;
+	char* localHtml;
+	size_t localHtmlLength;
+	char* remoteHtml;
+	UINT32 textAfterHtml;
 
 	DispClientContext* disp;
 	RailClientContext* rail;

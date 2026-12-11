@@ -35,7 +35,15 @@ endif()
 
 add_compile_definitions(WITH_SHADOW_MAC)
 add_library(
-  freerdp-shadow-subsystem-impl STATIC mac_shadow.h mac_shadow.c mac_capture.h mac_capture.m mac_cursor.h mac_cursor.m
+  freerdp-shadow-subsystem-impl STATIC
+  mac_shadow.h
+  mac_shadow.c
+  mac_capture.h
+  mac_capture.m
+  mac_clipboard.h
+  mac_clipboard.m
+  mac_cursor.h
+  mac_cursor.m
 )
-set_source_files_properties(mac_capture.m mac_cursor.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_source_files_properties(mac_capture.m mac_clipboard.m mac_cursor.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_link_libraries(freerdp-shadow-subsystem-impl PRIVATE ${LIBS})

@@ -176,7 +176,8 @@ struct rdp_settings
 	SETTINGS_DEPRECATED(ALIGN64 BOOL HasMonitorAttributes);    /*    397 */
 	SETTINGS_DEPRECATED(ALIGN64 UINT32 MonitorFlags);          /* 398 */
 	SETTINGS_DEPRECATED(ALIGN64 UINT32 MonitorAttributeFlags); /* 399 */
-	UINT64 padding0448[448 - 400];                             /* 400 */
+	SETTINGS_DEPRECATED(ALIGN64 rdpMonitorScale* MonitorScales); /* 400 */
+	UINT64 padding0448[448 - 401];                               /* 401 */
 
 	/* Client Message Channel Data */
 	UINT64 padding0512[512 - 448]; /* 448 */
@@ -226,7 +227,8 @@ struct rdp_settings
 	SETTINGS_DEPRECATED(ALIGN64 char* ClientAddress);    /* 769 */
 	SETTINGS_DEPRECATED(ALIGN64 char* ClientDir);        /* 770 */
 	SETTINGS_DEPRECATED(ALIGN64 UINT32 ClientSessionId); /* 771 */
-	UINT64 padding0832[832 - 772];                       /* 772 */
+	SETTINGS_DEPRECATED(ALIGN64 char* UserSpecifiedClientAddress); /* 772 */
+	UINT64 padding0832[832 - 773];                                 /* 773 */
 
 	/* Client Info (Auto Reconnection) */
 	SETTINGS_DEPRECATED(ALIGN64 BOOL AutoReconnectionEnabled);                     /* 832 */
@@ -270,7 +272,11 @@ struct rdp_settings
 	SETTINGS_DEPRECATED(ALIGN64 BOOL RemdeskVirtualChannel);          /* 1030 */
 	SETTINGS_DEPRECATED(ALIGN64 BOOL LyncRdpMode);                    /* 1031 */
 	SETTINGS_DEPRECATED(ALIGN64 BOOL RemoteAssistanceRequestControl); /* 1032 */
-	UINT64 padding1088[1088 - 1033];                                  /* 1033 */
+	SETTINGS_DEPRECATED(ALIGN64 BOOL RemoteShadowMode);               /* 1033 */
+	SETTINGS_DEPRECATED(ALIGN64 UINT32 RemoteShadowSessionId);        /* 1034 */
+	SETTINGS_DEPRECATED(ALIGN64 BOOL RemoteShadowControl);            /* 1035 */
+	SETTINGS_DEPRECATED(ALIGN64 BOOL RemoteShadowNoConsentPrompt);    /* 1036 */
+	UINT64 padding1088[1088 - 1037];                                  /* 1037 */
 
 	/**
 	 * X.224 Connection Request/Confirm
@@ -563,7 +569,11 @@ struct rdp_settings
 		                                                             * native UA.
 		                                                             * @since version 3.32.2
 		                                                             */
-	UINT64 padding2112[2112 - 2030];                                /* 2030 */
+	SETTINGS_DEPRECATED(ALIGN64 BOOL AadUseLoginHint);              /** 2030
+		                                                             * Add a login_hint=<user> to requests
+		                                                             * @since version 3.34.0
+		                                                             */
+	UINT64 padding2112[2112 - 2031];                                /* 2031 */
 
 	/**
 	 * RemoteApp

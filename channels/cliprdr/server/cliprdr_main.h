@@ -42,8 +42,16 @@ typedef struct
 	HANDLE ChannelEvent;
 	ChannelPduTracker* channelPduTracker;
 
+	BOOL capabilitiesComplete;
+
 	char temporaryDirectory[260];
 	wLog* log;
 } CliprdrServerPrivate;
+
+#if defined(BUILD_TESTING_INTERNAL)
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s,
+                                              const CLIPRDR_HEADER* header);
+#endif
 
 #endif /* FREERDP_CHANNEL_CLIPRDR_SERVER_MAIN_H */

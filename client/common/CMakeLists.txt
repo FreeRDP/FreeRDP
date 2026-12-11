@@ -30,6 +30,7 @@ set(SRCS
     file.c
     client_cliprdr_file.c
     geometry.c
+    monitor.c
     window_info_service.c
     smartcard_cli.c
     aad_helper.c
@@ -87,6 +88,14 @@ if(WITH_CLIPRDR_FILE_APPLE)
   find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
   find_library(UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
   list(APPEND PRIV_LIBS ${APPKIT_FRAMEWORK} ${UTI_FRAMEWORK})
+endif()
+
+cmake_dependent_option(WITH_CLIPRDR_FILE_WIN32 "Windows OLE clipboard file support" ON "NOT WITH_FUSE;WIN32" OFF)
+if(WITH_CLIPRDR_FILE_WIN32)
+  # Server files are offered through an IDataObject and local files read from CF_HDROP
+  list(APPEND SRCS client_cliprdr_file_win32.h client_cliprdr_file_win32.c)
+  add_compile_definitions(WITH_CLIPRDR_FILE_WIN32)
+  list(APPEND PRIV_LIBS ole32 shell32)
 endif()
 
 include_directories(SYSTEM ${OPENSSL_INCLUDE_DIR})

@@ -142,12 +142,68 @@ static UINT ecam_send_device_added_notification(CameraPlugin* ecam,
 /**
  * Function description
  *
+ * checks a camera against the device:<camera> arguments (camerastoredirect of a .rdp file).
+ * <camera> is the id or the name of a camera or '*' for all of them, with a leading '-' the
+ * camera is excluded, which overrules every other entry. Without such arguments all cameras
+ * are redirected.
+ *
+ * @return TRUE if the camera is to be redirected
+ */
+WINPR_ATTR_NODISCARD
+static BOOL ecam_device_is_selected(const CameraPlugin* ecam, const char* deviceId,
+                                    const char* deviceName)
+{
+	WINPR_ASSERT(ecam);
+
+	const ADDIN_ARGV* args = ecam->args;
+	if (!args)
+		return TRUE;
+
+	BOOL restricted = FALSE;
+	BOOL selected = FALSE;
+
+	for (int x = 1; x < args->argc; x++)
+	{
+		const char* val = args->argv[x];
+		if (_strnicmp(val, "device:", 7) != 0)
+			continue;
+
+		restricted = TRUE;
+		val += 7;
+
+		const BOOL exclude = (*val == '-');
+		if (exclude)
+			val++;
+
+		if ((strcmp(val, "*") != 0) && (_stricmp(val, deviceId) != 0) &&
+		    (_stricmp(val, deviceName) != 0))
+			continue;
+
+		if (exclude)
+			return FALSE;
+		selected = TRUE;
+	}
+
+	return selected || !restricted;
+}
+
+/**
+ * Function description
+ *
  * @return 0 on success, otherwise a Win32 error code
  */
 static UINT ecam_ihal_device_added_callback(CameraPlugin* ecam, GENERIC_CHANNEL_CALLBACK* hchannel,
                                             const char* deviceId, const char* deviceName)
 {
 	WLog_DBG(TAG, "deviceId=%s, deviceName=%s", deviceId, deviceName);
+
+	/* a camera that is not selected must not get a listener, the server could open it */
+	if (!ecam_device_is_selected(ecam, deviceId, deviceName))
+	{
+		WLog_INFO(TAG, "Camera %s [%s] is not selected for redirection, skipping", deviceName,
+		          deviceId);
+		return CHANNEL_RC_OK;
+	}
 
 	if (!HashTable_ContainsKey(ecam->devices, deviceId))
 	{
@@ -536,7 +592,8 @@ static UINT ecam_load_hal_plugin(CameraPlugin* ecam, const char* name, const ADD
 /**
  * Function description
  *
- * picks the subsystem given by sys:<name>, the other arguments are left to the subsystem
+ * picks the subsystem given by sys:<name> and keeps the arguments for the device:<camera>
+ * selection, the other arguments are left to the subsystem
  *
  * @return TRUE on success
  */
@@ -552,6 +609,9 @@ static BOOL ecam_process_addin_args(CameraPlugin* ecam, const ADDIN_ARGV* args)
 
 	if (!args || (args->argc <= 1))
 		return TRUE;
+
+	/* args outlive the plugin */
+	ecam->args = args;
 
 	const DWORD flags =
 	    COMMAND_LINE_SIGIL_NONE | COMMAND_LINE_SEPARATOR_COLON | COMMAND_LINE_IGN_UNKNOWN_KEYWORD;

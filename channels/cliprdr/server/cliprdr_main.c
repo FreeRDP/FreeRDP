@@ -286,6 +286,13 @@ static UINT cliprdr_server_lock_clipboard_data(CliprdrServerContext* context,
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           lockClipboardData->common.msgType);
 
+	if (!cliprdr->capabilitiesComplete || !context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard lock sent, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	wStream* s = cliprdr_packet_lock_clipdata_new(lockClipboardData);
 	if (!s)
 	{
@@ -314,6 +321,13 @@ cliprdr_server_unlock_clipboard_data(CliprdrServerContext* context,
 	if (unlockClipboardData->common.msgType != CB_UNLOCK_CLIPDATA)
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           unlockClipboardData->common.msgType);
+
+	if (!cliprdr->capabilitiesComplete || !context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard unlock sent, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	wStream* s = cliprdr_packet_unlock_clipdata_new(unlockClipboardData);
 
@@ -412,6 +426,13 @@ cliprdr_server_file_contents_request(CliprdrServerContext* context,
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           fileContentsRequest->common.msgType);
 
+	if (!cliprdr->capabilitiesComplete || !context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents request sent, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	wStream* s = cliprdr_packet_file_contents_request_new(fileContentsRequest);
 	if (!s)
 	{
@@ -442,6 +463,13 @@ cliprdr_server_file_contents_response(CliprdrServerContext* context,
 	if (fileContentsResponse->common.msgType != CB_FILECONTENTS_RESPONSE)
 		WLog_Print(cliprdr->log, WLOG_WARN, "called with invalid type %08" PRIx32,
 		           fileContentsResponse->common.msgType);
+
+	if (!cliprdr->capabilitiesComplete || !context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents response sent, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	wStream* s = cliprdr_packet_file_contents_response_new(fileContentsResponse);
 	if (!s)
@@ -502,6 +530,22 @@ static UINT cliprdr_server_receive_general_capability(CliprdrServerContext* cont
 	return CHANNEL_RC_OK;
 }
 
+/* The server implementation sets the feature flags in the context to the
+ * features it wants to use. A feature stays enabled only if the client
+ * announced it too, so a client that does not announce a feature (no general
+ * capability set, or no capability PDU at all) has all flags at their default
+ * of zero, which turns the server flags off. */
+static void cliprdr_server_clear_features(CliprdrServerContext* context)
+{
+	WINPR_ASSERT(context);
+
+	context->useLongFormatNames = FALSE;
+	context->streamFileClipEnabled = FALSE;
+	context->fileClipNoFilePaths = FALSE;
+	context->canLockClipData = FALSE;
+	context->hasHugeFileSupport = FALSE;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL cliprdr_capabilities_contain_capset(wLog* log, const CLIPRDR_CAPABILITIES* capabilities,
                                                 size_t capabilitiesSize,
@@ -541,6 +585,7 @@ static UINT cliprdr_server_receive_capabilities(CliprdrServerContext* context, w
 {
 	UINT error = ERROR_INVALID_DATA;
 	size_t cap_sets_size = 0;
+	BOOL generalCapabilitySeen = FALSE;
 	CLIPRDR_CAPABILITIES capabilities = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(context);
@@ -603,6 +648,7 @@ static UINT cliprdr_server_receive_capabilities(CliprdrServerContext* context, w
 		switch (capSet->capabilitySetType)
 		{
 			case CB_CAPSTYPE_GENERAL:
+				generalCapabilitySeen = TRUE;
 				error = cliprdr_server_receive_general_capability(
 				    context, s, WINPR_PACKED_ALIGN_CAST(CLIPRDR_GENERAL_CAPABILITY_SET*, capSet));
 				if (error)
@@ -622,7 +668,11 @@ static UINT cliprdr_server_receive_capabilities(CliprdrServerContext* context, w
 		}
 	}
 
+	if (!generalCapabilitySeen)
+		cliprdr_server_clear_features(context);
+
 	error = CHANNEL_RC_OK;
+	cliprdr->capabilitiesComplete = TRUE;
 	IFCALLRET(context->ClientCapabilities, error, context, &capabilities);
 out:
 	free(capabilities.capabilitySets);
@@ -769,6 +819,13 @@ static UINT cliprdr_server_receive_lock_clipdata(CliprdrServerContext* context, 
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 4))
 		return ERROR_INVALID_DATA;
 
+	if (!context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard lock requested, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	CLIPRDR_LOCK_CLIPBOARD_DATA lockClipboardData = { .common = { .msgType = CB_LOCK_CLIPDATA,
 		                                                          .msgFlags = header->msgFlags,
 		                                                          .dataLen = header->dataLen },
@@ -799,6 +856,13 @@ static UINT cliprdr_server_receive_unlock_clipdata(CliprdrServerContext* context
 	WINPR_ASSERT(cliprdr);
 
 	WLog_Print(cliprdr->log, WLOG_DEBUG, "CliprdrClientUnlockClipData");
+
+	if (!context->canLockClipData)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "clipboard unlock requested, but the feature was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
 
 	CLIPRDR_UNLOCK_CLIPBOARD_DATA unlockClipboardData = { .common = { .msgType = CB_UNLOCK_CLIPDATA,
 		                                                              .msgFlags = header->msgFlags,
@@ -920,6 +984,13 @@ static UINT cliprdr_server_receive_filecontents_request(CliprdrServerContext* co
 	if (error)
 		return error;
 
+	if (!context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents requested, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	if (!context->hasHugeFileSupport)
 	{
 		if (request.nPositionHigh > 0)
@@ -954,6 +1025,13 @@ static UINT cliprdr_server_receive_filecontents_response(CliprdrServerContext* c
 
 	WLog_Print(cliprdr->log, WLOG_DEBUG, "CliprdrClientFileContentsResponse");
 
+	if (!context->streamFileClipEnabled)
+	{
+		WLog_Print(cliprdr->log, WLOG_WARN,
+		           "file contents response received, but file clipboard was not negotiated");
+		return ERROR_INVALID_DATA;
+	}
+
 	CLIPRDR_FILE_CONTENTS_RESPONSE response = { .common = { .msgType = CB_FILECONTENTS_RESPONSE,
 		                                                    .msgFlags = header->msgFlags,
 		                                                    .dataLen = header->dataLen },
@@ -978,8 +1056,11 @@ static UINT cliprdr_server_receive_filecontents_response(CliprdrServerContext* c
  *
  * @return 0 on success, otherwise a Win32 error code
  */
-static UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s,
-                                       const CLIPRDR_HEADER* header)
+#if !defined(BUILD_TESTING_INTERNAL)
+static
+#endif
+    UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s,
+                                    const CLIPRDR_HEADER* header)
 {
 	UINT error = 0;
 
@@ -997,6 +1078,14 @@ static UINT cliprdr_server_receive_pdu(CliprdrServerContext* context, wStream* s
 		           CB_MSG_TYPE_STRING(header->msgType, buffer1, sizeof(buffer1)),
 		           CB_MSG_FLAGS_STRING(header->msgFlags, buffer2, sizeof(buffer2)),
 		           header->dataLen);
+	}
+
+	if (!cliprdr->capabilitiesComplete && (header->msgType != CB_CLIP_CAPS))
+	{
+		/* The capabilities PDU is optional. A client that continues the
+		 * initialization sequence without it announces no optional features. */
+		cliprdr_server_clear_features(context);
+		cliprdr->capabilitiesComplete = TRUE;
 	}
 
 	const size_t start = Stream_GetPosition(s);
@@ -1268,6 +1357,8 @@ out:
 	return error;
 }
 
+static UINT cliprdr_server_close(CliprdrServerContext* context);
+
 /**
  * Function description
  *
@@ -1303,33 +1394,41 @@ static UINT cliprdr_server_open(CliprdrServerContext* context)
 	if (!cliprdr->channelPduTracker)
 	{
 		WLog_Print(cliprdr->log, WLOG_ERROR, "ChannelPduTracker_new for cliprdr failed!");
-		return ERROR_INTERNAL_ERROR;
+		goto fail;
 	}
 
 	cliprdr->ChannelEvent = nullptr;
 
 	void* buffer = nullptr;
+	BytesReturned = 0;
 
-	if (WTSVirtualChannelQuery(cliprdr->ChannelHandle, WTSVirtualEventHandle, &buffer,
-	                           &BytesReturned))
+	if (!WTSVirtualChannelQuery(cliprdr->ChannelHandle, WTSVirtualEventHandle, &buffer,
+	                            &BytesReturned) ||
+	    (BytesReturned != sizeof(HANDLE)))
 	{
-		if (BytesReturned != sizeof(HANDLE))
-		{
-			WLog_Print(cliprdr->log, WLOG_ERROR, "BytesReturned has not size of HANDLE!");
-			return ERROR_INTERNAL_ERROR;
-		}
-
-		cliprdr->ChannelEvent = *(HANDLE*)buffer;
-		WTSFreeMemory(buffer);
+		WLog_Print(cliprdr->log, WLOG_ERROR,
+		           "WTSVirtualChannelQuery(WTSVirtualEventHandle) failed or returned %" PRIu32
+		           " bytes",
+		           BytesReturned);
+		if (buffer)
+			WTSFreeMemory(buffer);
+		goto fail;
 	}
+
+	cliprdr->ChannelEvent = *(HANDLE*)buffer;
+	WTSFreeMemory(buffer);
 
 	if (!cliprdr->ChannelEvent)
 	{
 		WLog_Print(cliprdr->log, WLOG_ERROR, "WTSVirtualChannelQuery for cliprdr failed!");
-		return ERROR_INTERNAL_ERROR;
+		goto fail;
 	}
 
 	return CHANNEL_RC_OK;
+
+fail:
+	cliprdr_server_close(context);
+	return ERROR_INTERNAL_ERROR;
 }
 
 /**
@@ -1352,6 +1451,7 @@ static UINT cliprdr_server_close(CliprdrServerContext* context)
 		(void)WTSVirtualChannelClose(cliprdr->ChannelHandle);
 		cliprdr->ChannelHandle = nullptr;
 	}
+	cliprdr->ChannelEvent = nullptr;
 
 	return CHANNEL_RC_OK;
 }
@@ -1369,6 +1469,11 @@ static UINT cliprdr_server_start(CliprdrServerContext* context)
 
 	CliprdrServerPrivate* cliprdr = (CliprdrServerPrivate*)context->handle;
 	WINPR_ASSERT(cliprdr);
+
+	if (cliprdr->Thread)
+		return ERROR_ALREADY_EXISTS;
+
+	cliprdr->capabilitiesComplete = FALSE;
 
 	if (!cliprdr->ChannelHandle)
 	{
@@ -1426,7 +1531,9 @@ static UINT cliprdr_server_stop(CliprdrServerContext* context)
 		}
 
 		(void)CloseHandle(cliprdr->Thread);
+		cliprdr->Thread = nullptr;
 		(void)CloseHandle(cliprdr->StopEvent);
+		cliprdr->StopEvent = nullptr;
 	}
 
 	if (cliprdr->ChannelHandle)
@@ -1498,6 +1605,9 @@ void cliprdr_server_context_free(CliprdrServerContext* context)
 {
 	if (!context)
 		return;
+
+	if (context->handle)
+		(void)cliprdr_server_stop(context);
 
 	free(context->handle);
 	free(context);

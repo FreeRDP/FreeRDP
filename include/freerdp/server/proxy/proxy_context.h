@@ -130,6 +130,15 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	FREERDP_API pClientContext* proxy_data_get_client_context(proxyData* pdata);
 
+	/**
+	 * @brief Return client context lock
+	 * @param pdata The pdata struct locked
+	 * @param pc The client context to return
+	 *
+	 * @since version 3.35.0
+	 */
+	FREERDP_API void proxy_data_return_client_context(proxyData* pdata, pClientContext* pc);
+
 	FREERDP_API void proxy_data_set_server_context(proxyData* pdata, pServerContext* context);
 
 	/**

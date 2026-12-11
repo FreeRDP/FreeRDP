@@ -89,7 +89,7 @@ struct s_scard_call_context
 {
 	BOOL useEmulatedCard;
 	HANDLE StartedEvent;
-	wLinkedList* names;
+	wLinkedList* allowednames;
 	wHashTable* rgSCardContextList;
 #if defined(WITH_SMARTCARD_EMULATE)
 	SmartcardEmulationContext* emulation;
@@ -118,8 +118,6 @@ struct s_scard_context_element
 	void (*fn_free)(void*);
 	wArrayList* cards;
 };
-
-static void context_free(void* arg);
 
 /* Windows resets the card when a transaction is idle for 5 s, pcsc-lite does not.
  * FREERDP_SCARD_TRANSACTION_TIMEOUT_MS overrides the timeout, 0 disables it */
@@ -372,7 +370,7 @@ static void scard_context_free(struct s_scard_context_element* ptr)
 		return;
 
 	if (ptr->fn_free)
-		ptr->fn_free(ptr);
+		ptr->fn_free(ptr->context);
 	ArrayList_Free(ptr->cards);
 	free(ptr);
 }
@@ -402,6 +400,37 @@ fail:
 	return nullptr;
 }
 
+static BOOL smartcard_remove_context(scard_call_context* smartcard, const void* key)
+{
+	HashTable_Lock(smartcard->rgSCardContextList);
+	struct s_scard_context_element* element =
+	    HashTable_GetItemValue(smartcard->rgSCardContextList, key);
+	HashTable_Remove(smartcard->rgSCardContextList, key);
+	HashTable_Unlock(smartcard->rgSCardContextList);
+	scard_context_free(element);
+	return element != nullptr;
+}
+
+static BOOL smartcard_first_key(const void* key, WINPR_ATTR_UNUSED void* value, void* arg)
+{
+	*(const void**)arg = key;
+	return FALSE;
+}
+
+static void smartcard_remove_all_contexts(scard_call_context* ctx)
+{
+	for (;;)
+	{
+		const void* key = nullptr;
+		HashTable_Lock(ctx->rgSCardContextList);
+		(void)HashTable_Foreach(ctx->rgSCardContextList, smartcard_first_key, (void*)&key);
+		HashTable_Unlock(ctx->rgSCardContextList);
+		if (!key)
+			break;
+		(void)smartcard_remove_context(ctx, key);
+	}
+}
+
 WINPR_ATTR_NODISCARD WINPR_ATTR_NODISCARD static LONG
 smartcard_EstablishContext_Call(scard_call_context* smartcard, wStream* out,
                                 SMARTCARD_OPERATION* operation)
@@ -420,7 +449,11 @@ smartcard_EstablishContext_Call(scard_call_context* smartcard, wStream* out,
 		if (!pContext)
 			return STATUS_NO_MEMORY;
 
-		if (!HashTable_Insert(smartcard->rgSCardContextList, key, (void*)pContext))
+		HashTable_Lock(smartcard->rgSCardContextList);
+		const BOOL inserted = !HashTable_Contains(smartcard->rgSCardContextList, key) &&
+		                      HashTable_Insert(smartcard->rgSCardContextList, key, (void*)pContext);
+		HashTable_Unlock(smartcard->rgSCardContextList);
+		if (!inserted)
 		{
 			WLog_Print(smartcard->log, WLOG_ERROR, "HashTable_Insert failed!");
 			scard_context_free(pContext);
@@ -510,16 +543,12 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ReleaseContext_Call(scard_call_contex
 	WINPR_ASSERT(operation);
 
 	const void* key = (void*)operation->hContext;
-	const struct s_scard_context_element* element =
-	    HashTable_GetItemValue(smartcard->rgSCardContextList, key);
-
-	if (element && element->fn_free)
+	if (smartcard->fn_free && smartcard_remove_context(smartcard, key))
 	{
 		/* The owner of the context may still be executing calls queued for it on other
 		 * threads (the smartcard channel does so). fn_free stops and joins them first and
 		 * releases the backend context only afterwards (smartcard_call_release_context), so
 		 * the backend must not be told to release the context before that. */
-		HashTable_Remove(smartcard->rgSCardContextList, key);
 		ret.ReturnCode = SCARD_S_SUCCESS;
 	}
 	else
@@ -527,7 +556,7 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ReleaseContext_Call(scard_call_contex
 		ret.ReturnCode = wrap(smartcard, SCardReleaseContext, operation->hContext);
 
 		if (ret.ReturnCode == SCARD_S_SUCCESS)
-			HashTable_Remove(smartcard->rgSCardContextList, key);
+			(void)smartcard_remove_context(smartcard, key);
 	}
 
 	if (ret.ReturnCode != SCARD_S_SUCCESS)
@@ -627,28 +656,6 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ListReaderGroupsW_Call(scard_call_con
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL filter_match(wLinkedList* list, LPCSTR reader, size_t readerLen)
-{
-	if (readerLen < 1)
-		return FALSE;
-
-	LinkedList_Enumerator_Reset(list);
-
-	while (LinkedList_Enumerator_MoveNext(list))
-	{
-		const char* filter = LinkedList_Enumerator_Current(list);
-
-		if (filter)
-		{
-			if (strstr(reader, filter) != nullptr)
-				return TRUE;
-		}
-	}
-
-	return FALSE;
-}
-
-WINPR_ATTR_NODISCARD
 static DWORD filter_device_by_name_a(wLinkedList* list, LPSTR* mszReaders, DWORD cchReaders)
 {
 	size_t rpos = 0;
@@ -657,6 +664,7 @@ static DWORD filter_device_by_name_a(wLinkedList* list, LPSTR* mszReaders, DWORD
 	if (*mszReaders == nullptr || LinkedList_Count(list) < 1)
 		return cchReaders;
 
+	const size_t count = LinkedList_Count(list);
 	do
 	{
 		LPCSTR rreader = &(*mszReaders)[rpos];
@@ -665,7 +673,12 @@ static DWORD filter_device_by_name_a(wLinkedList* list, LPSTR* mszReaders, DWORD
 
 		rpos += readerLen + 1;
 
-		if (filter_match(list, rreader, readerLen))
+		char* str = strndup(rreader, readerLen);
+		BOOL rc = FALSE;
+		if (str)
+			rc = LinkedList_Contains(list, str);
+		winpr_znfree(str, readerLen);
+		if ((count == 0) || rc)
 		{
 			if (rreader != wreader)
 				memmove(wreader, rreader, readerLen + 1);
@@ -695,20 +708,29 @@ static DWORD filter_device_by_name_w(wLinkedList* list, LPWSTR* mszReaders, DWOR
 	if (LinkedList_Count(list) < 1)
 		return cchReaders;
 
-	readers = ConvertMszWCharNToUtf8Alloc(*mszReaders, cchReaders, nullptr);
+	size_t utf8len = 0;
+	readers = ConvertMszWCharNToUtf8Alloc(*mszReaders, cchReaders, &utf8len);
 
 	if (!readers)
 	{
 		free(readers);
 		return 0;
 	}
+	if (utf8len > UINT32_MAX)
+	{
+		free(readers);
+		return 0;
+	}
 
 	*mszReaders = nullptr;
-	rc = filter_device_by_name_a(list, &readers, cchReaders);
+	rc = filter_device_by_name_a(list, &readers, (DWORD)utf8len);
 
-	*mszReaders = ConvertMszUtf8NToWCharAlloc(readers, rc, nullptr);
+	size_t wlen = 0;
+	*mszReaders = ConvertMszUtf8NToWCharAlloc(readers, rc, &wlen);
 	if (!*mszReaders)
 		rc = 0;
+	else
+		rc = (DWORD)wlen;
 
 	free(readers);
 	return rc;
@@ -742,7 +764,7 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ListReadersA_Call(scard_call_context*
 	}
 
 	void* original = mszReaders;
-	cchReaders = filter_device_by_name_a(smartcard->names, &mszReaders, cchReaders);
+	cchReaders = filter_device_by_name_a(smartcard->allowednames, &mszReaders, cchReaders);
 	ret.msz = (BYTE*)mszReaders;
 	ret.cBytes = cchReaders;
 
@@ -801,7 +823,7 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ListReadersW_Call(scard_call_context*
 	}
 
 	void* original = mszReaders.pb;
-	cchReaders = filter_device_by_name_w(smartcard->names, &mszReaders.pw, cchReaders);
+	cchReaders = filter_device_by_name_w(smartcard->allowednames, &mszReaders.pw, cchReaders);
 	ret.msz = mszReaders.pb;
 	ret.cBytes = cchReaders * sizeof(WCHAR);
 	status = smartcard_pack_list_readers_return(out, &ret, TRUE);
@@ -1553,8 +1575,11 @@ smartcard_ConnectA_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 
 	ConnectA_Call* call = &operation->call.connectA;
 
-	if (LinkedList_Contains(smartcard->names, call->szReader))
-		return SCARD_E_UNKNOWN_READER;
+	if (LinkedList_Count(smartcard->allowednames) > 0)
+	{
+		if (!LinkedList_Contains(smartcard->allowednames, call->szReader))
+			return SCARD_E_UNKNOWN_READER;
+	}
 
 	if ((call->Common.dwPreferredProtocols == SCARD_PROTOCOL_UNDEFINED) &&
 	    (call->Common.dwShareMode != SCARD_SHARE_DIRECT))
@@ -1565,7 +1590,6 @@ smartcard_ConnectA_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 	ret.ReturnCode = wrap(smartcard, SCardConnectA, operation->hContext, (char*)call->szReader,
 	                      call->Common.dwShareMode, call->Common.dwPreferredProtocols, &hCard,
 	                      &ret.dwActiveProtocol);
-	smartcard_add_card_to_context(smartcard, operation->hContext, hCard);
 	smartcard_scard_context_native_to_redir(&(ret.hContext), operation->hContext);
 	smartcard_scard_handle_native_to_redir(&(ret.hCard), hCard);
 
@@ -1574,6 +1598,8 @@ smartcard_ConnectA_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 		goto out_fail;
 
 	status = ret.ReturnCode;
+	if (status == SCARD_S_SUCCESS)
+		(void)smartcard_add_card_to_context(smartcard, operation->hContext, hCard);
 out_fail:
 
 	return status;
@@ -1593,12 +1619,17 @@ smartcard_ConnectW_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 	// TODO: context valid?
 	ConnectW_Call* call = &operation->call.connectW;
 
-	char* reader = ConvertWCharToUtf8Alloc(call->szReader, nullptr);
-	if (!reader)
-		return SCARD_E_UNKNOWN_READER;
-	const BOOL rc = LinkedList_Contains(smartcard->names, reader);
-	free(reader);
-	if (rc)
+	BOOL rc = TRUE;
+	if (LinkedList_Count(smartcard->allowednames) > 0)
+	{
+		char* reader = ConvertWCharToUtf8Alloc(call->szReader, nullptr);
+		if (!reader)
+			return SCARD_E_UNKNOWN_READER;
+		rc = LinkedList_Contains(smartcard->allowednames, reader);
+		free(reader);
+	}
+
+	if (!rc)
 		return SCARD_E_UNKNOWN_READER;
 
 	if ((call->Common.dwPreferredProtocols == SCARD_PROTOCOL_UNDEFINED) &&
@@ -1610,7 +1641,6 @@ smartcard_ConnectW_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 	ret.ReturnCode = wrap(smartcard, SCardConnectW, operation->hContext, (WCHAR*)call->szReader,
 	                      call->Common.dwShareMode, call->Common.dwPreferredProtocols, &hCard,
 	                      &ret.dwActiveProtocol);
-	smartcard_add_card_to_context(smartcard, operation->hContext, hCard);
 	smartcard_scard_context_native_to_redir(&(ret.hContext), operation->hContext);
 	smartcard_scard_handle_native_to_redir(&(ret.hCard), hCard);
 
@@ -1619,6 +1649,8 @@ smartcard_ConnectW_Call(scard_call_context* smartcard, wStream* out, SMARTCARD_O
 		goto out_fail;
 
 	status = ret.ReturnCode;
+	if (status == SCARD_S_SUCCESS)
+		(void)smartcard_add_card_to_context(smartcard, operation->hContext, hCard);
 out_fail:
 
 	return status;
@@ -1659,6 +1691,9 @@ WINPR_ATTR_NODISCARD static LONG smartcard_Disconnect_Call(scard_call_context* s
 	WINPR_ASSERT(smartcard);
 	WINPR_ASSERT(out);
 	WINPR_ASSERT(operation);
+
+	if (!smartcard_context_matches_handle(smartcard, operation->hContext, operation->hCard))
+		return SCARD_E_INVALID_HANDLE;
 
 	HCardAndDisposition_Call* call = &operation->call.hCardAndDisposition;
 
@@ -1928,6 +1963,13 @@ WINPR_ATTR_NODISCARD static LONG smartcard_Control_Call(scard_call_context* smar
 	    wrap(smartcard, SCardControl, operation->hCard, call->dwControlCode, call->pvInBuffer,
 	         call->cbInBufferSize, ret.pvOutBuffer, call->cbOutBufferSize, &ret.cbOutBufferSize);
 	scard_log_status_error_wlog(smartcard->log, "SCardControl", ret.ReturnCode);
+
+	/* cbOutBufferSize is only valid if the call succeeded and limited to the buffer size */
+	if (ret.ReturnCode != SCARD_S_SUCCESS)
+		ret.cbOutBufferSize = 0;
+	else if (ret.cbOutBufferSize > call->cbOutBufferSize)
+		ret.cbOutBufferSize = call->cbOutBufferSize;
+
 	status = smartcard_pack_control_return(out, &ret);
 
 	free(ret.pvOutBuffer);
@@ -1975,7 +2017,13 @@ WINPR_ATTR_NODISCARD static LONG smartcard_GetAttrib_Call(scard_call_context* sm
 	if ((ret.ReturnCode == SCARD_S_SUCCESS) && (cbAttrLen == SCARD_AUTOALLOCATE))
 		return SCARD_F_UNKNOWN_ERROR;
 
-	ret.cbAttrLen = cbAttrLen;
+	/* cbAttrLen is only valid if the call succeeded and limited to the buffer size */
+	if (ret.ReturnCode == SCARD_S_SUCCESS)
+	{
+		ret.cbAttrLen = cbAttrLen;
+		if (ret.pbAttr && (ret.cbAttrLen > call->cbAttrLen))
+			ret.cbAttrLen = call->cbAttrLen;
+	}
 
 	status = smartcard_pack_get_attrib_return(out, &ret, call->dwAttrId, call->cbAttrLen);
 
@@ -2028,6 +2076,19 @@ WINPR_ATTR_NODISCARD static LONG smartcard_AccessStartedEvent_Call(scard_call_co
 	return status;
 }
 
+static BOOL smartcard_atr_matches(const LocateCards_ATRMask* mask, const BYTE* atr, DWORD cbAtr)
+{
+	const UINT32 length = winpr_Data_Get_UINT32(&mask->cbAtr);
+	if ((length == 0) || (length != cbAtr))
+		return FALSE;
+	for (UINT32 k = 0; k < length; k++)
+	{
+		if ((mask->rgbAtr[k] & mask->rgbMask[k]) != (atr[k] & mask->rgbMask[k]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD static LONG smartcard_LocateCardsByATRA_Call(scard_call_context* smartcard,
                                                                   wStream* out,
                                                                   SMARTCARD_OPERATION* operation)
@@ -2072,17 +2133,8 @@ WINPR_ATTR_NODISCARD static LONG smartcard_LocateCardsByATRA_Call(scard_call_con
 	{
 		for (UINT32 j = 0; j < call->cReaders; j++)
 		{
-			const LocateCards_ATRMask* mask = &call->rgAtrMasks[i];
-			for (UINT32 k = 0; k < winpr_Data_Get_UINT32(&mask->cbAtr); k++)
-			{
-				if ((mask->rgbAtr[k] & mask->rgbMask[k]) !=
-				    (states[j].rgbAtr[k] & mask->rgbMask[k]))
-				{
-					break;
-				}
-
+			if (smartcard_atr_matches(&call->rgAtrMasks[i], states[j].rgbAtr, states[j].cbAtr))
 				states[j].dwEventState |= SCARD_STATE_ATRMATCH;
-			}
 		}
 	}
 
@@ -2169,17 +2221,8 @@ WINPR_ATTR_NODISCARD static LONG smartcard_LocateCardsByATRW_Call(scard_call_con
 	{
 		for (UINT32 j = 0; j < call->cReaders; j++)
 		{
-			const LocateCards_ATRMask* mask = &call->rgAtrMasks[i];
-			for (UINT32 k = 0; k < winpr_Data_Get_UINT32(&mask->cbAtr); k++)
-			{
-				if ((mask->rgbAtr[k] & mask->rgbMask[k]) !=
-				    (states[j].rgbAtr[k] & mask->rgbMask[k]))
-				{
-					break;
-				}
-
+			if (smartcard_atr_matches(&call->rgAtrMasks[i], states[j].rgbAtr, states[j].cbAtr))
 				states[j].dwEventState |= SCARD_STATE_ATRMATCH;
-			}
 		}
 	}
 
@@ -2549,12 +2592,6 @@ LONG smartcard_irp_device_control_call(scard_call_context* ctx, wStream* out, NT
 	return SCARD_S_SUCCESS;
 }
 
-void context_free(void* arg)
-{
-	struct s_scard_context_element* element = arg;
-	scard_context_free(element);
-}
-
 #if !defined(WITHOUT_FREERDP_3x_DEPRECATED)
 scard_call_context* smartcard_call_context_new(const rdpSettings* settings)
 {
@@ -2565,11 +2602,15 @@ scard_call_context* smartcard_call_context_new(const rdpSettings* settings)
 }
 #endif
 
+/* LinkedList_Contains passes the listed filter first and the reader second;
+ * a reader matches a filter as in filter_match, by containing it as a sustring. */
 static BOOL names_compare(const void* pa, const void* pb)
 {
-	const char* a = pa;
-	const char* b = pb;
-	return strcmp(a, b) == 0;
+	const char* filter = pa;
+	const char* reader = pb;
+	if (!filter || !reader || !reader[0])
+		return FALSE;
+	return strstr(reader, filter) != nullptr;
 }
 
 scard_call_context* smartcard_call_context_new_with_context(rdpContext* context)
@@ -2591,11 +2632,11 @@ scard_call_context* smartcard_call_context_new_with_context(rdpContext* context)
 	if (!ctx->stopEvent)
 		goto fail;
 
-	ctx->names = LinkedList_New();
-	if (!ctx->names)
+	ctx->allowednames = LinkedList_New();
+	if (!ctx->allowednames)
 		goto fail;
 
-	wObject* obj = LinkedList_Object(ctx->names);
+	wObject* obj = LinkedList_Object(ctx->allowednames);
 	obj->fnObjectEquals = names_compare;
 
 #if defined(WITH_SMARTCARD_EMULATE)
@@ -2647,12 +2688,6 @@ scard_call_context* smartcard_call_context_new_with_context(rdpContext* context)
 	if (!ctx->rgSCardContextList)
 		goto fail;
 
-	{
-		wObject* hobj = HashTable_ValueObject(ctx->rgSCardContextList);
-		WINPR_ASSERT(hobj);
-		hobj->fnObjectFree = context_free;
-	}
-
 	if (!smartcard_transaction_watchdog_start(ctx))
 	{
 		WLog_Print(ctx->log, WLOG_ERROR, "Failed to start idle transaction watchdog!");
@@ -2678,12 +2713,17 @@ void smartcard_call_context_free(scard_call_context* ctx)
 	/* uses the WinSCard API */
 	smartcard_transaction_watchdog_stop(ctx);
 
-	LinkedList_Free(ctx->names);
+	LinkedList_Free(ctx->allowednames);
 	if (ctx->StartedEvent)
 	{
 		WINPR_ASSERT(ctx->useEmulatedCard || ctx->pWinSCardApi);
 		wrap_raw(ctx, SCardReleaseStartedEvent);
 	}
+
+	if (ctx->rgSCardContextList)
+		smartcard_remove_all_contexts(ctx);
+	HashTable_Free(ctx->rgSCardContextList);
+	HashTable_Free(ctx->handleStates);
 
 	if (ctx->useEmulatedCard)
 	{
@@ -2705,8 +2745,6 @@ void smartcard_call_context_free(scard_call_context* ctx)
 
 	ctx->pWinSCardApi = nullptr;
 
-	HashTable_Free(ctx->rgSCardContextList);
-	HashTable_Free(ctx->handleStates);
 	(void)CloseHandle(ctx->stopEvent);
 	free(ctx);
 }
@@ -2715,7 +2753,7 @@ BOOL smartcard_call_context_add(scard_call_context* ctx, const char* name)
 {
 	WINPR_ASSERT(ctx);
 	WINPR_ASSERT(name);
-	return LinkedList_AddLast(ctx->names, name);
+	return LinkedList_AddLast(ctx->allowednames, name);
 }
 
 BOOL smartcard_call_cancel_context(scard_call_context* ctx, SCARDCONTEXT hContext)
@@ -2740,7 +2778,7 @@ BOOL smartcard_call_cancel_all_context(scard_call_context* ctx)
 	if (!ctx)
 		return FALSE;
 
-	HashTable_Clear(ctx->rgSCardContextList);
+	smartcard_remove_all_contexts(ctx);
 	return TRUE;
 }
 
@@ -2754,14 +2792,24 @@ BOOL smarcard_call_set_callbacks(scard_call_context* ctx, void* userdata,
 	return TRUE;
 }
 
+void smartcard_call_return_context(scard_call_context* ctx, void* context)
+{
+	WINPR_ASSERT(ctx);
+	if (context)
+		HashTable_Unlock(ctx->rgSCardContextList);
+}
+
 void* smartcard_call_get_context(scard_call_context* ctx, SCARDCONTEXT hContext)
 {
-	struct s_scard_context_element* element = nullptr;
-
 	WINPR_ASSERT(ctx);
-	element = HashTable_GetItemValue(ctx->rgSCardContextList, (void*)hContext);
-	if (!element)
+	HashTable_Lock(ctx->rgSCardContextList);
+	const struct s_scard_context_element* element =
+	    HashTable_GetItemValue(ctx->rgSCardContextList, (void*)hContext);
+	if (!element || !element->context)
+	{
+		HashTable_Unlock(ctx->rgSCardContextList);
 		return nullptr;
+	}
 	return element->context;
 }
 
@@ -2802,7 +2850,12 @@ BOOL smartcard_call_context_signal_stop(scard_call_context* ctx, BOOL reset)
 		return FALSE;
 
 	/* end pending SCardGetStatusChange calls */
+	BOOL rc = TRUE;
 	if (ctx->rgSCardContextList && (ctx->useEmulatedCard || ctx->pWinSCardApi))
-		return HashTable_Foreach(ctx->rgSCardContextList, smartcard_cancel_context_wait, ctx);
-	return TRUE;
+	{
+		HashTable_Lock(ctx->rgSCardContextList);
+		rc = HashTable_Foreach(ctx->rgSCardContextList, smartcard_cancel_context_wait, ctx);
+		HashTable_Unlock(ctx->rgSCardContextList);
+	}
+	return rc;
 }

@@ -24,6 +24,9 @@
 
 #include <freerdp/config.h>
 
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+
 #include "xf_types.h"
 #include "xf_disp.h"
 #include "xf_cliprdr.h"
@@ -218,6 +221,7 @@ struct xf_context
 	int attribs_mask;
 	XSetWindowAttributes attribs;
 	BOOL complex_regions;
+	BOOL detectable_autorepeat;
 	VIRTUAL_SCREEN vscreen;
 #if defined(CHANNEL_TSMF_CLIENT)
 	void* xv_context;
@@ -297,6 +301,7 @@ struct xf_context
 
 	RailClientContext* rail;
 	wHashTable* railWindows;
+	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
 	xfRailIconCache* railIconCache;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;

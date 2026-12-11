@@ -19,6 +19,7 @@
     <string name="menu_delete">Delete</string>
     <string name="bookmark_export">Share</string>
     <string name="export_failed">Failed to share bookmark</string>
+    <string name="import_failed">Failed to open the .rdp file</string>
     <!-- Session menu items -->
     <string name="menu_sys_keyboard">Keyboard</string>
     <string name="menu_ext_keyboard">Function Keys</string>
@@ -186,6 +187,7 @@
     <string name="settings_redirect_microphone">Redirect Microphone</string>
     <string name="settings_redirect_camera">Redirect Camera</string>
     <string name="settings_redirect_printer">Redirect Printer</string>
+    <string name="settings_redirect_clipboard">Redirect Clipboard</string>
     <string name="settings_security">Security</string>
     <string-array name="security_array">
         <item>Automatic</item>
@@ -340,6 +342,26 @@
     <string name="print_notif_title">Print job received</string>
     <string name="print_notif_open">Open</string>
     <string name="print_notif_print">Print</string>
+    <!-- Backup / restore strings -->
+    <string name="settings_header_backup">Backup &amp; Restore</string>
+    <string name="settings_security_export_bookmarks">Export Connections…</string>
+    <string name="settings_security_import_bookmarks">Import Connections…</string>
+    <string name="dlg_title_backup_password">Backup Password</string>
+    <string name="dlg_msg_backup_password">Enter a password (at least %1$d characters):</string>
+    <string name="dlg_hint_backup_password_confirm">Confirm password</string>
+    <string name="dlg_backup_show_password">Show password</string>
+    <string name="info_export_success">Exported %1$d connections</string>
+    <string name="info_import_success">Import complete: %1$d added, %2$d skipped</string>
+    <string name="info_backup_busy">Working…</string>
+    <string name="error_backup_wrong_password">Wrong password or corrupted backup file</string>
+    <string name="error_backup_failed">Backup failed: %1$s</string>
+    <string name="error_backup_password_mismatch">Passwords do not match</string>
+    <string name="error_backup_password_too_short">Password must be at least %1$d characters</string>
+    <string name="error_backup_read_failed">Could not read the backup file</string>
+    <string name="error_backup_invalid_format">Not a valid aFreeRDP backup file</string>
+    <string name="error_backup_newer_version">This backup was made with a newer version of aFreeRDP</string>
+    <string name="preference_key_security_export_bookmarks" translatable="false">security.export_bookmarks</string>
+    <string name="preference_key_security_import_bookmarks" translatable="false">security.import_bookmarks</string>
     <string name="accessibility_keyboard_label">aFreeRDP Physical Keyboard</string>
     <string name="accessibility_keyboard_description">Sends physical keyboard shortcuts (e.g. Win key) to the remote desktop.</string>
     <string name="pref_title_keyboard_accessibility">Physical Keyboard Shortcuts</string>

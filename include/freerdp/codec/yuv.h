@@ -52,6 +52,8 @@ extern "C"
 	    const UINT32 iDstStride[3], DWORD DstFormat, BYTE* WINPR_RESTRICT dest, UINT32 nDstStep,
 	    const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects);
 
+	/** For version 2 (AVC444v2) the planes must hold the width rounded up to a multiple of
+	 *  32: the V half of the auxiliary view starts at half of it. Narrower planes are refused. */
 	WINPR_ATTR_NODISCARD
 	FREERDP_API BOOL yuv444_context_encode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE version,
 	                                       const BYTE* WINPR_RESTRICT pSrcData, UINT32 nSrcStep,

@@ -73,10 +73,6 @@ static BOOL pf_server_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	WINPR_ASSERT(ps);
 	WINPR_ASSERT(ps->pdata);
 
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
-	if (!pc)
-		return TRUE;
-
 	const proxyConfig* config = ps->pdata->config;
 	WINPR_ASSERT(config);
 
@@ -86,11 +82,16 @@ static BOOL pf_server_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
 	event.flags = flags;
 	event.rdp_scan_code = code;
 
-	if (pf_modules_run_filter(pc->pdata->module, FILTER_TYPE_KEYBOARD, pc->pdata, &event))
-		return pf_client_post_message(pc, MakeMessageId(Input, KeyboardEvent), flags,
-		                              (void*)(size_t)code);
+	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+	if (!pc)
+		return TRUE;
 
-	return TRUE;
+	BOOL rc = TRUE;
+	if (pf_modules_run_filter(pc->pdata->module, FILTER_TYPE_KEYBOARD, pc->pdata, &event))
+		rc = pf_client_post_message(pc, MakeMessageId(Input, KeyboardEvent), flags,
+		                            (void*)(size_t)code);
+	proxy_data_return_client_context(pc->pdata, pc);
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD
@@ -103,10 +104,6 @@ static BOOL pf_server_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT
 	WINPR_ASSERT(ps);
 	WINPR_ASSERT(ps->pdata);
 
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
-	if (!pc)
-		return TRUE;
-
 	const proxyConfig* config = ps->pdata->config;
 	WINPR_ASSERT(config);
 
@@ -115,10 +112,17 @@ static BOOL pf_server_unicode_keyboard_event(rdpInput* input, UINT16 flags, UINT
 
 	event.flags = flags;
 	event.code = code;
+
+	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+	if (!pc)
+		return TRUE;
+
+	BOOL rc = TRUE;
 	if (pf_modules_run_filter(pc->pdata->module, FILTER_TYPE_UNICODE, pc->pdata, &event))
-		return pf_client_post_message(pc, MakeMessageId(Input, UnicodeKeyboardEvent), flags,
-		                              (void*)(size_t)code);
-	return TRUE;
+		rc = pf_client_post_message(pc, MakeMessageId(Input, UnicodeKeyboardEvent), flags,
+		                            (void*)(size_t)code);
+	proxy_data_return_client_context(pc->pdata, pc);
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD
@@ -131,10 +135,6 @@ static BOOL pf_server_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT1
 	WINPR_ASSERT(ps);
 	WINPR_ASSERT(ps->pdata);
 
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
-	if (!pc)
-		return TRUE;
-
 	const proxyConfig* config = ps->pdata->config;
 	WINPR_ASSERT(config);
 
@@ -145,11 +145,16 @@ static BOOL pf_server_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT1
 	event.x = x;
 	event.y = y;
 
-	if (pf_modules_run_filter(pc->pdata->module, FILTER_TYPE_MOUSE, pc->pdata, &event))
-		return pf_client_post_message(pc, MakeMessageId(Input, MouseEvent), flags,
-		                              (void*)(size_t)(((UINT32)x << 16) | y));
+	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+	if (!pc)
+		return TRUE;
 
-	return TRUE;
+	BOOL rc = TRUE;
+	if (pf_modules_run_filter(pc->pdata->module, FILTER_TYPE_MOUSE, pc->pdata, &event))
+		rc = pf_client_post_message(pc, MakeMessageId(Input, MouseEvent), flags,
+		                            (void*)(size_t)(((UINT32)x << 16) | y));
+	proxy_data_return_client_context(pc->pdata, pc);
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD
@@ -163,10 +168,6 @@ static BOOL pf_server_extended_mouse_event(rdpInput* input, UINT16 flags, UINT16
 	WINPR_ASSERT(ps);
 	WINPR_ASSERT(ps->pdata);
 
-	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
-	if (!pc)
-		return TRUE;
-
 	const proxyConfig* config = ps->pdata->config;
 	WINPR_ASSERT(config);
 
@@ -176,10 +177,18 @@ static BOOL pf_server_extended_mouse_event(rdpInput* input, UINT16 flags, UINT16
 	event.flags = flags;
 	event.x = x;
 	event.y = y;
+
+	pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+	if (!pc)
+		return TRUE;
+
+	BOOL rc = TRUE;
 	if (pf_modules_run_filter(pc->pdata->module, FILTER_TYPE_MOUSE_EX, pc->pdata, &event))
-		return pf_client_post_message(pc, MakeMessageId(Input, ExtendedMouseEvent), flags,
-		                              (void*)(size_t)(((UINT32)x << 16) | y));
-	return TRUE;
+		rc = pf_client_post_message(pc, MakeMessageId(Input, ExtendedMouseEvent), flags,
+		                            (void*)(size_t)(((UINT32)x << 16) | y));
+
+	proxy_data_return_client_context(ps->pdata, pc);
+	return rc;
 }
 
 BOOL pf_client_process_input_message(pClientContext* pc, const wMessage* msg)

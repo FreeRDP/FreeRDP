@@ -718,6 +718,12 @@ WINPR_ATTR_NODISCARD static BOOL s_update_read_pointer_large(wStream* s,
 		goto fail;
 
 	Stream_Read_UINT16(s, pointer->xorBpp);
+	if ((pointer->xorBpp < 1) || (pointer->xorBpp > 32))
+	{
+		WLog_ERR(TAG, "invalid xorBpp %" PRIu32 "", pointer->xorBpp);
+		goto fail;
+	}
+
 	Stream_Read_UINT16(s, pointer->cacheIndex); /* cacheIndex (2 bytes) */
 	Stream_Read_UINT16(s, pointer->hotSpotX);   /* hotSpot.xPos (2 bytes) */
 	Stream_Read_UINT16(s, pointer->hotSpotY);   /* hotSpot.yPos (2 bytes) */
@@ -1127,8 +1133,12 @@ void update_reset_state(rdpUpdate* update)
 		altsec->switch_surface.bitmapId = SCREEN_BITMAP_SURFACE;
 		if (altsec->common.SwitchSurface)
 		{
+			/* Not within BeginPaint/EndPaint here: take the update lock like a switch surface
+			 * order does, a channel thread might be replacing the primary surface (resize) */
+			rdp_update_lock(update);
 			if (!altsec->common.SwitchSurface(update->context, &(altsec->switch_surface)))
 				WLog_Print(up->log, WLOG_WARN, "altsec->common.SwitchSurface failed");
+			rdp_update_unlock(update);
 		}
 	}
 }
@@ -1154,8 +1164,12 @@ BOOL update_post_connect(rdpUpdate* update)
 	}
 
 	altsec->switch_surface.bitmapId = SCREEN_BITMAP_SURFACE;
+
+	/* Channel threads are already running, see update_reset_state */
+	rdp_update_lock(update);
 	const BOOL rc = IFCALLRESULT(TRUE, update->altsec->SwitchSurface, update->context,
 	                             &(altsec->switch_surface));
+	rdp_update_unlock(update);
 	up->initialState = FALSE;
 	return rc;
 }
@@ -2726,14 +2740,15 @@ WINPR_ATTR_NODISCARD static BOOL update_send_set_keyboard_ime_status(rdpContext*
 	                         sec_flags);
 }
 
-WINPR_ATTR_NODISCARD static UINT16
+WINPR_ATTR_NODISCARD static BOOL
 update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
-                                        const WINDOW_STATE_ORDER* stateOrder)
+                                        const WINDOW_STATE_ORDER* stateOrder, UINT16* pOrderSize)
 {
 	size_t orderSize = 11;
 
 	WINPR_ASSERT(orderInfo);
 	WINPR_ASSERT(stateOrder);
+	WINPR_ASSERT(pOrderSize);
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_OWNER) != 0)
 		orderSize += 4;
@@ -2776,6 +2791,9 @@ update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_WND_RECTS) != 0)
 	{
+		if (stateOrder->numWindowRects > (UINT16_MAX - 2) / sizeof(RECTANGLE_16))
+			return FALSE;
+
 		const size_t len = 2ULL + stateOrder->numWindowRects * sizeof(RECTANGLE_16);
 		orderSize += len;
 	}
@@ -2785,6 +2803,8 @@ update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_VISIBILITY) != 0)
 	{
+		if (stateOrder->numVisibilityRects > (UINT16_MAX - 2) / sizeof(RECTANGLE_16))
+			return FALSE;
 
 		const size_t len = 2ULL + stateOrder->numVisibilityRects * sizeof(RECTANGLE_16);
 		orderSize += len;
@@ -2805,7 +2825,11 @@ update_calculate_new_or_existing_window(const WINDOW_ORDER_INFO* orderInfo,
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_APPBAR_EDGE) != 0)
 		orderSize += 1;
 
-	return WINPR_ASSERTING_INT_CAST(uint16_t, orderSize);
+	if (orderSize > UINT16_MAX)
+		return FALSE;
+
+	*pOrderSize = WINPR_ASSERTING_INT_CAST(uint16_t, orderSize);
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD static BOOL
@@ -2938,7 +2962,9 @@ update_send_new_or_existing_window(rdpContext* context, const WINDOW_ORDER_INFO*
                                    const WINDOW_STATE_ORDER* stateOrder)
 {
 	BYTE controlFlags = ORDER_SECONDARY | (ORDER_TYPE_WINDOW << 2);
-	UINT16 orderSize = update_calculate_new_or_existing_window(orderInfo, stateOrder);
+	UINT16 orderSize = 0;
+	if (!update_calculate_new_or_existing_window(orderInfo, stateOrder, &orderSize))
+		return FALSE;
 
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(orderInfo);
@@ -3004,6 +3030,8 @@ update_calculate_window_icon_order(WINPR_ATTR_UNUSED const WINDOW_ORDER_INFO* or
 
 	if (iconInfo->cbBitsMask > 1ul * UINT16_MAX - orderSize)
 		return FALSE;
+
+	orderSize += iconInfo->cbBitsMask;
 
 	if (iconInfo->bpp <= 8)
 	{
@@ -3158,49 +3186,56 @@ WINPR_ATTR_NODISCARD static BOOL update_send_window_delete(rdpContext* context,
 	return TRUE;
 }
 
-WINPR_ATTR_NODISCARD static UINT16 update_calculate_new_or_existing_notification_icons_order(
-    const WINDOW_ORDER_INFO* orderInfo, const NOTIFY_ICON_STATE_ORDER* iconStateOrder)
+WINPR_ATTR_NODISCARD static BOOL update_calculate_new_or_existing_notification_icons_order(
+    const WINDOW_ORDER_INFO* orderInfo, const NOTIFY_ICON_STATE_ORDER* iconStateOrder,
+    UINT16* pOrderSize)
 {
-	UINT16 orderSize = 15;
+	WINPR_ASSERT(pOrderSize);
+	*pOrderSize = 0;
+
+	UINT64 orderSize = 15ull;
 
 	WINPR_ASSERT(orderInfo);
 	WINPR_ASSERT(iconStateOrder);
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_VERSION) != 0)
-		orderSize += 4;
+		orderSize += 4ull;
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_TIP) != 0)
 	{
-		orderSize += 2 + iconStateOrder->toolTip.length;
+		orderSize += 2ull + iconStateOrder->toolTip.length;
 	}
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_INFO_TIP) != 0)
 	{
 		NOTIFY_ICON_INFOTIP infoTip = iconStateOrder->infoTip;
-		orderSize += 12 + infoTip.text.length + infoTip.title.length;
+		orderSize += 12ull + infoTip.text.length + infoTip.title.length;
 	}
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_FIELD_NOTIFY_STATE) != 0)
 	{
-		orderSize += 4;
+		orderSize += 4ull;
 	}
 
 	if ((orderInfo->fieldFlags & WINDOW_ORDER_ICON) != 0)
 	{
 		ICON_INFO iconInfo = iconStateOrder->icon;
-		orderSize += 12;
+		orderSize += 12ull;
 
-		if (iconInfo.bpp <= 8)
-			orderSize += 2 + iconInfo.cbColorTable;
+		if (iconInfo.bpp <= 8ull)
+			orderSize += 2ull + iconInfo.cbColorTable;
 
-		orderSize += iconInfo.cbBitsMask + iconInfo.cbBitsColor;
+		orderSize += 1ull * iconInfo.cbBitsMask + iconInfo.cbBitsColor;
 	}
 	else if ((orderInfo->fieldFlags & WINDOW_ORDER_CACHED_ICON) != 0)
 	{
-		orderSize += 3;
+		orderSize += 3ull;
 	}
 
-	return orderSize;
+	if (orderSize > UINT16_MAX)
+		return FALSE;
+	*pOrderSize = WINPR_ASSERTING_INT_CAST(UINT16, orderSize);
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD static BOOL update_send_new_or_existing_order_icon(const ICON_INFO* iconInfo,
@@ -3257,8 +3292,11 @@ update_send_new_or_existing_notification_icons(rdpContext* context,
 {
 	BYTE controlFlags = ORDER_SECONDARY | (ORDER_TYPE_WINDOW << 2);
 	BOOL versionFieldPresent = FALSE;
-	const UINT16 orderSize =
-	    update_calculate_new_or_existing_notification_icons_order(orderInfo, iconStateOrder);
+	UINT16 orderSize = 0;
+
+	if (!update_calculate_new_or_existing_notification_icons_order(orderInfo, iconStateOrder,
+	                                                               &orderSize))
+		return FALSE;
 
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(orderInfo);

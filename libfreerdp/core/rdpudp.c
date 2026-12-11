@@ -106,6 +106,16 @@ typedef enum WINPR_C23_ENUM_TYPE(uint8_t)
  * can exceed MTU by 28 bytes. */
 #define RDPUDP_MAX_CHUNK 2048
 
+/* Total bytes chunks buffered behind a gap may occupy in the receive slots. Received
+ * datagrams are not bounded by the MTU - Windows servers send chunks larger than the
+ * negotiated MTU during the TLS handshake, and the spec gives no real upper bound - so
+ * a per-chunk limit cannot be derived from it. Bounding the total instead caps receive
+ * buffering at window × MTU (~38 MiB) no matter the datagram sizes, while chunks of any
+ * size are still delivered as long as little is buffered. Chunks that would exceed the
+ * budget are dropped as if lost: they are not acknowledged, so the peer sends them again,
+ * by which time the gap that caused the buffering may have closed. */
+#define RDPUDP_RECEIVE_BUDGET ((size_t)RDPUDP_RECEIVE_REACH * RDPUDP_MTU)
+
 /* Server: number of chunks buffered past a gap until rdpudp_set_peer_verified(). This
  * bounds the number of chunks a sender who knows the cookie hash but is not yet
  * proven can make the server buffer. Since the client only sends the TLS handshake
@@ -279,9 +289,12 @@ typedef enum WINPR_C23_ENUM_TYPE(uint8_t)
  * Windows moves at most ~2500 per second. */
 #define RDPUDP2_STALE_AOA_REACH 16384
 
-/* Server: Limits the distance between the newest data sequence number and the oldest one in
+/* Limits the distance between the newest data sequence number and the oldest one in
  * flight, including resends. [MS-RDPEUDP2] 3.1.1.1.3 limits the active range to 32767, as
- * exceeding half the space causes serial arithmetic to treat AckOfAcks as a number ahead. */
+ * exceeding half the space causes serial arithmetic to treat AckOfAcks as a number ahead.
+ * A client stops sending new data here as well (span_has_room): its window only counts the
+ * datagrams in flight, and a server that acknowledges all but the oldest one would lead the
+ * sequence numbers once around the space, back onto that datagram (see send_base_advance). */
 #define RDPUDP2_MAX_RESEND_SPAN (RDPUDP_RECEIVE_REACH - 1)
 
 /* [MS-RDPEUDP2] 3.1.5.1.3: the peer resends a lost chunk under a new data sequence number, and
@@ -410,6 +423,7 @@ struct rdp_udp
 	BOOL receivedData;
 	rdpudp_slot slots[RDPUDP_RECEIVE_SLOTS];
 	size_t buffered;
+	size_t bufferedBytes; /* total bytes held in the slots, bounded by RDPUDP_RECEIVE_BUDGET */
 	UINT64 lastDelivery;
 	UINT64 bufferingSince;
 
@@ -1498,8 +1512,9 @@ static BOOL send_chunk_now(rdpUdp* udp, BYTE* data, size_t length)
 	return rdpudp_transmit(udp, p);
 }
 
-/* Check if another datagram can be sent without exceeding RDPUDP2_MAX_SPAN from the
- * oldest unacked packet, and without taking the index entry of one still in flight. */
+/* Check if another datagram can be sent without exceeding RDPUDP2_MAX_SPAN (a client:
+ * RDPUDP2_MAX_RESEND_SPAN) from the oldest unacked packet, and without taking the index entry
+ * of one still in flight. Versions 1 and 2 have 32 bit numbers, the index entry bounds them. */
 WINPR_ATTR_NODISCARD
 static BOOL span_has_room(const rdpUdp* udp)
 {
@@ -1508,10 +1523,11 @@ static BOOL span_has_room(const rdpUdp* udp)
 		return TRUE;
 	if (udp->pendingIndex[next_send_seq(udp) & 0xFFFF] != 0)
 		return FALSE;
-	if (!udp->server)
+	if (udp->version != RDPUDP_PROTOCOL_VERSION_3)
 		return TRUE;
 	const UINT16 base = WINPR_ASSERTING_INT_CAST(UINT16, sender_base(udp));
-	return seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded), base) < RDPUDP2_MAX_SPAN;
+	const UINT16 limit = udp->server ? RDPUDP2_MAX_SPAN : RDPUDP2_MAX_RESEND_SPAN;
+	return seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded), base) < limit;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1902,6 +1918,7 @@ static BOOL store_slot(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t length)
 	{
 		if (slot->seq == seq)
 			return TRUE; /* duplicate */
+		udp->bufferedBytes -= slot->length;
 		slot_clear(slot);
 		udp->buffered--;
 	}
@@ -1915,6 +1932,7 @@ static BOOL store_slot(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t length)
 		memcpy(slot->data, data, length);
 	}
 	slot->length = length;
+	udp->bufferedBytes += length;
 	slot->seq = seq;
 	slot->present = TRUE;
 	if (udp->buffered++ == 0)
@@ -1952,6 +1970,14 @@ static BOOL v1_receive_source(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t 
 	if (seq32_after(seq, udp->recvHighest))
 		udp->recvHighest = seq;
 
+	/* Chunks behind a gap are bounded by the receive budget in total bytes, as the MTU
+	 * does not bound the size of received datagrams. Beyond the budget a chunk is dropped
+	 * as if lost: the ACK vector is built from the slots, so it is reported missing and
+	 * sent again. The chunk next in line is exempt - it is handed up in the same pass,
+	 * and delivering it is what drains the slots again. */
+	if ((seq != udp->recvNext) && (udp->bufferedBytes + length > RDPUDP_RECEIVE_BUDGET))
+		return TRUE;
+
 	if (!store_slot(udp, seq, data, length))
 		return FALSE;
 
@@ -1965,6 +1991,7 @@ static BOOL v1_receive_source(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t 
 		slot->data = nullptr;
 		slot->present = FALSE;
 		udp->buffered--;
+		udp->bufferedBytes -= chunkLength;
 		udp->recvNext++;
 		const BOOL rc = deliver(udp, chunk, chunkLength);
 		free(chunk);
@@ -2362,6 +2389,7 @@ static BOOL v3_deliver_ready(rdpUdp* udp)
 		slot->data = nullptr;
 		slot->present = FALSE;
 		udp->buffered--;
+		udp->bufferedBytes -= chunkLength;
 		udp->v3NextChannel = channel_seq_next(udp->v3NextChannel);
 		const BOOL rc = deliver(udp, chunk, chunkLength);
 		free(chunk);
@@ -2634,6 +2662,23 @@ static BOOL v3_process_datagram(rdpUdp* udp, BYTE* data, size_t length)
 		const UINT16 chunkAhead = seq16_diff(channelSeq, udp->v3NextChannel);
 		if ((chunkAhead >= udp->chunkReach) && (chunkAhead < 0x8000))
 			return TRUE;
+
+		/* Chunks buffered behind a gap are bounded by the receive budget in total bytes, as
+		 * the MTU does not bound the size of received datagrams: Windows servers send chunks
+		 * larger than the negotiated MTU during the TLS handshake. A chunk beyond the budget
+		 * is dropped as if lost - it is not marked received, so the peer sends it again, and
+		 * the gap that caused the buffering may have closed by then. The chunk next in line
+		 * is exempt: it is handed up in the same pass, and delivering it is what drains the
+		 * slots again. Without the bound, datagrams of up to 64 KiB buffered across the whole
+		 * window would amount to ~2 GiB per connection. */
+		if ((chunkAhead != 0) && (chunkAhead < udp->chunkReach) &&
+		    (udp->bufferedBytes + Stream_GetRemainingLength(s) > RDPUDP_RECEIVE_BUDGET))
+		{
+			WLog_Print(udp->log, WLOG_DEBUG,
+			           "dropping a chunk of %" PRIuz " bytes beyond the receive budget",
+			           Stream_GetRemainingLength(s));
+			return TRUE;
+		}
 	}
 
 	if (!behind)
@@ -2921,7 +2966,7 @@ static BOOL run_timers(rdpUdp* udp)
 		/* Resends use new sequence numbers. If the gap between the newest and oldest in-flight
 		 * packets reaches the limit, the oldest is resent first to advance sendBase; others
 		 * are handled in the next scan, which occurs immediately. */
-		if (udp->server && v3 && (p->seq != udp->sendBase) &&
+		if (v3 && (p->seq != udp->sendBase) &&
 		    (seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded),
 		                WINPR_ASSERTING_INT_CAST(UINT16, udp->sendBase)) >=
 		     RDPUDP2_MAX_RESEND_SPAN))

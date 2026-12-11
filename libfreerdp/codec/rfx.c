@@ -1170,6 +1170,27 @@ static BOOL rect_is_valid(const RFX_RECT* rect, UINT32 left, UINT32 top,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL tile_is_valid(const RFX_TILE* tile, UINT32 left, UINT32 top)
+{
+	if (!tile)
+	{
+		WLog_ERR(TAG, "tile=NULL");
+		return FALSE;
+	}
+	if (left > UINT16_MAX - 1u * tile->x)
+	{
+		WLog_ERR(TAG, "left(%" PRIu32 ") + tile->x(%" PRIu16 ") > %d", left, tile->x, UINT16_MAX);
+		return FALSE;
+	}
+	if (top > UINT16_MAX - 1u * tile->y)
+	{
+		WLog_ERR(TAG, "top(%" PRIu32 ") + tile->y(%" PRIu16 ") > %d", top, tile->y, UINT16_MAX);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 BOOL rfx_process_message(RFX_CONTEXT* WINPR_RESTRICT context, const BYTE* WINPR_RESTRICT data,
                          UINT32 length, UINT32 left, UINT32 top, BYTE* WINPR_RESTRICT dst,
                          UINT32 dstFormat, UINT32 dstStride, UINT32 dstHeight,
@@ -1390,7 +1411,7 @@ BOOL rfx_process_message(RFX_CONTEXT* WINPR_RESTRICT context, const BYTE* WINPR_
 			RECTANGLE_16 updateRect = WINPR_C_ARRAY_INIT;
 			const RFX_TILE* tile = rfx_message_get_tile(message, i);
 
-			if ((1ul * left + tile->x > UINT16_MAX - 64) || (1ul * top + tile->y > UINT16_MAX - 64))
+			if (!tile_is_valid(tile, left, top))
 			{
 				region16_uninit(&updateRegion);
 				region16_uninit(&clippingRects);
@@ -1667,8 +1688,10 @@ static inline BOOL rfx_write_tile(wStream* WINPR_RESTRICT s, const RFX_TILE* WIN
 
 struct S_RFX_TILE_COMPOSE_WORK_PARAM
 {
-	RFX_TILE* tile;
 	RFX_CONTEXT* context;
+	RFX_MESSAGE* message;
+	size_t start;
+	size_t end;
 };
 
 static inline void CALLBACK
@@ -1679,9 +1702,20 @@ rfx_compose_message_tile_work_callback(WINPR_ATTR_UNUSED PTP_CALLBACK_INSTANCE i
 	WINPR_ASSERT(param);
 	WINPR_ASSERT(param->context);
 	WINPR_ASSERT(param->context->priv);
+	WINPR_ASSERT(param->message);
+	WINPR_ASSERT(param->message->tiles);
+	WINPR_ASSERT(param->start <= param->end);
 
-	if (!rfx_encode_rgb(param->context, param->tile))
-		WLog_Print(param->context->priv->log, WLOG_ERROR, "rfx_encode_rgb failed");
+	for (size_t i = param->start; i < param->end; i++)
+	{
+		RFX_TILE* tile = param->message->tiles[i];
+		WINPR_ASSERT(tile);
+		if (!tile)
+			continue;
+
+		if (!rfx_encode_rgb(param->context, tile))
+			WLog_Print(param->context->priv->log, WLOG_ERROR, "rfx_encode_rgb failed");
+	}
 }
 
 static inline BOOL computeRegion(const RFX_RECT* WINPR_RESTRICT rects, size_t numRects,
@@ -1709,7 +1743,22 @@ static inline BOOL computeRegion(const RFX_RECT* WINPR_RESTRICT rects, size_t nu
 
 #define TILE_NO(v) ((v) / 64)
 
-static inline BOOL setupWorkers(RFX_CONTEXT* WINPR_RESTRICT context, size_t nbTiles)
+/* Keep several ranges per worker: RLGR runtime depends on tile content and the WinPR fallback
+ * threadpool may have fewer threads than logical CPUs. */
+#define RFX_ENCODE_WORK_ITEMS_PER_CPU 4
+
+static inline size_t rfx_encode_work_item_count(size_t numTiles)
+{
+	SYSTEM_INFO sysinfo = WINPR_C_ARRAY_INIT;
+	GetNativeSystemInfo(&sysinfo);
+
+	size_t count = sysinfo.dwNumberOfProcessors;
+	if (count < 1)
+		count = 1;
+	return MIN(numTiles, count * RFX_ENCODE_WORK_ITEMS_PER_CPU);
+}
+
+static inline BOOL setupWorkers(RFX_CONTEXT* WINPR_RESTRICT context, size_t workCount)
 {
 	WINPR_ASSERT(context);
 
@@ -1721,16 +1770,44 @@ static inline BOOL setupWorkers(RFX_CONTEXT* WINPR_RESTRICT context, size_t nbTi
 	if (!context->priv->UseThreads)
 		return TRUE;
 
-	if (!(pmem = winpr_aligned_recalloc((void*)priv->workObjects, nbTiles, sizeof(PTP_WORK), 32)))
+	if (!(pmem = winpr_aligned_recalloc((void*)priv->workObjects, workCount, sizeof(PTP_WORK), 32)))
 		return FALSE;
 
 	priv->workObjects = (PTP_WORK*)pmem;
 
-	if (!(pmem = winpr_aligned_recalloc(priv->tileWorkParams, nbTiles,
+	if (!(pmem = winpr_aligned_recalloc(priv->tileWorkParams, workCount,
 	                                    sizeof(RFX_TILE_COMPOSE_WORK_PARAM), 32)))
 		return FALSE;
 
 	priv->tileWorkParams = (RFX_TILE_COMPOSE_WORK_PARAM*)pmem;
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static inline BOOL rfx_encode_submit_tile_work(RFX_CONTEXT* WINPR_RESTRICT context,
+                                               RFX_MESSAGE* WINPR_RESTRICT message, size_t index,
+                                               size_t start, size_t end)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->priv);
+	WINPR_ASSERT(message);
+	WINPR_ASSERT(start < end);
+
+	RFX_TILE_COMPOSE_WORK_PARAM* param = &context->priv->tileWorkParams[index];
+	param->context = context;
+	param->message = message;
+	param->start = start;
+	param->end = end;
+
+	context->priv->workObjects[index] =
+	    CreateThreadpoolWork(rfx_compose_message_tile_work_callback, (void*)param, nullptr);
+	if (!context->priv->workObjects[index])
+	{
+		WLog_Print(context->priv->log, WLOG_ERROR, "CreateThreadpoolWork failed.");
+		return FALSE;
+	}
+
+	SubmitThreadpoolWork(context->priv->workObjects[index]);
 	return TRUE;
 }
 
@@ -1754,7 +1831,11 @@ RFX_MESSAGE* rfx_encode_message(RFX_CONTEXT* WINPR_RESTRICT context,
 	const UINT32 scanline = (UINT32)s;
 	RFX_MESSAGE* message = nullptr;
 	PTP_WORK* workObject = nullptr;
-	RFX_TILE_COMPOSE_WORK_PARAM* workParam = nullptr;
+	size_t workCount = 0;
+	size_t batchSize = 0;
+	size_t batchStart = 0;
+	size_t submitted = 0;
+	UINT32 maxNbTiles = 0;
 	BOOL success = FALSE;
 	REGION16 rectsRegion = WINPR_C_ARRAY_INIT;
 	REGION16 tilesRegion = WINPR_C_ARRAY_INIT;
@@ -1809,19 +1890,18 @@ RFX_MESSAGE* rfx_encode_message(RFX_CONTEXT* WINPR_RESTRICT context,
 			WINPR_ASSERT((INT32)extents->bottom - extents->top > 0);
 			const UINT32 maxTilesX = 1 + TILE_NO(extents->right - 1) - TILE_NO(extents->left);
 			const UINT32 maxTilesY = 1 + TILE_NO(extents->bottom - 1) - TILE_NO(extents->top);
-			const UINT32 maxNbTiles = maxTilesX * maxTilesY;
+			maxNbTiles = maxTilesX * maxTilesY;
 
 			if (!rfx_ensure_tiles(message, maxNbTiles))
 				goto skip_encoding_loop;
 
-			if (!setupWorkers(context, maxNbTiles))
-				goto skip_encoding_loop;
-		}
-
-		if (context->priv->UseThreads)
-		{
-			workObject = context->priv->workObjects;
-			workParam = context->priv->tileWorkParams;
+			if (context->priv->UseThreads)
+			{
+				workCount = rfx_encode_work_item_count(maxNbTiles);
+				batchSize = (maxNbTiles + workCount - 1) / workCount;
+				if (!setupWorkers(context, workCount))
+					goto skip_encoding_loop;
+			}
 		}
 
 		{
@@ -1923,19 +2003,15 @@ RFX_MESSAGE* rfx_encode_message(RFX_CONTEXT* WINPR_RESTRICT context,
 
 						if (context->priv->UseThreads)
 						{
-							workParam->context = context;
-							workParam->tile = tile;
-
-							if (!(*workObject =
-							          CreateThreadpoolWork(rfx_compose_message_tile_work_callback,
-							                               (void*)workParam, nullptr)))
+							if (message->numTiles - batchStart == batchSize)
 							{
-								goto skip_encoding_loop;
+								const size_t end = message->numTiles;
+								if (!rfx_encode_submit_tile_work(context, message, submitted,
+								                                 batchStart, end))
+									goto skip_encoding_loop;
+								batchStart = end;
+								submitted++;
 							}
-
-							SubmitThreadpoolWork(*workObject);
-							workObject++;
-							workParam++;
 						}
 						else
 						{
@@ -1951,28 +2027,39 @@ RFX_MESSAGE* rfx_encode_message(RFX_CONTEXT* WINPR_RESTRICT context,
 		}
 	}
 
+	if (context->priv->UseThreads && (batchStart < message->numTiles))
+	{
+		if (!rfx_encode_submit_tile_work(context, message, submitted, batchStart,
+		                                 message->numTiles))
+			goto skip_encoding_loop;
+		submitted++;
+	}
+
 	success = TRUE;
 skip_encoding_loop:
 
 	/* when using threads ensure all computations are done */
+	if (context->priv->UseThreads)
+	{
+		workObject = context->priv->workObjects;
+		for (size_t i = 0; i < submitted; i++)
+		{
+			if (*workObject)
+			{
+				WaitForThreadpoolWorkCallbacks(*workObject, FALSE);
+				CloseThreadpoolWork(*workObject);
+			}
+
+			workObject++;
+		}
+	}
+
 	if (success)
 	{
 		message->tilesDataSize = 0;
-		workObject = context->priv->workObjects;
 
 		for (UINT32 i = 0; i < message->numTiles; i++)
 		{
-			if (context->priv->UseThreads)
-			{
-				if (*workObject)
-				{
-					WaitForThreadpoolWorkCallbacks(*workObject, FALSE);
-					CloseThreadpoolWork(*workObject);
-				}
-
-				workObject++;
-			}
-
 			const RFX_TILE* tile = message->tiles[i];
 			const size_t tlen = rfx_tile_length(tile);
 			message->tilesDataSize += WINPR_ASSERTING_INT_CAST(uint32_t, tlen);
@@ -2114,6 +2201,7 @@ void rfx_message_list_free(RFX_MESSAGE_LIST* messages)
 		return;
 	for (size_t x = 0; x < messages->count; x++)
 		rfx_message_clear(messages->context, &messages->list[x]);
+	winpr_aligned_free(messages->list);
 	free(messages);
 }
 

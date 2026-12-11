@@ -316,11 +316,20 @@ static LRESULT CALLBACK hotplug_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 	rdpdrPlugin* rdpdr;
 	PDEV_BROADCAST_HDR lpdb = (PDEV_BROADCAST_HDR)lParam;
 	UINT error;
-	rdpdr = (rdpdrPlugin*)GetWindowLongPtr(hWnd, GWLP_USERDATA);
+
+	/* set before any message the window can get during CreateWindowExW */
+	if (Msg == WM_NCCREATE)
+	{
+		const CREATESTRUCTW* cs = (const CREATESTRUCTW*)lParam;
+		SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+	}
+	rdpdr = (rdpdrPlugin*)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
 
 	switch (Msg)
 	{
 		case WM_DEVICECHANGE:
+			if (!rdpdr)
+				break;
 			switch (wParam)
 			{
 				case DBT_DEVICEARRIVAL:
@@ -422,74 +431,144 @@ static LRESULT CALLBACK hotplug_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 	return DefWindowProc(hWnd, Msg, wParam, lParam);
 }
 
-static DWORD WINAPI drive_hotplug_thread_func(LPVOID arg)
+static const WCHAR hotplug_class_name[] = L"DRIVE_HOTPLUG";
+
+/* A window class is process wide, and a process may run several rdpdr channels at once (one
+ * per connection), one after the other or concurrently: the class is registered for the first
+ * hotplug window and unregistered once the last one is destroyed. */
+static INIT_ONCE hotplug_class_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION hotplug_class_lock;
+static size_t hotplug_class_refs = 0;
+
+static BOOL CALLBACK hotplug_class_lock_init(PINIT_ONCE once, PVOID param, PVOID* context)
 {
-	rdpdrPlugin* rdpdr;
-	WNDCLASSEX wnd_cls;
-	HWND hwnd;
-	MSG msg;
-	BOOL bRet;
-	DEV_BROADCAST_HANDLE NotificationFilter;
-	HDEVNOTIFY hDevNotify;
-	rdpdr = (rdpdrPlugin*)arg;
-	/* init windows class */
-	wnd_cls.cbSize = sizeof(WNDCLASSEX);
-	wnd_cls.style = CS_HREDRAW | CS_VREDRAW;
-	wnd_cls.lpfnWndProc = hotplug_proc;
-	wnd_cls.cbClsExtra = 0;
-	wnd_cls.cbWndExtra = 0;
-	wnd_cls.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
-	wnd_cls.hCursor = nullptr;
-	wnd_cls.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
-	wnd_cls.lpszMenuName = nullptr;
-	wnd_cls.lpszClassName = L"DRIVE_HOTPLUG";
-	wnd_cls.hInstance = nullptr;
-	wnd_cls.hIconSm = LoadIcon(nullptr, IDI_APPLICATION);
-	RegisterClassEx(&wnd_cls);
-	/* create window */
-	hwnd = CreateWindowEx(0, L"DRIVE_HOTPLUG", nullptr, 0, 0, 0, 0, 0, nullptr, nullptr, nullptr,
-	                      nullptr);
-	SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)rdpdr);
-	rdpdr->hotplug_wnd = hwnd;
-	/* register device interface to hwnd */
-	NotificationFilter.dbch_size = sizeof(DEV_BROADCAST_HANDLE);
-	NotificationFilter.dbch_devicetype = DBT_DEVTYP_HANDLE;
-	hDevNotify = RegisterDeviceNotification(hwnd, &NotificationFilter, DEVICE_NOTIFY_WINDOW_HANDLE);
+	WINPR_UNUSED(once);
+	WINPR_UNUSED(param);
+	WINPR_UNUSED(context);
 
-	/* message loop */
-	while ((bRet = GetMessage(&msg, 0, 0, 0)) != 0)
-	{
-		if (bRet == -1)
-		{
-			break;
-		}
-		else
-		{
-			TranslateMessage(&msg);
-			DispatchMessage(&msg);
-		}
-	}
-
-	UnregisterDeviceNotification(hDevNotify);
-	return CHANNEL_RC_OK;
+	InitializeCriticalSection(&hotplug_class_lock);
+	return TRUE;
 }
 
-/**
- * Function description
- *
- * @return 0 on success, otherwise a Win32 error code
- */
-static UINT drive_hotplug_thread_terminate(rdpdrPlugin* rdpdr)
+/* The class belongs to the module that holds hotplug_proc. With a NULL hInstance it would be
+ * registered for the executable, shared with any other module that uses the same name. */
+static HINSTANCE hotplug_module(void)
 {
-	UINT error = CHANNEL_RC_OK;
+	HMODULE module = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+	                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        hotplug_class_name, &module))
+		return nullptr;
+	return module;
+}
 
-	if (rdpdr->hotplug_wnd && !PostMessage(rdpdr->hotplug_wnd, WM_QUIT, 0, 0))
+WINPR_ATTR_NODISCARD
+static BOOL hotplug_class_acquire(rdpdrPlugin* rdpdr, HINSTANCE module)
+{
+	BOOL rc = TRUE;
+
+	if (!InitOnceExecuteOnce(&hotplug_class_once, hotplug_class_lock_init, nullptr, nullptr))
+		return FALSE;
+
+	EnterCriticalSection(&hotplug_class_lock);
+	if (hotplug_class_refs == 0)
 	{
-		error = GetLastError();
-		WLog_Print(rdpdr->log, WLOG_ERROR, "PostMessage failed with error %" PRIu32 "", error);
+		const WNDCLASSEXW wnd_cls = { .cbSize = sizeof(WNDCLASSEXW),
+			                          .style = CS_HREDRAW | CS_VREDRAW,
+			                          .lpfnWndProc = hotplug_proc,
+			                          .cbClsExtra = 0,
+			                          .cbWndExtra = 0,
+			                          .hIcon = LoadIcon(nullptr, IDI_APPLICATION),
+			                          .hCursor = nullptr,
+			                          .hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH),
+			                          .lpszMenuName = nullptr,
+			                          .lpszClassName = hotplug_class_name,
+			                          .hInstance = module,
+			                          .hIconSm = LoadIcon(nullptr, IDI_APPLICATION) };
+		if (RegisterClassExW(&wnd_cls) == 0)
+		{
+			const DWORD error = GetLastError();
+			if (error != ERROR_CLASS_ALREADY_EXISTS)
+			{
+				WLog_Print(rdpdr->log, WLOG_ERROR, "RegisterClassExW failed with %" PRIu32 "",
+				           (UINT32)error);
+				rc = FALSE;
+			}
+		}
+	}
+	if (rc)
+		hotplug_class_refs++;
+	LeaveCriticalSection(&hotplug_class_lock);
+	return rc;
+}
+
+/* only after a successful hotplug_class_acquire, which initialized the lock */
+static void hotplug_class_release(rdpdrPlugin* rdpdr, HINSTANCE module)
+{
+	EnterCriticalSection(&hotplug_class_lock);
+	WINPR_ASSERT(hotplug_class_refs > 0);
+	if (--hotplug_class_refs == 0)
+	{
+		if (!UnregisterClassW(hotplug_class_name, module))
+			WLog_Print(rdpdr->log, WLOG_WARN, "UnregisterClassW failed with %" PRIu32 "",
+			           (UINT32)GetLastError());
+	}
+	LeaveCriticalSection(&hotplug_class_lock);
+}
+
+static BOOL hotplug_stop_requested(rdpdrPlugin* rdpdr)
+{
+	return WaitForSingleObject(rdpdr->stopEvent, 0) == WAIT_OBJECT_0;
+}
+
+static DWORD WINAPI drive_hotplug_thread_func(LPVOID arg)
+{
+	rdpdrPlugin* rdpdr = (rdpdrPlugin*)arg;
+	WINPR_ASSERT(rdpdr);
+	WINPR_ASSERT(rdpdr->stopEvent);
+
+	/* The window must belong to this thread: Windows delivers a window's messages, the
+	 * WM_DEVICECHANGE volume broadcasts included, only to the thread that created it, and
+	 * only that thread can destroy it. It is a hidden top-level window rather than a
+	 * message-only one, as those do not receive broadcasts. */
+	HINSTANCE module = hotplug_module();
+	if (!hotplug_class_acquire(rdpdr, module))
+		return CHANNEL_RC_BAD_INIT_HANDLE;
+
+	/* rdpdr reaches hotplug_proc as the creation parameter, set at WM_NCCREATE */
+	HWND hwnd = CreateWindowExW(0, hotplug_class_name, nullptr, 0, 0, 0, 0, 0, nullptr, nullptr,
+	                            module, rdpdr);
+	if (!hwnd)
+	{
+		const DWORD error = GetLastError();
+		WLog_Print(rdpdr->log, WLOG_ERROR, "CreateWindowExW failed with %" PRIu32 "",
+		           (UINT32)error);
+		hotplug_class_release(rdpdr, module);
+		return error;
 	}
 
-	return error;
+	/* Pump this thread's messages until drive_hotplug_thread_terminate sets stopEvent. Waiting
+	 * on the event rather than for a WM_QUIT leaves no window for a stop that comes before the
+	 * window exists. The event is checked between messages as well: while messages keep
+	 * arriving, the wait reports them rather than the event, and terminate waits for us. */
+	while (!hotplug_stop_requested(rdpdr))
+	{
+		const DWORD status = MsgWaitForMultipleObjectsEx(1, &rdpdr->stopEvent, INFINITE,
+		                                                 QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		if (status != WAIT_OBJECT_0 + 1)
+			break;
+
+		MSG msg = WINPR_C_ARRAY_INIT;
+		while (!hotplug_stop_requested(rdpdr) && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+		{
+			TranslateMessage(&msg);
+			DispatchMessageW(&msg);
+		}
+	}
+
+	DestroyWindow(hwnd);
+	hotplug_class_release(rdpdr, module);
+	return CHANNEL_RC_OK;
 }
 
 #elif defined(__MACOSX__)
@@ -1098,7 +1177,7 @@ out:
 
 #endif
 
-#if !defined(_WIN32) && !defined(__IOS__)
+#if !defined(_UWP) && !defined(__IOS__)
 /**
  * Function description
  *
@@ -1112,10 +1191,8 @@ static UINT drive_hotplug_thread_terminate(rdpdrPlugin* rdpdr)
 
 	if (rdpdr->hotplugThread)
 	{
-#if !defined(_WIN32)
 		if (rdpdr->stopEvent)
 			(void)SetEvent(rdpdr->stopEvent);
-#endif
 
 		if (WaitForSingleObject(rdpdr->hotplugThread, INFINITE) == WAIT_FAILED)
 		{
@@ -1177,6 +1254,8 @@ static UINT rdpdr_add_devices(rdpdrPlugin* rdpdr)
 				 */
 				if (!rdpdr->hotplugThread)
 				{
+					/* set by the terminate of a previous connection of this channel */
+					(void)ResetEvent(rdpdr->stopEvent);
 					rdpdr->hotplugThread =
 					    CreateThread(nullptr, 0, drive_hotplug_thread_func, rdpdr, 0, nullptr);
 					if (!rdpdr->hotplugThread)
@@ -2182,6 +2261,8 @@ static DWORD WINAPI rdpdr_virtual_channel_client_thread(LPVOID arg)
 			setChannelError(rdpdr->rdpcontext, error,
 			                "rdpdr_virtual_channel_client_thread reported an error");
 
+		/* rdpdr_add_devices may have started the hotplug thread before it failed */
+		(void)drive_hotplug_thread_terminate(rdpdr);
 		ExitThread(error);
 		return error;
 	}
@@ -2354,13 +2435,11 @@ static UINT rdpdr_virtual_channel_event_disconnected(rdpdrPlugin* rdpdr)
 static void rdpdr_virtual_channel_event_terminated(rdpdrPlugin* rdpdr)
 {
 	WINPR_ASSERT(rdpdr);
-#if !defined(_WIN32)
 	if (rdpdr->stopEvent)
 	{
 		(void)CloseHandle(rdpdr->stopEvent);
 		rdpdr->stopEvent = nullptr;
 	}
-#endif
 	rdpdr->InitHandle = nullptr;
 	StreamPool_Free(rdpdr->pool);
 	free(rdpdr);
@@ -2408,12 +2487,10 @@ static UINT rdpdr_virtual_channel_event_initialized(rdpdrPlugin* rdpdr,
                                                     WINPR_ATTR_UNUSED UINT32 dataLength)
 {
 	WINPR_ASSERT(rdpdr);
-#if !defined(_WIN32)
 	WINPR_ASSERT(!rdpdr->stopEvent);
 	rdpdr->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 	if (!rdpdr->stopEvent)
 		return ERROR_INTERNAL_ERROR;
-#endif
 
 	rdpdr->context.handle = rdpdr;
 	rdpdr->context.RdpdrHotplugDevice = handle_hotplug;

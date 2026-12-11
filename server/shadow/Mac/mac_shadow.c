@@ -26,6 +26,7 @@
 #include <winpr/crt.h>
 #include <winpr/synch.h>
 #include <winpr/input.h>
+#include <winpr/interlocked.h>
 #include <winpr/sysinfo.h>
 
 #include <freerdp/server/server-common.h>
@@ -60,8 +61,23 @@
 #define MAC_SHADOW_CURSOR_QUIET_MS 500
 /* the largest cursor sent, in points */
 #define MAC_SHADOW_CURSOR_MAX 96
+/* how often to read the Accessibility pointer size again */
+#define MAC_SHADOW_CURSOR_SCALE_MS 1000
 /* how often the sound statistics are logged (debug level) */
 #define MAC_SHADOW_AUDIO_LOG_MS 5000
+
+/* FREERDP_SHADOW_MAC_RESIZE=1: the display shared takes the size of the client, in
+ * one of its own modes, and goes back to its mode when the last interactive client
+ * has left. Off by default: it changes what is on the screen of the Mac itself. */
+#define MAC_SHADOW_RESIZE_ENV "FREERDP_SHADOW_MAC_RESIZE"
+/* how long a client that connects waits for the display to take its size, so that
+ * it starts with that size instead of being resized right after */
+#define MAC_SHADOW_RESIZE_WAIT_MS 3000
+
+/* messages to the subsystem thread: a client size (wParam x lParam, the request
+ * number as context), and the display back to its own mode */
+#define MAC_SHADOW_MSG_CLIENT_SIZE 2001
+#define MAC_SHADOW_MSG_RESTORE_MODE 2002
 
 /* Two clicks closer than this, in time and in points, make a double click */
 #define MAC_SHADOW_CLICK_MS 500
@@ -938,8 +954,19 @@ static void mac_shadow_cursor_update(macShadowSubsystem* mac, UINT64 now)
 		return;
 	mac->cursorNext = now + MAC_SHADOW_CURSOR_MS;
 
+	/* the cursor is sent as large as the Mac shows it: a new size is a new shape */
+	if ((mac->cursorScale <= 0.0) || (now - mac->cursorScaleRead >= MAC_SHADOW_CURSOR_SCALE_MS))
+	{
+		const double scale = mac_cursor_scale();
+		if (fabs(scale - mac->cursorScale) > 0.001)
+			WLog_INFO(TAG, "pointer size %.2f: the cursor is sent at that size, at most %d points",
+			          scale, MAC_SHADOW_CURSOR_MAX);
+		mac->cursorScale = scale;
+		mac->cursorScaleRead = now;
+	}
+
 	macCursorImage image = WINPR_C_ARRAY_INIT;
-	if (mac_cursor_get(&image, MAC_SHADOW_CURSOR_MAX))
+	if (mac_cursor_get(&image, mac->cursorScale, MAC_SHADOW_CURSOR_MAX))
 	{
 		EnterCriticalSection(&mac->clientLock);
 		const BOOL resend = mac->cursorResend;
@@ -967,12 +994,238 @@ static BOOL mac_shadow_has_clients(macShadowSubsystem* mac)
 	return clients;
 }
 
-static void mac_shadow_subsystem_process_message(macShadowSubsystem* mac, wMessage* message)
+static void mac_shadow_check_displays(macShadowSubsystem* mac, UINT64 now, BOOL* lost);
+
+static BOOL mac_shadow_mode_hidpi(CGDisplayModeRef mode)
+{
+	return CGDisplayModeGetPixelWidth(mode) > CGDisplayModeGetWidth(mode);
+}
+
+static BOOL mac_shadow_mode_equal(CGDisplayModeRef a, CGDisplayModeRef b)
+{
+	if (!a || !b)
+		return FALSE;
+	return (CGDisplayModeGetIODisplayModeID(a) == CGDisplayModeGetIODisplayModeID(b)) &&
+	       (CGDisplayModeGetWidth(a) == CGDisplayModeGetWidth(b)) &&
+	       (CGDisplayModeGetHeight(a) == CGDisplayModeGetHeight(b)) &&
+	       (CGDisplayModeGetPixelWidth(a) == CGDisplayModeGetPixelWidth(b)) &&
+	       (CGDisplayModeGetPixelHeight(a) == CGDisplayModeGetPixelHeight(b));
+}
+
+/* Whether mode a suits a client of width x height points better than mode b: the
+ * same size, else the largest that fits in it, else the smallest; then HiDPI (drawn
+ * at twice the size and captured in points, so text stays smooth); then the refresh
+ * rate the display has now */
+static BOOL mac_shadow_mode_better(CGDisplayModeRef a, CGDisplayModeRef b, UINT32 width,
+                                   UINT32 height, double refresh)
+{
+	if (!b)
+		return TRUE;
+
+	const size_t aw = CGDisplayModeGetWidth(a);
+	const size_t ah = CGDisplayModeGetHeight(a);
+	const size_t bw = CGDisplayModeGetWidth(b);
+	const size_t bh = CGDisplayModeGetHeight(b);
+
+	const BOOL aExact = (aw == width) && (ah == height);
+	const BOOL bExact = (bw == width) && (bh == height);
+	if (aExact != bExact)
+		return aExact;
+
+	const BOOL aFits = (aw <= width) && (ah <= height);
+	const BOOL bFits = (bw <= width) && (bh <= height);
+	if (aFits != bFits)
+		return aFits;
+
+	const size_t aArea = aw * ah;
+	const size_t bArea = bw * bh;
+	if (aArea != bArea)
+		return aFits ? (aArea > bArea) : (aArea < bArea);
+
+	const BOOL aHiDPI = mac_shadow_mode_hidpi(a);
+	const BOOL bHiDPI = mac_shadow_mode_hidpi(b);
+	if (aHiDPI != bHiDPI)
+		return aHiDPI;
+
+	const BOOL aRefresh = fabs(CGDisplayModeGetRefreshRate(a) - refresh) < 0.5;
+	const BOOL bRefresh = fabs(CGDisplayModeGetRefreshRate(b) - refresh) < 0.5;
+	return aRefresh && !bRefresh;
+}
+
+/* the display's mode for a client of width x height points, retained; nullptr when
+ * the display has no mode for a desktop */
+static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 width, UINT32 height,
+                                            CGDisplayModeRef current)
+{
+	/* without this option the HiDPI modes are left out */
+	const void* keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
+	const void* values[] = { kCFBooleanTrue };
+	CFDictionaryRef options =
+	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
+	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, options);
+	if (options)
+		CFRelease(options);
+	if (!modes)
+		return nullptr;
+
+	const double refresh = current ? CGDisplayModeGetRefreshRate(current) : 0.0;
+	CGDisplayModeRef best = nullptr;
+	for (CFIndex x = 0; x < CFArrayGetCount(modes); x++)
+	{
+		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, x);
+		if (!CGDisplayModeIsUsableForDesktopGUI(mode))
+			continue;
+		if (mac_shadow_mode_better(mode, best, width, height, refresh))
+			best = mode;
+	}
+
+	if (best)
+		CGDisplayModeRetain(best);
+	CFRelease(modes);
+	return best;
+}
+
+/* The mode is set for this process only: the system sets the display's own mode
+ * again when the process ends, also when it crashes or is killed */
+static BOOL mac_shadow_mode_set(CGDirectDisplayID display, CGDisplayModeRef mode)
+{
+	CGDisplayConfigRef config = nullptr;
+	if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess)
+		return FALSE;
+
+	if (CGConfigureDisplayWithDisplayMode(config, display, mode, nullptr) != kCGErrorSuccess)
+	{
+		(void)CGCancelDisplayConfiguration(config);
+		return FALSE;
+	}
+	return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
+}
+
+/* Subsystem thread: the display shared takes the mode that suits a client of
+ * width x height points, and the surface and the clients its size */
+static void mac_shadow_mode_follow(macShadowSubsystem* mac, UINT32 width, UINT32 height, BOOL* lost)
+{
+	WINPR_ASSERT(mac);
+
+	const CGDirectDisplayID display = mac->display;
+	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
+	CGDisplayModeRef mode = mac_shadow_mode_for(display, width, height, current);
+	if (!current || !mode)
+	{
+		WLog_WARN(TAG, "display %" PRIu32 ": no mode for a %" PRIu32 "x%" PRIu32 " client", display,
+		          width, height);
+		goto out;
+	}
+
+	if (mac_shadow_mode_equal(mode, current))
+	{
+		WLog_DBG(TAG, "display %" PRIu32 ": %zux%zu already suits a %" PRIu32 "x%" PRIu32 " client",
+		         display, CGDisplayModeGetWidth(mode), CGDisplayModeGetHeight(mode), width, height);
+		goto out;
+	}
+
+	/* the display's own mode is the one it had before the first client changed it */
+	if (mac->originalMode && (mac->originalDisplay != display))
+	{
+		CGDisplayModeRelease(mac->originalMode);
+		mac->originalMode = nullptr;
+	}
+	if (!mac->originalMode)
+	{
+		mac->originalMode = CGDisplayModeRetain(current);
+		mac->originalDisplay = display;
+	}
+
+	if (!mac_shadow_mode_set(display, mode))
+	{
+		WLog_WARN(
+		    TAG,
+		    "display %" PRIu32 ": cannot switch to %zux%zu for a %" PRIu32 "x%" PRIu32 " client",
+		    display, CGDisplayModeGetWidth(mode), CGDisplayModeGetHeight(mode), width, height);
+		goto out;
+	}
+
+	WLog_INFO(
+	    TAG, "display %" PRIu32 ": %zux%zu%s for a %" PRIu32 "x%" PRIu32 " client (was %zux%zu%s)",
+	    display, CGDisplayModeGetWidth(mode), CGDisplayModeGetHeight(mode),
+	    mac_shadow_mode_hidpi(mode) ? " HiDPI" : "", width, height, CGDisplayModeGetWidth(current),
+	    CGDisplayModeGetHeight(current), mac_shadow_mode_hidpi(current) ? " HiDPI" : "");
+
+	if (mac->clientMode)
+		CGDisplayModeRelease(mac->clientMode);
+	mac->clientMode = CGDisplayModeRetain(mode);
+
+	/* the surface and the clients follow now, not with the next look at the displays */
+	mac->displaysChecked = 0;
+	mac_shadow_check_displays(mac, GetTickCount64(), lost);
+
+out:
+	if (mode)
+		CGDisplayModeRelease(mode);
+	if (current)
+		CGDisplayModeRelease(current);
+}
+
+/* Subsystem thread, or after it ended: the display gets its own mode again, unless
+ * someone else changed the mode set for the clients. lost is nullptr when the
+ * subsystem is stopping and the surface need not follow. */
+static void mac_shadow_mode_restore(macShadowSubsystem* mac, BOOL* lost)
+{
+	WINPR_ASSERT(mac);
+
+	if (!mac->originalMode)
+		return;
+
+	const CGDirectDisplayID display = mac->originalDisplay;
+	CGDisplayModeRef current = CGDisplayCopyDisplayMode(display);
+	if (!current)
+		WLog_DBG(TAG, "display %" PRIu32 " is gone: no mode to set again", display);
+	else if (!mac_shadow_mode_equal(current, mac->clientMode))
+		WLog_INFO(TAG, "display %" PRIu32 ": its mode was changed meanwhile: left at %zux%zu",
+		          display, CGDisplayModeGetWidth(current), CGDisplayModeGetHeight(current));
+	else if (!mac_shadow_mode_set(display, mac->originalMode))
+		WLog_WARN(TAG, "display %" PRIu32 ": cannot switch back to %zux%zu", display,
+		          CGDisplayModeGetWidth(mac->originalMode),
+		          CGDisplayModeGetHeight(mac->originalMode));
+	else
+		WLog_INFO(TAG, "display %" PRIu32 ": back to %zux%zu%s", display,
+		          CGDisplayModeGetWidth(mac->originalMode),
+		          CGDisplayModeGetHeight(mac->originalMode),
+		          mac_shadow_mode_hidpi(mac->originalMode) ? " HiDPI" : "");
+
+	if (current)
+		CGDisplayModeRelease(current);
+	CGDisplayModeRelease(mac->originalMode);
+	mac->originalMode = nullptr;
+	if (mac->clientMode)
+		CGDisplayModeRelease(mac->clientMode);
+	mac->clientMode = nullptr;
+
+	if (lost)
+	{
+		mac->displaysChecked = 0;
+		mac_shadow_check_displays(mac, GetTickCount64(), lost);
+	}
+}
+
+static void mac_shadow_subsystem_process_message(macShadowSubsystem* mac, wMessage* message,
+                                                 BOOL* lost)
 {
 	switch (message->id)
 	{
 		case SHADOW_MSG_IN_REFRESH_REQUEST_ID:
 			mac_shadow_refresh(mac);
+			break;
+
+		case MAC_SHADOW_MSG_CLIENT_SIZE:
+			mac_shadow_mode_follow(mac, (UINT32)(size_t)message->wParam,
+			                       (UINT32)(size_t)message->lParam, lost);
+			(void)InterlockedExchange(&mac->sizeHandled, (LONG)(size_t)message->context);
+			break;
+
+		case MAC_SHADOW_MSG_RESTORE_MODE:
+			mac_shadow_mode_restore(mac, lost);
 			break;
 
 		default:
@@ -1160,7 +1413,7 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 		{
 			if (message.id == WMQ_QUIT)
 				goto out;
-			mac_shadow_subsystem_process_message(mac, &message);
+			mac_shadow_subsystem_process_message(mac, &message, &lost);
 		}
 
 		if (WaitForSingleObject(mac->frameEvent, 0) == WAIT_OBJECT_0)
@@ -1173,6 +1426,33 @@ static DWORD WINAPI mac_shadow_subsystem_thread(LPVOID arg)
 out:
 	ExitThread(0);
 	return 0;
+}
+
+/* The clipboard hooks: mac_clipboard.m does the work on a queue of its own */
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_clipboard_offer(rdpShadowSubsystem* subsystem, const char* const* mimeTypes,
+                                       size_t count)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+	return mac_clipboard_offer(mac->clipboard, mimeTypes, count);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_clipboard_read(rdpShadowSubsystem* subsystem, const char* mimeType)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+	return mac_clipboard_read(mac->clipboard, mimeType);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_clipboard_provide(rdpShadowSubsystem* subsystem, UINT32 request,
+                                         const BYTE* data, size_t size)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+	return mac_clipboard_provide(mac->clipboard, request, data, size);
 }
 
 static BOOL mac_shadow_check_input_access(void)
@@ -1194,6 +1474,10 @@ static BOOL mac_shadow_check_input_access(void)
 		               "Accessibility, then start it again");
 	return trusted ? TRUE : FALSE;
 }
+
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_client_resize(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
+                                     UINT32 width, UINT32 height);
 
 WINPR_ATTR_NODISCARD
 static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
@@ -1241,6 +1525,26 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 
 	(void)mac_shadow_check_input_access();
 
+	{
+		/* on unless unset, empty or "0" */
+		// NOLINTNEXTLINE(concurrency-mt-unsafe)
+		const char* resize = getenv(MAC_SHADOW_RESIZE_ENV);
+		mac->resize = resize && (resize[0] != '\0') && (strcmp(resize, "0") != 0);
+		if (mac->resize && subsystem->server && subsystem->server->shareSubRect)
+		{
+			WLog_WARN(TAG, "%s: a part of the screen is shared, the display keeps its size",
+			          MAC_SHADOW_RESIZE_ENV);
+			mac->resize = FALSE;
+		}
+		if (mac->resize)
+		{
+			/* a client can also ask for another size later (Display Control) */
+			subsystem->ClientResize = mac_shadow_client_resize;
+			WLog_INFO(TAG, "the display takes the size of the client, and its own again when "
+			               "the last one has left");
+		}
+	}
+
 	const BOOL audio = mac_shadow_audio_init(mac);
 	if (!audio)
 		WLog_WARN(TAG, "sound: no format to offer: no sound");
@@ -1264,6 +1568,17 @@ static int mac_shadow_subsystem_init(rdpShadowSubsystem* subsystem)
 	if (!mac->capture)
 		return -1;
 
+	/* without it the rest works: the clients simply get no clipboard channel */
+	mac->clipboard = mac_clipboard_new(subsystem->server);
+	if (mac->clipboard)
+	{
+		subsystem->ClipboardOffer = mac_shadow_clipboard_offer;
+		subsystem->ClipboardRead = mac_shadow_clipboard_read;
+		subsystem->ClipboardProvide = mac_shadow_clipboard_provide;
+	}
+	else
+		WLog_WARN(TAG, "clipboard: cannot watch the pasteboard: no clipboard");
+
 	return 1;
 }
 
@@ -1273,8 +1588,17 @@ static int mac_shadow_subsystem_uninit(rdpShadowSubsystem* subsystem)
 	if (!mac)
 		return -1;
 
+	subsystem->ClipboardOffer = nullptr;
+	subsystem->ClipboardRead = nullptr;
+	subsystem->ClipboardProvide = nullptr;
+	mac_clipboard_free(mac->clipboard);
+	mac->clipboard = nullptr;
+
 	mac_capture_free(mac->capture);
 	mac->capture = nullptr;
+
+	/* the subsystem thread has ended (mac_shadow_subsystem_stop) */
+	mac_shadow_mode_restore(mac, nullptr);
 
 	EnterCriticalSection(&mac->frameLock);
 	if (mac->frame)
@@ -1304,17 +1628,103 @@ static int mac_shadow_subsystem_stop(rdpShadowSubsystem* subsystem)
 	}
 
 	mac_capture_stop(mac->capture);
+	/* the clients are about to go: the display gets its own mode again */
+	mac_shadow_mode_restore(mac, nullptr);
 	return 1;
+}
+
+/* asks the subsystem thread for the mode that suits a client of width x height
+ * points; @return the number of the request, 0 when it could not be asked */
+static LONG mac_shadow_request_size(macShadowSubsystem* mac, UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(mac);
+	WINPR_ASSERT(mac->common.MsgPipe);
+
+	const LONG request = InterlockedIncrement(&mac->sizeRequested);
+	if (!MessageQueue_Post(mac->common.MsgPipe->In, (void*)(size_t)request,
+	                       MAC_SHADOW_MSG_CLIENT_SIZE, (void*)(size_t)width, (void*)(size_t)height))
+	{
+		WLog_WARN(TAG, "cannot ask for a %" PRIu32 "x%" PRIu32 " display", width, height);
+		return 0;
+	}
+	return request;
+}
+
+/* The display takes the size the client connects with, before the client is
+ * activated, so that it does not get a desktop of the old size first; on a timeout
+ * it is resized once the display has switched */
+static void mac_shadow_follow_client(macShadowSubsystem* mac, rdpShadowClient* client)
+{
+	WINPR_ASSERT(mac);
+	WINPR_ASSERT(client);
+
+	const rdpSettings* settings = client->context.settings;
+	const UINT32 width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+	const UINT32 height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+	WLog_INFO(TAG, "a client connects with %" PRIu32 "x%" PRIu32, width, height);
+
+	const LONG request = mac_shadow_request_size(mac, width, height);
+	if (request == 0)
+		return;
+
+	const UINT64 end = GetTickCount64() + MAC_SHADOW_RESIZE_WAIT_MS;
+	while ((InterlockedCompareExchange(&mac->sizeHandled, 0, 0) < request) &&
+	       (GetTickCount64() < end))
+		Sleep(10);
+}
+
+/* The newest interactive client decides the size, as with Mutter's virtual monitor:
+ * an older one may be a laptop that was closed, and nothing tells the server for a
+ * while yet. Clients that may only watch never change it. */
+WINPR_ATTR_NODISCARD
+static BOOL mac_shadow_client_resize(rdpShadowSubsystem* subsystem, rdpShadowClient* client,
+                                     UINT32 width, UINT32 height)
+{
+	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
+	WINPR_ASSERT(mac);
+
+	EnterCriticalSection(&mac->clientLock);
+	const BOOL decides = (mac->sizeClient == client);
+	LeaveCriticalSection(&mac->clientLock);
+
+	if (!decides)
+	{
+		WLog_DBG(TAG, "%" PRIu32 "x%" PRIu32 " asked by a client that does not decide the size",
+		         width, height);
+		return TRUE;
+	}
+
+	WLog_INFO(TAG, "the client asks for %" PRIu32 "x%" PRIu32, width, height);
+	return mac_shadow_request_size(mac, width, height) != 0;
 }
 
 /* A connected client keeps the display awake: when it turns off there is
  * nothing left to capture. The first client also wakes it, if it slept. */
 WINPR_ATTR_NODISCARD
-static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem,
-                                      WINPR_ATTR_UNUSED rdpShadowClient* client)
+static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem, rdpShadowClient* client)
 {
 	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
 	WINPR_ASSERT(mac);
+	WINPR_ASSERT(client);
+
+	/* the client is remembered, not only counted: mayInteract can change until it
+	 * leaves, and the disconnect must undo exactly what is done here */
+	if (mac->resize && client->mayInteract)
+	{
+		BOOL counted = FALSE;
+		EnterCriticalSection(&mac->clientLock);
+		if (ArrayList_Append(mac->interactive, client))
+		{
+			mac->sizeClient = client;
+			counted = TRUE;
+		}
+		LeaveCriticalSection(&mac->clientLock);
+
+		if (counted)
+			mac_shadow_follow_client(mac, client);
+		else
+			WLog_WARN(TAG, "cannot follow the size of a client: out of memory");
+	}
 
 	EnterCriticalSection(&mac->clientLock);
 	if (mac->clients++ == 0)
@@ -1338,19 +1748,37 @@ static BOOL mac_shadow_client_connect(rdpShadowSubsystem* subsystem,
 	return TRUE;
 }
 
-static void mac_shadow_client_disconnect(rdpShadowSubsystem* subsystem,
-                                         WINPR_ATTR_UNUSED rdpShadowClient* client)
+static void mac_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpShadowClient* client)
 {
 	macShadowSubsystem* mac = (macShadowSubsystem*)subsystem;
 	WINPR_ASSERT(mac);
+	WINPR_ASSERT(client);
 
+	BOOL restore = FALSE;
 	EnterCriticalSection(&mac->clientLock);
 	if ((mac->clients > 0) && (--mac->clients == 0) && (mac->awake != kIOPMNullAssertionID))
 	{
 		(void)IOPMAssertionRelease(mac->awake);
 		mac->awake = kIOPMNullAssertionID;
 	}
+	if (mac->resize)
+	{
+		/* the size stays with the clients still there; the last one gives the display
+		 * its own mode back. Whether this one was counted is not told by
+		 * client->mayInteract: it can have been changed since it connected. */
+		if (mac->sizeClient == client)
+			mac->sizeClient = nullptr;
+		if (ArrayList_Contains(mac->interactive, client))
+		{
+			(void)ArrayList_Remove(mac->interactive, client);
+			restore = (ArrayList_Count(mac->interactive) == 0);
+		}
+	}
 	LeaveCriticalSection(&mac->clientLock);
+
+	if (restore && !MessageQueue_Post(mac->common.MsgPipe->In, nullptr, MAC_SHADOW_MSG_RESTORE_MODE,
+	                                  nullptr, nullptr))
+		WLog_WARN(TAG, "cannot ask for the display's own mode");
 }
 
 WINPR_ATTR_NODISCARD
@@ -1389,6 +1817,7 @@ static void mac_shadow_subsystem_free(rdpShadowSubsystem* subsystem)
 	if (mac->awake != kIOPMNullAssertionID)
 		(void)IOPMAssertionRelease(mac->awake);
 	region16_uninit(&mac->pending);
+	ArrayList_Free(mac->interactive);
 	DeleteCriticalSection(&mac->clientLock);
 	DeleteCriticalSection(&mac->frameLock);
 	if (mac->frameEvent)
@@ -1422,10 +1851,12 @@ static rdpShadowSubsystem* mac_shadow_subsystem_new(void)
 		return nullptr;
 	}
 
+	/* under clientLock, so not synchronized itself */
+	mac->interactive = ArrayList_New(FALSE);
 	mac->frameEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 	mac->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 	mac->lostEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-	if (!mac->frameEvent || !mac->stopEvent || !mac->lostEvent)
+	if (!mac->interactive || !mac->frameEvent || !mac->stopEvent || !mac->lostEvent)
 	{
 		mac_shadow_subsystem_free(&mac->common);
 		return nullptr;

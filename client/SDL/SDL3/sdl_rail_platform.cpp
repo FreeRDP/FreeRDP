@@ -22,6 +22,8 @@
 #include "sdl_win32.hpp"
 #include "sdl_x11.hpp"
 
+#include <cmath>
+
 #include <freerdp/log.h>
 #include <freerdp/rail.h>
 
@@ -37,7 +39,9 @@ static RailPlatformCaps detectRailPlatformCaps()
 		caps.supportsWindowPositions = false;
 		caps.supportsTransparentWindows = true;
 		caps.supportsRestack = false;
-		caps.band = RailBandMechanism::None;
+		caps.supportsMaximizedState = !sdl::utils::isTilingCompositor();
+		caps.band = sdl_wayland_has_border_insets() ? RailBandMechanism::BorderInsets
+		                                            : RailBandMechanism::None;
 		caps.drag = RailDragModel::CompositorResize;
 	}
 	else if (sdl::utils::isX11Driver())
@@ -144,6 +148,23 @@ void railPlatformPrepareWindow(SDL_Window* window)
 	}
 }
 
+bool railDisplayRect(SDL_DisplayID display, bool usable, SDL_Rect& rect)
+{
+	SDL_Rect bounds{};
+	if (!SDL_GetDisplayBounds(display, &bounds))
+		return false;
+	SDL_Rect area = bounds;
+	if (usable && !SDL_GetDisplayUsableBounds(display, &area))
+		return false;
+	const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display);
+	const float density = (mode && (mode->pixel_density > 0.0f)) ? mode->pixel_density : 1.0f;
+	const auto scaled = [density](int points)
+	{ return static_cast<int>(std::lroundf(static_cast<float>(points) * density)); };
+	rect = { bounds.x + scaled(area.x - bounds.x), bounds.y + scaled(area.y - bounds.y),
+		     scaled(area.w), scaled(area.h) };
+	return true;
+}
+
 bool railPlatformSetWindowRect(SDL_Window* window, const SDL_Rect& rect)
 {
 	if (railPlatformCaps().kind == RailPlatformKind::Win32)
@@ -167,6 +188,16 @@ bool railPlatformSetBand(SDL_Window* window, const SDL_Rect& insets)
 	{
 		case RailPlatformKind::X11:
 			return sdl_x11_set_frame_extents(window, insets.x, insets.w, insets.y, insets.h);
+		case RailPlatformKind::Wayland:
+		{
+			/* SDL takes the insets in points. */
+			const float pd = SDL_GetWindowPixelDensity(window);
+			const float density = (pd > 0.0f) ? pd : 1.0f;
+			const auto points = [density](int pixels)
+			{ return static_cast<int>(std::lroundf(static_cast<float>(pixels) / density)); };
+			return sdl_wayland_set_border_insets(window, points(insets.x), points(insets.w),
+			                                     points(insets.y), points(insets.h));
+		}
 		case RailPlatformKind::Win32: /* nothing to declare, the OS owns the frame */
 		default:
 			return false;

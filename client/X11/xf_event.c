@@ -650,7 +650,11 @@ static BOOL xf_event_KeyReleaseOrIgnore(xfContext* xfc, const XKeyEvent* event, 
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(event);
 
-	if ((event->type == KeyRelease) && XEventsQueued(xfc->display, QueuedAfterReading))
+	/* Only without detectable auto repeat (see xf_client.c): the X server then sends a held key as
+	 * KeyRelease + KeyPress with the same time, and a fast typist or a barcode scanner pressing
+	 * the same key twice within one millisecond looks the same - one of the two is lost. */
+	if (!xfc->detectable_autorepeat && (event->type == KeyRelease) &&
+	    XEventsQueued(xfc->display, QueuedAfterReading))
 	{
 		XEvent nev = WINPR_C_ARRAY_INIT;
 		XPeekEvent(xfc->display, &nev);

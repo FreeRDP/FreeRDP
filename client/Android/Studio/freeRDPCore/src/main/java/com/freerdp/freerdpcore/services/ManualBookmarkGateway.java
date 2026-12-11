@@ -68,6 +68,18 @@ public class ManualBookmarkGateway
 		return true;
 	}
 
+	/**
+	 * Atomically inserts the given bookmarks while keeping every existing row (used by
+	 * backup import).
+	 */
+	public void insertAll(List<BookmarkBase> bookmarks)
+	{
+		List<BookmarkEntity> entities = new ArrayList<>(bookmarks.size());
+		for (BookmarkBase bookmark : bookmarks)
+			entities.add(BookmarkConverter.toEntity(bookmark));
+		dao.insertAll(entities);
+	}
+
 	public ArrayList<BookmarkBase> findByLabelOrHostnameLike(String pattern)
 	{
 		List<BookmarkEntity> entities = dao.search("%" + pattern + "%");

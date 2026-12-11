@@ -41,8 +41,23 @@
 static const char* CODEC_NAME = "video/avc";
 
 static const int COLOR_FormatYUV420Planar = 19;
+static const int COLOR_FormatYUV420PackedPlanar = 20;
 static const int COLOR_FormatYUV420SemiPlanar = 21; /* NV12, widest encoder support */
+static const int COLOR_FormatYUV420PackedSemiPlanar = 39;
 static const int COLOR_FormatYUV420Flexible = 0x7f420888;
+/* vendor formats of OMX decoders, values as in MediaCodecInfo.CodecCapabilities */
+static const int COLOR_TI_FormatYUV420PackedSemiPlanar = 0x7f000100;
+static const int COLOR_QCOM_FormatYUV420SemiPlanar = 0x7fa30c00;
+static const int COLOR_QCOM_FormatYUV420PackedSemiPlanar64x32Tile2m8ka = 0x7fa30c03;
+static const int COLOR_QCOM_FormatYUV420SemiPlanar32m = 0x7fa30c04;
+
+/* How the bytes of a decoder output buffer are laid out */
+typedef enum
+{
+	MEDIACODEC_LAYOUT_I420,       /* planar Y, U, V: published in place */
+	MEDIACODEC_LAYOUT_NV12,       /* Y and interleaved U/V: deinterleaved to I420 */
+	MEDIACODEC_LAYOUT_UNSUPPORTED /* tiled or otherwise unknown to us */
+} MEDIACODEC_LAYOUT;
 
 /* MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES has no NDK constant; emits SPS/PPS before every IDR
  */
@@ -96,19 +111,20 @@ typedef struct
 	int32_t cropLeft;
 	int32_t cropTop;
 	int32_t colorFormat;
+	MEDIACODEC_LAYOUT layout;
 	ssize_t currentOutputBufferIndex;
 
 	BOOL decoderStarted;
 
-	/* decoder deinterleave buffer for NV12 / semiplanar output */
-	BYTE* decodeI420Buffer;
-	size_t decodeI420Capacity;
+	/* I420 of a semi-planar output picture */
+	H264_I420_PICTURE i420;
 
 	/* encoder state */
 	BOOL encoderStarted;
 	int32_t encoderWidth; /* dimensions the encoder is currently configured for */
 	int32_t encoderHeight;
-	int32_t encoderStride; /* input buffer layout reported by the encoder */
+	MEDIACODEC_LAYOUT encoderLayout; /* of the input buffers, the configured color format */
+	int32_t encoderStride;           /* input buffer layout reported by the encoder */
 	int32_t encoderSliceHeight;
 	int32_t encoderBitrate;
 	BOOL syncRequested;         /* an IDR was already asked for since the last configure */
@@ -232,6 +248,39 @@ static int update_mediacodec_inputformat(H264_CONTEXT* h264)
 	return 1;
 }
 
+/* The decoder is configured for planar output (COLOR_FormatYUV420Planar, I420), which is
+ * published in place. Codec2 decoders honour that; older OMX ones may answer with their own
+ * format, mostly semi-planar, which is the converted fallback. */
+WINPR_ATTR_NODISCARD
+static MEDIACODEC_LAYOUT mediacodec_layout(wLog* log, int32_t colorFormat)
+{
+	if ((colorFormat == COLOR_FormatYUV420Planar) ||
+	    (colorFormat == COLOR_FormatYUV420PackedPlanar))
+		return MEDIACODEC_LAYOUT_I420;
+
+	if ((colorFormat == COLOR_FormatYUV420SemiPlanar) ||
+	    (colorFormat == COLOR_FormatYUV420PackedSemiPlanar) ||
+	    (colorFormat == COLOR_QCOM_FormatYUV420SemiPlanar) ||
+	    (colorFormat == COLOR_QCOM_FormatYUV420SemiPlanar32m) ||
+	    (colorFormat == COLOR_TI_FormatYUV420PackedSemiPlanar))
+		return MEDIACODEC_LAYOUT_NV12;
+
+	if (colorFormat == COLOR_QCOM_FormatYUV420PackedSemiPlanar64x32Tile2m8ka)
+	{
+		WLog_Print(log, WLOG_ERROR, "MediaCodec output 0x%x is tiled, not supported", colorFormat);
+		return MEDIACODEC_LAYOUT_UNSUPPORTED;
+	}
+
+	/* The flexible format (and unknown vendor ones) don't describe a byte buffer layout,
+	 * semi-planar is what hardware decoders use */
+	if (colorFormat == COLOR_FormatYUV420Flexible)
+		WLog_Print(log, WLOG_DEBUG, "MediaCodec output is flexible YUV, assuming NV12");
+	else
+		WLog_Print(log, WLOG_WARN, "MediaCodec output color format 0x%x unknown, assuming NV12",
+		           colorFormat);
+	return MEDIACODEC_LAYOUT_NV12;
+}
+
 WINPR_ATTR_NODISCARD
 static int update_mediacodec_outputformat(H264_CONTEXT* h264)
 {
@@ -335,9 +384,7 @@ static int update_mediacodec_outputformat(H264_CONTEXT* h264)
 	if (!AMediaFormat_getInt32(sys->outputFormat, AMEDIAFORMAT_KEY_COLOR_FORMAT, &colorFormat))
 		colorFormat = COLOR_FormatYUV420Planar;
 	sys->colorFormat = colorFormat;
-
-	if (colorFormat == COLOR_FormatYUV420Flexible)
-		WLog_Print(h264->log, WLOG_DEBUG, "MediaCodec output is flexible YUV, assuming NV12");
+	sys->layout = mediacodec_layout(h264->log, colorFormat);
 
 	/* Publish visible dimensions for region rectangle validation. */
 	h264->YUVWidth = (UINT32)sys->outputWidth;
@@ -359,6 +406,10 @@ static void release_current_outputbuffer(H264_CONTEXT* h264)
 	WINPR_ASSERT(h264);
 	sys = (H264_CONTEXT_MEDIACODEC*)h264->pSystemData;
 	WINPR_ASSERT(sys);
+
+	/* the published planes may be in that buffer */
+	if (!h264->Compressor)
+		h264_clear_decoded(h264);
 
 	if (sys->currentOutputBufferIndex < 0)
 	{
@@ -392,9 +443,14 @@ static void mediacodec_encoder_release(wLog* log, H264_CONTEXT_MEDIACODEC* sys)
 	sys->spsPpsSize = 0;
 }
 
+/* The encoder input is I420 (h264.c): the encoder is configured for planar input, which takes
+ * the frames as they are. Semi-planar (NV12), which every encoder accepts, is the fallback. */
+static const int32_t sEncoderColorFormats[] = { COLOR_FormatYUV420Planar,
+	                                            COLOR_FormatYUV420SemiPlanar };
+
 /* Probe H.264 encoder support to allow fallback if unsupported. */
 WINPR_ATTR_NODISCARD
-static BOOL mediacodec_encoder_probe(wLog* log)
+static BOOL mediacodec_encoder_probe_format(wLog* log, int32_t colorFormat)
 {
 	AMediaCodec* probe = AMediaCodec_createEncoderByType(CODEC_NAME);
 	if (!probe)
@@ -410,7 +466,7 @@ static BOOL mediacodec_encoder_probe(wLog* log)
 		AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, CODEC_NAME);
 		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, MEDIACODEC_MINIMUM_WIDTH);
 		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, MEDIACODEC_MINIMUM_HEIGHT);
-		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, COLOR_FormatYUV420SemiPlanar);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, colorFormat);
 		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BIT_RATE, MEDIACODEC_DEFAULT_BITRATE);
 		if (__builtin_available(android 28, *))
 			AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BITRATE_MODE,
@@ -430,10 +486,21 @@ static BOOL mediacodec_encoder_probe(wLog* log)
 	}
 
 	mediacodec_warn(log, AMediaCodec_delete(probe), "AMediaCodec_delete");
-	if (!ok)
-		WLog_Print(log, WLOG_WARN,
-		           "MediaCodec H.264 encoder cannot be configured (color format unsupported?)");
 	return ok;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL mediacodec_encoder_probe(wLog* log)
+{
+	for (size_t x = 0; x < ARRAYSIZE(sEncoderColorFormats); x++)
+	{
+		if (mediacodec_encoder_probe_format(log, sEncoderColorFormats[x]))
+			return TRUE;
+	}
+
+	WLog_Print(log, WLOG_WARN,
+	           "MediaCodec H.264 encoder cannot be configured (color format unsupported?)");
+	return FALSE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -468,40 +535,58 @@ static BOOL mediacodec_encoder_configure(H264_CONTEXT* h264)
 	const int32_t framerate = mediacodec_rate(h264->FrameRate, MEDIACODEC_DEFAULT_FRAMERATE);
 	const int32_t bitrate = mediacodec_rate(h264->BitRate, MEDIACODEC_DEFAULT_BITRATE);
 
-	sys->encoder = AMediaCodec_createEncoderByType(CODEC_NAME);
-	if (!sys->encoder)
+	media_status_t status = AMEDIA_ERROR_UNKNOWN;
+	for (size_t x = 0; x < ARRAYSIZE(sEncoderColorFormats); x++)
 	{
-		WLog_Print(h264->log, WLOG_ERROR, "AMediaCodec_createEncoderByType failed");
-		return FALSE;
-	}
+		const int32_t colorFormat = sEncoderColorFormats[x];
 
-	AMediaFormat* format = AMediaFormat_new();
-	if (!format)
-	{
-		WLog_Print(h264->log, WLOG_ERROR, "AMediaFormat_new failed");
+		sys->encoder = AMediaCodec_createEncoderByType(CODEC_NAME);
+		if (!sys->encoder)
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "AMediaCodec_createEncoderByType failed");
+			return FALSE;
+		}
+
+		AMediaFormat* format = AMediaFormat_new();
+		if (!format)
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "AMediaFormat_new failed");
+			mediacodec_encoder_release(h264->log, sys);
+			return FALSE;
+		}
+
+		AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, CODEC_NAME);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, width);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, height);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, colorFormat);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BIT_RATE, bitrate);
+		/* Hardware AVC encoders commonly reject CQ, so CQP requests are served as VBR. */
+		if (__builtin_available(android 28, *))
+			AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BITRATE_MODE,
+			                      MEDIACODEC_BITRATE_MODE_VBR);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_FRAME_RATE, framerate);
+		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL,
+		                      MEDIACODEC_IFRAME_INTERVAL);
+		AMediaFormat_setInt32(format, MEDIACODEC_KEY_PREPEND_HEADER, 1);
+
+		status = AMediaCodec_configure(sys->encoder, format, nullptr, nullptr,
+		                               AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+		mediacodec_warn(h264->log, AMediaFormat_delete(format), "AMediaFormat_delete");
+		if (status == AMEDIA_OK)
+		{
+			sys->encoderLayout = (colorFormat == COLOR_FormatYUV420Planar) ? MEDIACODEC_LAYOUT_I420
+			                                                               : MEDIACODEC_LAYOUT_NV12;
+			break;
+		}
+
+		WLog_Print(h264->log, WLOG_DEBUG, "MediaCodec encoder rejects color format 0x%x: %d",
+		           colorFormat, status);
 		mediacodec_encoder_release(h264->log, sys);
-		return FALSE;
 	}
 
-	AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, CODEC_NAME);
-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, width);
-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, height);
-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, COLOR_FormatYUV420SemiPlanar);
-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BIT_RATE, bitrate);
-	/* Hardware AVC encoders commonly reject CQ, so CQP requests are served as VBR. */
-	if (__builtin_available(android 28, *))
-		AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BITRATE_MODE, MEDIACODEC_BITRATE_MODE_VBR);
-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_FRAME_RATE, framerate);
-	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, MEDIACODEC_IFRAME_INTERVAL);
-	AMediaFormat_setInt32(format, MEDIACODEC_KEY_PREPEND_HEADER, 1);
-
-	media_status_t status = AMediaCodec_configure(sys->encoder, format, nullptr, nullptr,
-	                                              AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
-	mediacodec_warn(h264->log, AMediaFormat_delete(format), "AMediaFormat_delete");
 	if (status != AMEDIA_OK)
 	{
 		WLog_Print(h264->log, WLOG_ERROR, "AMediaCodec_configure (encoder) failed: %d", status);
-		mediacodec_encoder_release(h264->log, sys);
 		return FALSE;
 	}
 
@@ -520,7 +605,7 @@ static BOOL mediacodec_encoder_configure(H264_CONTEXT* h264)
 	sys->syncRequested = FALSE;
 	sys->frameIndex = 0;
 
-	/* Encoder stride/slice-height may be padded. Align stride to even for NV12. */
+	/* Encoder stride/slice-height may be padded. Align stride to even for 4:2:0. */
 	sys->encoderStride = sys->encoderWidth + (sys->encoderWidth & 1);
 	sys->encoderSliceHeight = sys->encoderHeight;
 	if (__builtin_available(android 28, *))
@@ -552,13 +637,49 @@ static BOOL mediacodec_encoder_configure(H264_CONTEXT* h264)
 
 	WLog_Print(
 	    h264->log, WLOG_DEBUG,
-	    "MediaCodec H.264 encoder started: %ux%u @ %d fps, %d bps, stride %d, slice-height %d",
-	    h264->width, h264->height, framerate, bitrate, sys->encoderStride, sys->encoderSliceHeight);
+	    "MediaCodec H.264 encoder started: %ux%u @ %d fps, %d bps, stride %d, slice-height %d, %s",
+	    h264->width, h264->height, framerate, bitrate, sys->encoderStride, sys->encoderSliceHeight,
+	    (sys->encoderLayout == MEDIACODEC_LAYOUT_I420) ? "I420" : "NV12");
 	return TRUE;
 }
 
-/* Copy a planar I420 source frame into the encoder's NV12 (COLOR_FormatYUV420SemiPlanar) input,
- * honoring the destination stride and slice height. */
+/* Copy a planar I420 source frame into the encoder's I420 (COLOR_FormatYUV420Planar) input,
+ * honoring the destination stride and slice height: the chroma planes have half the stride
+ * and follow each other, as in the decoder output (mediacodec_publish). */
+WINPR_ATTR_NODISCARD
+static BOOL mediacodec_copy_i420(uint8_t* dst, size_t dstCapacity, const BYTE** pSrcYuv,
+                                 const UINT32* pStride, int32_t width, int32_t height,
+                                 int32_t dstStride, int32_t dstSliceHeight)
+{
+	WINPR_ASSERT(dst);
+	WINPR_ASSERT(pSrcYuv);
+	WINPR_ASSERT(pStride);
+
+	const size_t cw = ((size_t)width + 1) / 2;
+	const size_t ch = ((size_t)height + 1) / 2;
+	const size_t ySize = (size_t)dstStride * (size_t)dstSliceHeight;
+	const size_t chromaStride = (size_t)dstStride / 2;
+	const size_t chromaSize = chromaStride * (((size_t)dstSliceHeight + 1) / 2);
+
+	if ((chromaStride < cw) || (dstCapacity < ySize + 2 * chromaSize))
+		return FALSE;
+
+	for (size_t row = 0; row < (size_t)height; row++)
+		memcpy(dst + row * (size_t)dstStride, pSrcYuv[0] + row * pStride[0], (size_t)width);
+
+	for (size_t p = 1; p < 3; p++)
+	{
+		uint8_t* plane = dst + ySize + (p - 1) * chromaSize;
+		for (size_t row = 0; row < ch; row++)
+			memcpy(plane + row * chromaStride, pSrcYuv[p] + row * pStride[p], cw);
+	}
+
+	return TRUE;
+}
+
+/* Fallback for encoders without planar input: copy a planar I420 source frame into the
+ * encoder's NV12 (COLOR_FormatYUV420SemiPlanar) input, honoring the destination stride and
+ * slice height. */
 WINPR_ATTR_NODISCARD
 static BOOL mediacodec_copy_i420_to_nv12(uint8_t* dst, size_t dstCapacity, const BYTE** pSrcYuv,
                                          const UINT32* pStride, int32_t width, int32_t height,
@@ -628,56 +749,6 @@ static BOOL mediacodec_has_sps(const uint8_t* data, size_t size)
 	}
 
 	return FALSE;
-}
-
-static void mediacodec_copy_nv12_to_i420(BYTE* dstYuv[3], const UINT32 dstStride[3],
-                                         const uint8_t* src, int32_t width, int32_t height,
-                                         int32_t srcStride, int32_t srcSliceHeight,
-                                         int32_t cropLeft, int32_t cropTop)
-{
-	WINPR_ASSERT(dstYuv);
-	WINPR_ASSERT(dstStride);
-	WINPR_ASSERT(src);
-
-	const int32_t cw = (width + 1) / 2;
-	const int32_t ch = (height + 1) / 2;
-	const size_t srcLumaOffset = (size_t)cropTop * (size_t)srcStride + (size_t)cropLeft;
-	const size_t srcChromaOffset = (size_t)srcStride * (size_t)srcSliceHeight +
-	                               (size_t)(cropTop / 2) * (size_t)srcStride +
-	                               ((size_t)cropLeft & ~1ULL);
-
-	const uint8_t* srcY = src + srcLumaOffset;
-	const uint8_t* srcUV = src + srcChromaOffset;
-
-	/* Clamp chroma pair count to row bounds. */
-	const int32_t chromaLeft = cropLeft & ~1;
-	const int32_t avail = (srcStride > chromaLeft) ? (srcStride - chromaLeft) / 2 : 0;
-	const int32_t pairs = (avail < cw) ? avail : cw;
-
-	for (int32_t row = 0; row < height; row++)
-	{
-		memcpy(dstYuv[0] + (size_t)row * (size_t)dstStride[0],
-		       srcY + (size_t)row * (size_t)srcStride, (size_t)width);
-	}
-
-	for (int32_t row = 0; row < ch; row++)
-	{
-		const uint8_t* uvRow = srcUV + (size_t)row * (size_t)srcStride;
-		BYTE* uRow = dstYuv[1] + (size_t)row * (size_t)dstStride[1];
-		BYTE* vRow = dstYuv[2] + (size_t)row * (size_t)dstStride[2];
-		for (int32_t col = 0; col < pairs; col++)
-		{
-			uRow[col] = uvRow[(size_t)col * 2];
-			vRow[col] = uvRow[(size_t)col * 2 + 1];
-		}
-
-		/* Fill unused chroma with neutral gray (0x80). */
-		for (int32_t col = pairs; col < cw; col++)
-		{
-			uRow[col] = 0x80;
-			vRow[col] = 0x80;
-		}
-	}
 }
 
 WINPR_ATTR_NODISCARD
@@ -787,8 +858,13 @@ static int mediacodec_compress(H264_CONTEXT* h264, const BYTE** pSrcYuv, const U
 		return -1;
 	}
 
-	if (!mediacodec_copy_i420_to_nv12(inBuffer, inCapacity, pSrcYuv, pStride, width, height,
-	                                  dstStride, dstSliceHeight))
+	const BOOL copied =
+	    (sys->encoderLayout == MEDIACODEC_LAYOUT_I420)
+	        ? mediacodec_copy_i420(inBuffer, inCapacity, pSrcYuv, pStride, width, height, dstStride,
+	                               dstSliceHeight)
+	        : mediacodec_copy_i420_to_nv12(inBuffer, inCapacity, pSrcYuv, pStride, width, height,
+	                                       dstStride, dstSliceHeight);
+	if (!copied)
 	{
 		WLog_Print(h264->log, WLOG_ERROR, "MediaCodec encoder input buffer too small for layout");
 		mediacodec_warn(h264->log,
@@ -921,6 +997,52 @@ static int mediacodec_compress(H264_CONTEXT* h264, const BYTE** pSrcYuv, const U
 	}
 }
 
+/* Publishes the current output buffer to h264.c as I420: planar output, as configured, is read
+ * in place (the buffer is released with the next picture); semi-planar output of decoders that
+ * ignored the configuration is deinterleaved once and the buffer released right away. The
+ * buffer size was checked against the layout. */
+WINPR_ATTR_NODISCARD
+static BOOL mediacodec_publish(H264_CONTEXT* h264, H264_CONTEXT_MEDIACODEC* sys,
+                               const uint8_t* buffer, size_t lumaSize, size_t chromaSize)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+	WINPR_ASSERT(buffer);
+
+	const size_t stride = (size_t)sys->outputStride;
+	const size_t cropLeft = (size_t)sys->cropLeft;
+	const size_t cropTop = (size_t)sys->cropTop;
+	const UINT32 width = (UINT32)sys->outputWidth;
+	const UINT32 height = (UINT32)sys->outputHeight;
+
+	if (sys->layout == MEDIACODEC_LAYOUT_I420)
+	{
+		const size_t chromaStride = stride / 2u;
+		const size_t chromaOffset = (cropTop / 2u) * chromaStride + cropLeft / 2u;
+		BYTE* planes[3] = { WINPR_CAST_CONST_PTR_AWAY(buffer, BYTE*) + cropTop * stride + cropLeft,
+			                WINPR_CAST_CONST_PTR_AWAY(buffer, BYTE*) + lumaSize + chromaOffset,
+			                WINPR_CAST_CONST_PTR_AWAY(buffer, BYTE*) + lumaSize + chromaSize +
+			                    chromaOffset };
+		const UINT32 strides[3] = { (UINT32)stride, (UINT32)chromaStride, (UINT32)chromaStride };
+		h264_set_decoded_i420(h264, planes, strides, width, height);
+		return TRUE;
+	}
+
+	const uint8_t* luma = buffer + cropTop * stride + cropLeft;
+	const uint8_t* chroma = buffer + lumaSize + (cropTop / 2u) * stride + (cropLeft & ~(size_t)1);
+	const BOOL rc = h264_i420_picture_from_nv12(&sys->i420, luma, (UINT32)stride, chroma,
+	                                            (UINT32)stride, width, height);
+	release_current_outputbuffer(h264);
+	if (!rc)
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "MediaCodec NV12 to I420 conversion failed");
+		return FALSE;
+	}
+
+	h264_set_decoded_i420(h264, sys->i420.plane, sys->i420.stride, width, height);
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static int mediacodec_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize)
 {
@@ -929,12 +1051,6 @@ static int mediacodec_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 
 	H264_CONTEXT_MEDIACODEC* sys = (H264_CONTEXT_MEDIACODEC*)h264->pSystemData;
 	WINPR_ASSERT(sys);
-
-	BYTE** pYUVData = h264->pYUVData;
-	WINPR_ASSERT(pYUVData);
-
-	UINT32* iStride = h264->iStride;
-	WINPR_ASSERT(iStride);
 
 	release_current_outputbuffer(h264);
 
@@ -1080,6 +1196,9 @@ static int mediacodec_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 				outputBuffer += bufferInfo.offset;
 				outputBufferSize -= (size_t)bufferInfo.offset;
 
+				if (sys->layout == MEDIACODEC_LAYOUT_UNSUPPORTED)
+					return -1;
+
 				const size_t lumaSize = (size_t)sys->outputStride * (size_t)sys->outputSliceHeight;
 				const int32_t chromaStride = sys->outputStride / 2;
 				const int32_t chromaHeight = (sys->outputSliceHeight + 1) / 2;
@@ -1095,59 +1214,8 @@ static int mediacodec_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 					return -1;
 				}
 
-				if (sys->colorFormat == COLOR_FormatYUV420Planar)
-				{
-					iStride[0] = (UINT32)sys->outputStride;
-					iStride[1] = (UINT32)chromaStride;
-					iStride[2] = (UINT32)chromaStride;
-					pYUVData[0] = outputBuffer +
-					              ((size_t)sys->cropTop * (size_t)sys->outputStride) +
-					              (size_t)sys->cropLeft;
-					pYUVData[1] = outputBuffer + lumaSize +
-					              ((size_t)(sys->cropTop / 2) * (size_t)chromaStride) +
-					              ((size_t)sys->cropLeft / 2);
-					pYUVData[2] = outputBuffer + lumaSize + chromaSize +
-					              ((size_t)(sys->cropTop / 2) * (size_t)chromaStride) +
-					              ((size_t)sys->cropLeft / 2);
-				}
-				else
-				{
-					/* SemiPlanar (NV12) or flexible YUV: deinterleave into staging I420 buffer */
-					const UINT32 dstYStride = (UINT32)sys->outputWidth;
-					const UINT32 dstUVStride = (UINT32)((sys->outputWidth + 1) / 2);
-					const size_t yBytes = (size_t)dstYStride * (size_t)sys->outputHeight;
-					const size_t uvBytes =
-					    (size_t)dstUVStride * (size_t)((sys->outputHeight + 1) / 2);
-					const size_t neededCapacity = yBytes + uvBytes * 2;
-
-					if (sys->decodeI420Capacity < neededCapacity)
-					{
-						BYTE* newBuf = (BYTE*)realloc(sys->decodeI420Buffer, neededCapacity);
-						if (!newBuf)
-						{
-							WLog_Print(h264->log, WLOG_ERROR,
-							           "Failed to allocate I420 deinterleave buffer");
-							return -1;
-						}
-						sys->decodeI420Buffer = newBuf;
-						sys->decodeI420Capacity = neededCapacity;
-					}
-
-					iStride[0] = dstYStride;
-					iStride[1] = dstUVStride;
-					iStride[2] = dstUVStride;
-					pYUVData[0] = sys->decodeI420Buffer;
-					pYUVData[1] = sys->decodeI420Buffer + yBytes;
-					pYUVData[2] = sys->decodeI420Buffer + yBytes + uvBytes;
-
-					mediacodec_copy_nv12_to_i420(
-					    pYUVData, iStride, outputBuffer, sys->outputWidth, sys->outputHeight,
-					    sys->outputStride, sys->outputSliceHeight, sys->cropLeft, sys->cropTop);
-					release_current_outputbuffer(h264);
-				}
-
-				h264->YUVWidth = (UINT32)sys->outputWidth;
-				h264->YUVHeight = (UINT32)sys->outputHeight;
+				if (!mediacodec_publish(h264, sys, outputBuffer, lumaSize, chromaSize))
+					return -1;
 				break;
 			}
 			else if (outputBufferId == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
@@ -1229,8 +1297,7 @@ static void mediacodec_uninit(H264_CONTEXT* h264)
 	mediacodec_encoder_release(h264->log, sys);
 	free(sys->outputData);
 	sys->outputData = nullptr;
-	free(sys->decodeI420Buffer);
-	sys->decodeI420Buffer = nullptr;
+	h264_i420_picture_free(&sys->i420);
 	free(sys->spsPpsData);
 	sys->spsPpsData = nullptr;
 

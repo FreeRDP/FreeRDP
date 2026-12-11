@@ -28,7 +28,6 @@
 #include <freerdp/utils/helpers.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
-#include <libswscale/swscale.h>
 
 #include "h264.h"
 
@@ -341,10 +340,11 @@ typedef struct
 	AVPacket bufferpacket;
 #endif
 	AVPacket* packet;
+	H264_I420_PICTURE i420; /**< I420 of a decoder picture in another layout (NV12) */
 #if defined(WITH_FFMPEG_HWACCEL)
 	AVBufferRef* hwctx;
-	struct SwsContext* swsctx;
-	int hwFrameSupportsNativeFormat;
+	int hwFrameSupportsNativeFormat; /**< the device downloads I420, -1 until known */
+	int hwUploadI420;                /**< the encoder device uploads I420, -1 until known */
 	AVFrame* hwVideoFrame;
 	AVFrame* cpuVideoFrame;
 	enum AVPixelFormat hw_pix_fmt;
@@ -481,7 +481,11 @@ static int set_hw_frames_ctx(H264_CONTEXT* WINPR_RESTRICT h264)
 	}
 	frames_ctx = WINPR_PACKED_ALIGN_CAST(AVHWFramesContext*, hw_frames_ref->data);
 	frames_ctx->format = get_hwctx_image_format(sys, h264->log);
-	frames_ctx->sw_format = AV_PIX_FMT_NV12;
+	/* The input is I420 (h264.c). VideoToolbox encodes planar 4:2:0 pictures, so its surfaces
+	 * take the frames as they are; the other encoders want NV12 surfaces, which the I420 frames
+	 * are uploaded into (libavcodec_upload). */
+	frames_ctx->sw_format =
+	    (sys->type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX) ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_NV12;
 	frames_ctx->width = sys->codecEncoderContext->width;
 	frames_ctx->height = sys->codecEncoderContext->height;
 	frames_ctx->initial_pool_size = 20;
@@ -595,13 +599,13 @@ EXCEPTION:
 }
 
 #if defined(WITH_FFMPEG_HWACCEL)
-static int hw_supports_target_format(AVBufferRef* hwframectx, enum AVPixelFormat target)
+static int hw_supports_target_format(AVBufferRef* hwframectx, enum AVHWFrameTransferDirection dir,
+                                     enum AVPixelFormat target)
 {
 	WINPR_ASSERT(hwframectx);
 
 	enum AVPixelFormat* formats = nullptr;
-	int rc = av_hwframe_transfer_get_formats(hwframectx, AV_HWFRAME_TRANSFER_DIRECTION_FROM,
-	                                         &formats, 0);
+	int rc = av_hwframe_transfer_get_formats(hwframectx, dir, &formats, 0);
 	if (rc == 0)
 	{
 		enum AVPixelFormat* it = formats;
@@ -616,7 +620,158 @@ static int hw_supports_target_format(AVBufferRef* hwframectx, enum AVPixelFormat
 	av_free(formats);
 	return rc;
 }
+
+/* Brings a picture of the hardware decoder to system memory, as I420 where the device allows:
+ * - surfaces the decoder was configured to output as I420 (VideoToolbox, see
+ *   libavcodec_get_format) are mapped, the planes are read in place
+ * - otherwise the download is asked for I420 if the device can write it (VAAPI)
+ * - only devices that offer neither (D3D11VA, DXVA2, CUDA, ...) download their NV12 surface,
+ *   libavcodec_publish converts it
+ * The result is in sys->videoFrame or sys->cpuVideoFrame, returned in *pFrame. */
+WINPR_ATTR_NODISCARD
+static int libavcodec_download(H264_CONTEXT* WINPR_RESTRICT h264,
+                               H264_CONTEXT_LIBAVCODEC* WINPR_RESTRICT sys, AVFrame** pFrame)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+	WINPR_ASSERT(pFrame);
+
+	AVFrame* hw = sys->hwVideoFrame;
+	WINPR_ASSERT(hw);
+
+	/* the decoder fell back to software (libavcodec_get_format), the frame is in memory */
+	if (hw->format != sys->hw_pix_fmt)
+	{
+		av_frame_move_ref(sys->videoFrame, hw);
+		*pFrame = sys->videoFrame;
+		return 0;
+	}
+
+	if (!hw->hw_frames_ctx)
+		return AVERROR(EINVAL);
+
+	const AVHWFramesContext* frames = (const AVHWFramesContext*)hw->hw_frames_ctx->data;
+	WINPR_ASSERT(frames);
+
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(55, 53, 100)
+	if (frames->sw_format == AV_PIX_FMT_YUV420P)
+	{
+		sys->videoFrame->format = AV_PIX_FMT_YUV420P;
+		const int status = av_hwframe_map(sys->videoFrame, hw, AV_HWFRAME_MAP_READ);
+		if (status >= 0)
+		{
+			*pFrame = sys->videoFrame;
+			return 0;
+		}
+
+		WLog_Print(h264->log, WLOG_DEBUG, "Mapping the %s frame failed (%s), copying it",
+		           av_format_str(hw->format), av_err2str(status));
+		av_frame_unref(sys->videoFrame);
+	}
 #endif
+
+	if (sys->hwFrameSupportsNativeFormat < 0)
+	{
+		const int res = hw_supports_target_format(
+		    hw->hw_frames_ctx, AV_HWFRAME_TRANSFER_DIRECTION_FROM, AV_PIX_FMT_YUV420P);
+		if (res < 0)
+			return res;
+
+		sys->hwFrameSupportsNativeFormat = res;
+		WLog_Print(h264->log, WLOG_DEBUG, "formats: { surface:%s, download:%s }",
+		           av_format_str(frames->sw_format),
+		           av_format_str((res > 0) ? AV_PIX_FMT_YUV420P : frames->sw_format));
+	}
+
+	/* An unreferenced frame gets buffers of the picture's size from the transfer, a frame that
+	 * still had the buffers of the last picture would be written beyond them on a size change */
+	AVFrame* target = sys->cpuVideoFrame;
+	av_frame_unref(target);
+	target->format = frames->sw_format;
+	if (sys->hwFrameSupportsNativeFormat > 0)
+	{
+		target = sys->videoFrame;
+		target->format = AV_PIX_FMT_YUV420P;
+	}
+
+	const int status = av_hwframe_transfer_data(target, hw, 0);
+	if (status < 0)
+		return status;
+
+	*pFrame = target;
+	return 0;
+}
+#endif
+
+/* Publishes a decoded frame in system memory to h264.c: 8 bit 4:2:0 and 4:4:4 are used in
+ * place, NV12 (what hardware decoders hold) is deinterleaved once to I420. */
+WINPR_ATTR_NODISCARD
+static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264,
+                               H264_CONTEXT_LIBAVCODEC* WINPR_RESTRICT sys, const AVFrame* frame)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+	WINPR_ASSERT(frame);
+
+	if ((frame->width <= 0) || (frame->height <= 0))
+		return FALSE;
+
+	const UINT32 width = (UINT32)frame->width;
+	const UINT32 height = (UINT32)frame->height;
+
+	switch (frame->format)
+	{
+		/* HEVC 4:4:4 from RDP servers is YCbCr, but its VUI may say RGB (matrix 0): libavcodec
+		 * then reports GBRP. The planes are in coding order (Y, Cb, Cr) either way. */
+		case AV_PIX_FMT_YUV444P:
+		case AV_PIX_FMT_YUVJ444P:
+		case AV_PIX_FMT_GBRP:
+		case AV_PIX_FMT_YUV420P:
+		case AV_PIX_FMT_YUVJ420P:
+		{
+			BYTE* planes[3] = WINPR_C_ARRAY_INIT;
+			UINT32 strides[3] = WINPR_C_ARRAY_INIT;
+			for (size_t x = 0; x < 3; x++)
+			{
+				if (!frame->data[x] || (frame->linesize[x] <= 0))
+					return FALSE;
+				planes[x] = frame->data[x];
+				strides[x] = (UINT32)frame->linesize[x];
+			}
+
+			h264_set_decoded_i420(h264, planes, strides, width, height);
+			h264->yuv444 =
+			    (frame->format != AV_PIX_FMT_YUV420P) && (frame->format != AV_PIX_FMT_YUVJ420P);
+			return TRUE;
+		}
+
+		/* devices that only hold and download NV12 (D3D11VA, DXVA2, CUDA, ...), see
+		 * libavcodec_download */
+		case AV_PIX_FMT_NV12:
+			if ((frame->linesize[0] <= 0) || (frame->linesize[1] <= 0))
+				return FALSE;
+			if (!h264_i420_picture_from_nv12(&sys->i420, frame->data[0], (UINT32)frame->linesize[0],
+			                                 frame->data[1], (UINT32)frame->linesize[1], width,
+			                                 height))
+				return FALSE;
+
+			h264_set_decoded_i420(h264, sys->i420.plane, sys->i420.stride, width, height);
+			return TRUE;
+
+		default:
+			/* The bitstream selects the format. Only 8 bit planar 4:2:0 and 4:4:4 can be
+			 * converted, anything else (e.g. monochrome, which has no chroma planes, or 10 bit
+			 * surfaces) must not be passed on. */
+			WLog_Print(h264->log, WLOG_ERROR, "Unsupported decoder pixel format %s",
+#if defined(WITH_FFMPEG_HWACCEL)
+			           av_format_str(frame->format)
+#else
+			           "(unknown)"
+#endif
+			);
+			return FALSE;
+	}
+}
 
 static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
                                  const BYTE* WINPR_RESTRICT pSrcData, UINT32 SrcSize)
@@ -630,15 +785,25 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	int status = 0;
 	int gotFrame = 0;
 	AVPacket* packet = nullptr;
+	const AVFrame* frame = nullptr;
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(pSrcData || (SrcSize == 0));
 
 	H264_CONTEXT_LIBAVCODEC* sys = (H264_CONTEXT_LIBAVCODEC*)h264->pSystemData;
-	BYTE** pYUVData = h264->pYUVData;
-	UINT32* iStride = h264->iStride;
-
 	WINPR_ASSERT(sys);
+
+	/* The last picture's planes belong to these frames */
+	h264_clear_decoded(h264);
+	av_frame_unref(sys->videoFrame);
+
+	/* The hardware path decodes into hwVideoFrame, libavcodec_get_format may have switched
+	 * back to software, but the frame tells which one it is (libavcodec_download) */
+#if defined(WITH_FFMPEG_HWACCEL)
+	AVFrame* decoded = sys->hwctx ? sys->hwVideoFrame : sys->videoFrame;
+#else
+	AVFrame* decoded = sys->videoFrame;
+#endif
 
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 133, 100)
 	packet = &sys->bufferpacket;
@@ -668,15 +833,7 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		goto fail;
 	}
 
-	sys->videoFrame->format = h264->hevc444 ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_YUV420P;
-
-#if defined(WITH_FFMPEG_HWACCEL)
-	status = avcodec_receive_frame(sys->codecDecoderContext, (sys->useHwDecoder && sys->hwctx)
-	                                                             ? sys->hwVideoFrame
-	                                                             : sys->videoFrame);
-#else
-	status = avcodec_receive_frame(sys->codecDecoderContext, sys->videoFrame);
-#endif
+	status = avcodec_receive_frame(sys->codecDecoderContext, decoded);
 	if (status == AVERROR(EAGAIN))
 	{
 		rc = 0;
@@ -686,13 +843,7 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	if (status == 0)
 		gotFrame = 1;
 #else
-#if defined(WITH_FFMPEG_HWACCEL)
-	status =
-	    avcodec_decode_video2(sys->codecDecoderContext,
-	                          sys->hwctx ? sys->hwVideoFrame : sys->videoFrame, &gotFrame, packet);
-#else
-	status = avcodec_decode_video2(sys->codecDecoderContext, sys->videoFrame, &gotFrame, packet);
-#endif
+	status = avcodec_decode_video2(sys->codecDecoderContext, decoded, &gotFrame, packet);
 #endif
 	if (status < 0)
 	{
@@ -700,112 +851,34 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		goto fail;
 	}
 
-#if defined(WITH_FFMPEG_HWACCEL)
-
-	if (sys->hwctx)
+	if (!gotFrame)
 	{
-		AVFrame* target = sys->videoFrame;
-		if (sys->hwFrameSupportsNativeFormat < 0)
-		{
-			const int res = hw_supports_target_format(sys->codecDecoderContext->hw_frames_ctx,
-			                                          sys->videoFrame->format);
-			if (res < 0)
-				status = res;
-			else
-			{
-				sys->hwFrameSupportsNativeFormat = res;
-				const char* msg = "hardware supported copy";
-				if (res == 0)
-					msg = "swscale format conversion";
-				WLog_Print(h264->log, WLOG_DEBUG, "formats: { src:%s, dst:%s } using %s",
-				           av_format_str(sys->hwVideoFrame->format),
-				           av_format_str(sys->videoFrame->format), msg);
-			}
-		}
+		rc = -2;
+		goto fail;
+	}
 
-		if (sys->hwFrameSupportsNativeFormat == 0)
-			target = sys->cpuVideoFrame;
-
-		if (sys->hwFrameSupportsNativeFormat >= 0)
-		{
-			if (sys->hwVideoFrame->format == sys->hw_pix_fmt)
-			{
-				target->width = sys->hwVideoFrame->width;
-				target->height = sys->hwVideoFrame->height;
-				status = av_hwframe_transfer_data(target, sys->hwVideoFrame, 0);
-			}
-			else
-				status = av_frame_copy(target, sys->hwVideoFrame);
-		}
-
-		gotFrame = (status == 0);
-
+	frame = decoded;
+#if defined(WITH_FFMPEG_HWACCEL)
+	if (decoded == sys->hwVideoFrame)
+	{
+		AVFrame* downloaded = nullptr;
+		status = libavcodec_download(h264, sys, &downloaded);
+		/* the surface goes back to the pool, a mapping holds its own reference */
+		av_frame_unref(sys->hwVideoFrame);
 		if (status < 0)
 		{
 			WLog_Print(h264->log, WLOG_ERROR, "Failed to transfer video frame (status=%d) (%s)",
 			           status, av_err2str(status));
 			goto fail;
 		}
-
-		if (gotFrame && (target != sys->videoFrame))
-		{
-			if (!sys->swsctx)
-			{
-				sys->swsctx = sws_getContext(target->width, target->height, target->format,
-				                             target->width, target->height, sys->videoFrame->format,
-				                             SWS_BILINEAR, nullptr, nullptr, nullptr);
-				if (!sys->swsctx)
-					goto fail;
-			}
-
-#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(6, 4, 100)
-			status = sws_scale_frame(sys->swsctx, sys->videoFrame, target);
-#else
-#error "Need SWScale >= 6.4.100"
+		frame = downloaded;
+	}
 #endif
 
-			if (status < 0)
-			{
-				WLog_Print(h264->log, WLOG_ERROR, "Failed to convert video frame (status=%d) (%s)",
-				           status, av_err2str(status));
-				goto fail;
-			}
-		}
-	}
+	if (!libavcodec_publish(h264, sys, frame))
+		goto fail;
 
-#endif
-
-	if (gotFrame)
-	{
-		WINPR_ASSERT(sys->videoFrame);
-
-		/* HEVC 4:4:4 from RDP servers is YCbCr, but its VUI may say RGB (matrix 0): libavcodec
-		 * then reports GBRP. The planes are in coding order (Y, Cb, Cr) either way. */
-		switch (sys->videoFrame->format)
-		{
-			case AV_PIX_FMT_YUV444P:
-			case AV_PIX_FMT_YUVJ444P:
-			case AV_PIX_FMT_GBRP:
-				h264->yuv444 = TRUE;
-				break;
-			default:
-				h264->yuv444 = FALSE;
-				break;
-		}
-
-		pYUVData[0] = sys->videoFrame->data[0];
-		pYUVData[1] = sys->videoFrame->data[1];
-		pYUVData[2] = sys->videoFrame->data[2];
-		iStride[0] = (UINT32)MAX(0, sys->videoFrame->linesize[0]);
-		iStride[1] = (UINT32)MAX(0, sys->videoFrame->linesize[1]);
-		iStride[2] = (UINT32)MAX(0, sys->videoFrame->linesize[2]);
-
-		h264->YUVWidth = WINPR_ASSERTING_INT_CAST(UINT32, sys->videoFrame->width);
-		h264->YUVHeight = WINPR_ASSERTING_INT_CAST(UINT32, sys->videoFrame->height);
-		rc = 1;
-	}
-	else
-		rc = -2;
+	rc = 1;
 
 fail:
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 133, 100)
@@ -816,6 +889,86 @@ fail:
 
 	return rc;
 }
+
+#if defined(WITH_FFMPEG_HWACCEL)
+/* Brings the I420 input (sys->videoFrame) to a surface of the hardware encoder:
+ * - surfaces that are I420 (VideoToolbox, see set_hw_frames_ctx) take it as it is
+ * - otherwise the upload is given I420 if the device can read it (VAAPI)
+ * - only devices that offer neither (D3D11VA, ...) get it interleaved to NV12 first */
+WINPR_ATTR_NODISCARD
+static int libavcodec_upload(H264_CONTEXT* WINPR_RESTRICT h264,
+                             H264_CONTEXT_LIBAVCODEC* WINPR_RESTRICT sys)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+	WINPR_ASSERT(sys->codecEncoderContext);
+	WINPR_ASSERT(sys->codecEncoderContext->hw_frames_ctx);
+
+	const AVFrame* src = sys->videoFrame;
+	const AVHWFramesContext* frames =
+	    (const AVHWFramesContext*)sys->codecEncoderContext->hw_frames_ctx->data;
+	WINPR_ASSERT(frames);
+
+	/* the surfaces are 4:2:0, 4:4:4 (HEVC) is encoded in software only */
+	if (src->format != AV_PIX_FMT_YUV420P)
+		return AVERROR(ENOSYS);
+
+	if (sys->hwUploadI420 < 0)
+	{
+		int res = 1;
+		if (frames->sw_format != AV_PIX_FMT_YUV420P)
+			res = hw_supports_target_format(sys->codecEncoderContext->hw_frames_ctx,
+			                                AV_HWFRAME_TRANSFER_DIRECTION_TO, AV_PIX_FMT_YUV420P);
+		if (res < 0)
+			return res;
+
+		sys->hwUploadI420 = res;
+		WLog_Print(h264->log, WLOG_DEBUG, "formats: { upload:%s, surface:%s }",
+		           av_format_str((res > 0) ? AV_PIX_FMT_YUV420P : frames->sw_format),
+		           av_format_str(frames->sw_format));
+	}
+
+	if (sys->hwUploadI420 == 0)
+	{
+		if (frames->sw_format != AV_PIX_FMT_NV12)
+			return AVERROR(ENOSYS);
+
+		AVFrame* nv12 = sys->cpuVideoFrame;
+		if ((nv12->format != AV_PIX_FMT_NV12) || (nv12->width != src->width) ||
+		    (nv12->height != src->height))
+		{
+			av_frame_unref(nv12);
+			nv12->format = AV_PIX_FMT_NV12;
+			nv12->width = src->width;
+			nv12->height = src->height;
+			const int status = av_frame_get_buffer(nv12, 0);
+			if (status < 0)
+				return status;
+		}
+
+		const size_t width = (size_t)src->width;
+		const size_t height = (size_t)src->height;
+		const size_t chromaWidth = (width + 1) / 2;
+		for (size_t y = 0; y < height; y++)
+			memcpy(&nv12->data[0][y * (size_t)nv12->linesize[0]],
+			       &src->data[0][y * (size_t)src->linesize[0]], width);
+		for (size_t y = 0; y < (height + 1) / 2; y++)
+		{
+			const BYTE* u = &src->data[1][y * (size_t)src->linesize[1]];
+			const BYTE* v = &src->data[2][y * (size_t)src->linesize[2]];
+			BYTE* uv = &nv12->data[1][y * (size_t)nv12->linesize[1]];
+			for (size_t x = 0; x < chromaWidth; x++)
+			{
+				uv[2 * x] = u[x];
+				uv[2 * x + 1] = v[x];
+			}
+		}
+		src = nv12;
+	}
+
+	return av_hwframe_transfer_data(sys->hwVideoFrame, src, 0);
+}
+#endif
 
 static int libavcodec_compress(H264_CONTEXT* WINPR_RESTRICT h264,
                                const BYTE** WINPR_RESTRICT pSrcYuv,
@@ -898,10 +1051,10 @@ static int libavcodec_compress(H264_CONTEXT* WINPR_RESTRICT h264,
 			           av_err2str(status), status);
 			goto fail;
 		}
-		sys->videoFrame->format = AV_PIX_FMT_NV12;
-		if ((status = av_hwframe_transfer_data(sys->hwVideoFrame, sys->videoFrame, 0)) < 0)
+		/* sys->videoFrame describes the I420 planes it was given above */
+		if ((status = libavcodec_upload(h264, sys)) < 0)
 		{
-			WLog_Print(h264->log, WLOG_ERROR, "av_hwframe_transfer_data failed (%s [%d])",
+			WLog_Print(h264->log, WLOG_ERROR, "uploading the frame failed (%s [%d])",
 			           av_err2str(status), status);
 			goto fail;
 		}
@@ -990,6 +1143,10 @@ static void libavcodec_uninit(H264_CONTEXT* h264)
 	if (!sys)
 		return;
 
+	if (!h264->Compressor)
+		h264_clear_decoded(h264);
+	h264_i420_picture_free(&sys->i420);
+
 	if (sys->packet)
 	{
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 133, 100)
@@ -1030,7 +1187,6 @@ static void libavcodec_uninit(H264_CONTEXT* h264)
 
 	if (sys->hwctx)
 		av_buffer_unref(&sys->hwctx);
-	sws_freeContext(sys->swsctx);
 
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(57, 80, 100)
 
@@ -1105,6 +1261,39 @@ static const char* vaapi_vendor(H264_CONTEXT_LIBAVCODEC* sys)
 }
 #endif
 #if defined(WITH_FFMPEG_HWACCEL)
+#if (LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(58, 3, 100)) && \
+    (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(55, 53, 100))
+/* VideoToolbox decodes into the pixel format of the frames context, which libavcodec makes NV12
+ * by default. Ask for I420 instead: the pictures are then mapped and their planes read in place
+ * (libavcodec_download), with no conversion on our side. A failure keeps the default. */
+static void libavcodec_request_i420_surfaces(H264_CONTEXT* h264, AVCodecContext* ctx,
+                                             enum AVPixelFormat hwFormat)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(ctx);
+
+	AVBufferRef* frames = nullptr;
+	int status = avcodec_get_hw_frames_parameters(ctx, ctx->hw_device_ctx, hwFormat, &frames);
+	if (status >= 0)
+	{
+		AVHWFramesContext* framesCtx = (AVHWFramesContext*)frames->data;
+		framesCtx->sw_format = AV_PIX_FMT_YUV420P;
+		status = av_hwframe_ctx_init(frames);
+	}
+
+	if (status < 0)
+	{
+		WLog_Print(h264->log, WLOG_DEBUG, "%s can't decode to I420 surfaces (%s), using %s",
+		           av_format_str(hwFormat), av_err2str(status), av_format_str(ctx->sw_pix_fmt));
+		av_buffer_unref(&frames);
+		return;
+	}
+
+	av_buffer_unref(&ctx->hw_frames_ctx);
+	ctx->hw_frames_ctx = frames;
+}
+#endif
+
 WINPR_ATTR_NODISCARD
 static enum AVPixelFormat libavcodec_get_format(struct AVCodecContext* ctx,
                                                 const enum AVPixelFormat* fmts)
@@ -1174,6 +1363,10 @@ static enum AVPixelFormat libavcodec_get_format(struct AVCodecContext* ctx,
 			}
 
 			sys->codecDecoderContext->hw_frames_ctx = av_buffer_ref(sys->hw_frames_ctx);
+#elif (LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(58, 3, 100)) && \
+    (LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(55, 53, 100))
+			if (sys->type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
+				libavcodec_request_i420_surfaces(h264, ctx, *p);
 #endif
 			return *p;
 		}
@@ -1476,6 +1669,7 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 			           "Skipping hardware backed encoder (useHwEncoder=%s, type=%s)",
 			           bool_to_string(sys->useHwEncoder), av_hwdevice_get_type_name(sys->type));
 
+		sys->hwUploadI420 = -1;
 		if (sys->useHwEncoder) /* user requested hw accel */
 		{
 			enum AVHWDeviceType type = sys->type;

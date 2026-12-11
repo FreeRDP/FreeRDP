@@ -12,21 +12,33 @@ package com.freerdp.freerdpcore.presentation;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
-import androidx.appcompat.app.AppCompatDelegate;
-import androidx.preference.ListPreference;
-import androidx.preference.PreferenceManager;
+import android.text.InputType;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.Toast;
-
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
+import androidx.lifecycle.ViewModelProvider;
+import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
+import androidx.preference.PreferenceManager;
 
 import com.freerdp.freerdpcore.R;
+import com.freerdp.freerdpcore.security.BackupCrypto;
 
 import java.io.File;
+import java.util.Calendar;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 public class ApplicationSettingsActivity
     extends AppCompatActivity implements PreferenceFragmentCompat.OnPreferenceStartFragmentCallback
@@ -136,6 +148,219 @@ public class ApplicationSettingsActivity
 
 	// -------------------------------------------------------------------------
 
+	public static class BackupFragment extends PreferenceFragmentCompat
+	{
+		private BackupViewModel viewModel;
+		private ActivityResultLauncher<String> exportLauncher;
+		private ActivityResultLauncher<String[]> importLauncher;
+
+		@Override public void onCreate(Bundle savedInstanceState)
+		{
+			super.onCreate(savedInstanceState);
+
+			viewModel = new ViewModelProvider(this).get(BackupViewModel.class);
+
+			// LiveData observers must be registered here and not in onCreatePreferences():
+			// PreferenceFragmentCompat invokes onCreatePreferences() from within onCreate()
+			// *before* the rest of this method body runs, so 'viewModel' would still be
+			// null at that point (NPE on fragment creation).
+			viewModel.getExportState().observe(this, this::onBackupStateChanged);
+			viewModel.getImportState().observe(this, this::onBackupStateChanged);
+			viewModel.getExportResult().observe(this, result -> {
+				if (result == null)
+					return;
+				Toast
+				    .makeText(requireContext(),
+				              getString(R.string.info_export_success, result.count),
+				              Toast.LENGTH_LONG)
+				    .show();
+				viewModel.clearFinished();
+			});
+			viewModel.getImportResult().observe(this, result -> {
+				if (result == null)
+					return;
+				Toast
+				    .makeText(requireContext(),
+				              getString(R.string.info_import_success, result.added, result.skipped),
+				              Toast.LENGTH_LONG)
+				    .show();
+				viewModel.clearFinished();
+			});
+
+			viewModel.getCheckedFile().observe(this, this::onBackupFileChecked);
+
+			exportLauncher = registerForActivityResult(
+			    new ActivityResultContracts.CreateDocument("application/octet-stream"),
+			    this::onExportLocationPicked);
+			importLauncher = registerForActivityResult(new ActivityResultContracts.OpenDocument(),
+			                                           this::onImportLocationPicked);
+		}
+
+		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
+		{
+			setPreferencesFromResource(R.xml.settings_app_backup, rootKey);
+
+			Preference exportBookmarks =
+			    findPreference(getString(R.string.preference_key_security_export_bookmarks));
+			if (exportBookmarks != null)
+				exportBookmarks.setOnPreferenceClickListener(pref -> {
+					startExport();
+					return true;
+				});
+
+			Preference importBookmarks =
+			    findPreference(getString(R.string.preference_key_security_import_bookmarks));
+			if (importBookmarks != null)
+				importBookmarks.setOnPreferenceClickListener(pref -> {
+					startImport();
+					return true;
+				});
+		}
+
+		private void onBackupStateChanged(BackupViewModel.BackupState state)
+		{
+			if (state == null)
+				return;
+
+			if (state.busy)
+			{
+				Toast.makeText(requireContext(), R.string.info_backup_busy, Toast.LENGTH_SHORT)
+				    .show();
+			}
+			else if (!state.success && state.message != null)
+			{
+				new AlertDialog.Builder(requireContext())
+				    .setTitle(R.string.settings_header_backup)
+				    .setMessage(state.message)
+				    .setPositiveButton(android.R.string.ok, null)
+				    .show();
+				viewModel.clearFinished();
+			}
+		}
+
+		private static EditText newPasswordField(Context context)
+		{
+			EditText field = new EditText(context);
+			field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+			return field;
+		}
+
+		private static void setPasswordVisible(boolean visible, EditText... fields)
+		{
+			final int variation = visible ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+			                              : InputType.TYPE_TEXT_VARIATION_PASSWORD;
+			for (EditText field : fields)
+			{
+				if (field == null)
+					continue;
+				field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+				field.setSelection(field.length());
+			}
+		}
+
+		private void showPasswordDialog(boolean confirm, Consumer<char[]> action, Runnable onCancel)
+		{
+			Context context = requireContext();
+			final EditText passwordView = newPasswordField(context);
+			final EditText confirmView = confirm ? newPasswordField(context) : null;
+			LinearLayout layout = new LinearLayout(context);
+			layout.setOrientation(LinearLayout.VERTICAL);
+			layout.addView(passwordView);
+			if (confirmView != null)
+			{
+				confirmView.setHint(R.string.dlg_hint_backup_password_confirm);
+				layout.addView(confirmView);
+			}
+			CheckBox showPassword = new CheckBox(context);
+			showPassword.setText(R.string.dlg_backup_show_password);
+			showPassword.setOnCheckedChangeListener(
+			    (button, checked) -> setPasswordVisible(checked, passwordView, confirmView));
+			layout.addView(showPassword);
+
+			AlertDialog dialog =
+			    new AlertDialog.Builder(context)
+			        .setTitle(R.string.dlg_title_backup_password)
+			        .setMessage(getString(R.string.dlg_msg_backup_password,
+			                              BackupCrypto.MIN_PASSWORD_LENGTH))
+			        .setView(layout)
+			        .setPositiveButton(android.R.string.ok, null) // handler set below, see onShow
+			        .setNegativeButton(android.R.string.cancel, (d, w) -> d.cancel())
+			        .create();
+			if (onCancel != null)
+				dialog.setOnCancelListener(d -> onCancel.run());
+
+			// Intercept the positive button while the dialog is still shown: a too-short
+			// password shows a hint and keeps the dialog open so the user can retry instead
+			// of silently losing their input.
+			dialog.setOnShowListener(d -> {
+				Button ok = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+				if (ok == null)
+					return;
+				ok.setOnClickListener(v -> {
+					String password = passwordView.getText().toString();
+					if (password.length() < BackupCrypto.MIN_PASSWORD_LENGTH)
+					{
+						Toast
+						    .makeText(context,
+						              getString(R.string.error_backup_password_too_short,
+						                        BackupCrypto.MIN_PASSWORD_LENGTH),
+						              Toast.LENGTH_LONG)
+						    .show();
+						return; // keep dialog open for retry
+					}
+					if (confirmView != null && !password.equals(confirmView.getText().toString()))
+					{
+						Toast
+						    .makeText(context, R.string.error_backup_password_mismatch,
+						              Toast.LENGTH_LONG)
+						    .show();
+						return;
+					}
+					action.accept(password.toCharArray());
+					d.dismiss();
+				});
+			});
+
+			dialog.show();
+		}
+
+		private void startExport()
+		{
+			String fileName = String.format(Locale.US, "afreerdp-backup-%1$tY%1$tm%1$td.json",
+			                                Calendar.getInstance().getTime());
+			exportLauncher.launch(fileName);
+		}
+
+		private void onExportLocationPicked(Uri uri)
+		{
+			if (uri == null)
+				return;
+			final Runnable deleteFile = () -> viewModel.discardExportFile(uri);
+			showPasswordDialog(true,
+			                   password -> viewModel.exportBookmarks(password, uri), deleteFile);
+		}
+
+		private void startImport()
+		{
+			importLauncher.launch(new String[] { "*/*" });
+		}
+
+		private void onImportLocationPicked(Uri uri)
+		{
+			if (uri == null)
+				return;
+			viewModel.checkBackupFile(uri);
+		}
+
+		private void onBackupFileChecked(Uri uri)
+		{
+			if (uri == null)
+				return;
+			viewModel.consumeCheckedFile();
+			showPasswordDialog(false, password -> viewModel.importBookmarks(password, uri), null);
+		}
+	}
+
 	public static class SecurityFragment extends PreferenceFragmentCompat
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
@@ -173,6 +398,8 @@ public class ApplicationSettingsActivity
 			if (dir.isDirectory())
 			{
 				String[] children = dir.list();
+				if (children == null) // deleted concurrently or not listable: treat as empty
+					return dir.delete();
 				for (String file : children)
 				{
 					if (!deleteDirectory(new File(dir, file)))
@@ -221,6 +448,7 @@ public class ApplicationSettingsActivity
 		PreferenceManager.setDefaultValues(appContext, R.xml.settings_app_power, false);
 		PreferenceManager.setDefaultValues(appContext, R.xml.settings_app_security, false);
 		PreferenceManager.setDefaultValues(appContext, R.xml.settings_app_ui, false);
+		PreferenceManager.setDefaultValues(appContext, R.xml.settings_app_backup, false);
 		PreferenceManager.setDefaultValues(appContext, R.xml.settings_app_experimental, false);
 		SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(appContext);
 

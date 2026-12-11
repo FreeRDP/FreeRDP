@@ -17,8 +17,7 @@
  * limitations under the License.
  */
 
-#ifndef FREERDP_LIB_CORE_GATEWAY_WEBSOCKET_H
-#define FREERDP_LIB_CORE_GATEWAY_WEBSOCKET_H
+#pragma once
 
 #include <winpr/wtypes.h>
 #include <winpr/stream.h>
@@ -61,6 +60,16 @@ FREERDP_LOCAL websocket_context* websocket_context_new(void);
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL websocket_context_reset(websocket_context* context);
 
+/** Build the masked frame for sPacket without sending it, for callers that need to control how
+ *  it is written (partial writes, deadlines). Returns nullptr once a close frame was built. */
+WINPR_ATTR_MALLOC(Stream_Free, 1)
+FREERDP_LOCAL wStream* websocket_context_frame_new(websocket_context* context, wStream* sPacket,
+                                                   WEBSOCKET_OPCODE opcode);
+
+/** Whether a close frame was sent: nothing more can be sent on this websocket. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL websocket_context_is_closing(const websocket_context* context);
+
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL websocket_context_write_wstream(websocket_context* context, BIO* bio,
                                                    wStream* sPacket, WEBSOCKET_OPCODE opcode);
@@ -81,5 +90,3 @@ FREERDP_LOCAL wStream* websocket_context_packet_new(size_t len, WEBSOCKET_OPCODE
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataPacket,
                                                    UINT32 maskingKey);
-
-#endif /* FREERDP_LIB_CORE_GATEWAY_WEBSOCKET_H */

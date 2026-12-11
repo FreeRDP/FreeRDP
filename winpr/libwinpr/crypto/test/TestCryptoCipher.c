@@ -40,6 +40,12 @@ static BOOL test_crypto_cipher_aes_128_cbc(BOOL ex)
 		return FALSE;
 	}
 
+	if (!winpr_Cipher_SetPadding(ctx, FALSE))
+	{
+		(void)fprintf(stderr, "%s: winpr_Cipher_SetPadding (encrypt) failed\n", __func__);
+		goto out;
+	}
+
 	ilen = strnlen(plaintext, sizeof(plaintext)) + 1;
 	memcpy(ibuf, plaintext, ilen);
 

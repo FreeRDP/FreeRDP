@@ -48,6 +48,10 @@
 #define TAG CHANNELS_TAG("video.client")
 
 #include "video_main.h"
+#include "video_reassembly.h"
+
+/* Maximum number of frames in the queue. If the queue grows too large late frames are discarded. */
+#define QUEUE_SIZE_LIMIT 64u
 
 typedef struct
 {
@@ -86,6 +90,7 @@ typedef struct
 	wStream* currentSample;
 	UINT64 lastPublishTime;
 	UINT64 nextPublishTime;
+	VIDEO_REASSEMBLY_STATE reassembly;
 	volatile LONG refCounter;
 	H264_CONTEXT* h264;
 	VideoSurface* surface;
@@ -267,6 +272,8 @@ static PresentationContext* PresentationContext_new(VideoClientContext* video, B
 		goto fail;
 	}
 
+	video_reassembly_state_init(&ret->reassembly);
+
 	ret->surface = video->createSurface(video, x, y, width, height);
 	if (!ret->surface)
 	{
@@ -346,6 +353,15 @@ fail:
 	return nullptr;
 }
 
+static void drain_queue(VideoClientContextPriv* priv, size_t limit)
+{
+	while (Queue_Count(priv->frames) > limit)
+	{
+		VideoFrame* frame = Queue_Dequeue(priv->frames);
+		VideoFrame_free(priv, frame);
+	}
+}
+
 void VideoClientContextPriv_free(VideoClientContextPriv* priv)
 {
 	if (!priv)
@@ -354,14 +370,7 @@ void VideoClientContextPriv_free(VideoClientContextPriv* priv)
 	EnterCriticalSection(&priv->framesLock);
 
 	if (priv->frames)
-	{
-		while (Queue_Count(priv->frames))
-		{
-			VideoFrame* frame = Queue_Dequeue(priv->frames);
-			if (frame)
-				VideoFrame_free(priv, frame);
-		}
-	}
+		drain_queue(priv, 0);
 
 	Queue_Free(priv->frames);
 	LeaveCriticalSection(&priv->framesLock);
@@ -551,11 +560,13 @@ static UINT video_PresentationRequest(VideoClientContext* video,
 			goto fail;
 		}
 
-		priv->currentPresentation = PresentationContext_new(
-		    video, req->PresentationId,
-		    WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelLeft + geom->left),
-		    WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelTop + geom->top), req->SourceWidth,
-		    req->SourceHeight);
+		priv->currentPresentation =
+		    PresentationContext_new(video, req->PresentationId,
+		                            WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelLeft) +
+		                                WINPR_ASSERTING_INT_CAST(uint32_t, geom->left),
+		                            WINPR_ASSERTING_INT_CAST(uint32_t, geom->topLevelTop) +
+		                                WINPR_ASSERTING_INT_CAST(uint32_t, geom->top),
+		                            req->SourceWidth, req->SourceHeight);
 		if (!priv->currentPresentation)
 		{
 			WLog_ERR(TAG, "unable to create presentation video");
@@ -917,6 +928,34 @@ static UINT video_VideoData(VideoClientContext* context, const TSMM_VIDEO_DATA* 
 		goto out;
 	}
 
+	BOOL startNewSample = FALSE;
+	BOOL networkError = FALSE;
+	const VIDEO_REASSEMBLY_ACTION action = video_reassembly_feed(
+	    &presentation->reassembly, data->CurrentPacketIndex, data->PacketsInSample,
+	    data->SampleNumber, &startNewSample, &networkError);
+
+	if (networkError)
+	{
+		/* MS-RDPEVOR 2.2.1.4: NETWORK_ERROR SHOULD be sent whenever the client detects
+		 * missing or out-of-order packets, the server answers with a keyframe */
+		TSMM_CLIENT_NOTIFICATION notif = WINPR_C_ARRAY_INIT;
+		notif.PresentationId = presentation->PresentationId;
+		notif.NotificationType = TSMM_CLIENT_NOTIFICATION_TYPE_NETWORK_ERROR;
+
+		if (video_control_send_client_notification(context, &notif) != CHANNEL_RC_OK)
+			WLog_ERR(TAG, "unable to send network error notification");
+	}
+
+	if (action == VIDEO_REASSEMBLY_DROP)
+	{
+		WLog_DBG(TAG, "dropping out-of-sequence packet %" PRIu16 "/%" PRIu16 " of sample %" PRIu32,
+		         data->CurrentPacketIndex, data->PacketsInSample, data->SampleNumber);
+		goto out;
+	}
+
+	if (startNewSample)
+		Stream_ResetPosition(presentation->currentSample);
+
 	const size_t collected = Stream_GetPosition(presentation->currentSample);
 	if ((collected > VIDEO_MAX_SAMPLE_SIZE) || (data->cbSample > VIDEO_MAX_SAMPLE_SIZE - collected))
 	{
@@ -936,7 +975,7 @@ static UINT video_VideoData(VideoClientContext* context, const TSMM_VIDEO_DATA* 
 
 	Stream_Write(presentation->currentSample, data->pSample, data->cbSample);
 
-	if (data->CurrentPacketIndex == data->PacketsInSample)
+	if (action == VIDEO_REASSEMBLY_COMPLETE)
 	{
 		VideoSurface* surface = presentation->surface;
 		H264_CONTEXT* h264 = presentation->h264;
@@ -982,7 +1021,10 @@ static UINT video_VideoData(VideoClientContext* context, const TSMM_VIDEO_DATA* 
 			goto out;
 		}
 
+		Queue_Lock(priv->frames);
+		drain_queue(priv, QUEUE_SIZE_LIMIT);
 		enqueueResult = Queue_Enqueue(priv->frames, frame);
+		Queue_Unlock(priv->frames);
 
 		if (!enqueueResult)
 		{

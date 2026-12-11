@@ -10,6 +10,7 @@ static char* key3 = "key3";
 static char* val1 = "val1";
 static char* val2 = "val2";
 static char* val3 = "val3";
+static char appleVal[] = "apple";
 
 static int test_hash_table_pointer(void)
 {
@@ -104,7 +105,7 @@ static int test_hash_table_pointer(void)
 		goto fail;
 	}
 
-	if (!HashTable_SetItemValue(table, key2, "apple"))
+	if (!HashTable_SetItemValue(table, key2, appleVal))
 		goto fail;
 	value = (char*)HashTable_GetItemValue(table, key2);
 
@@ -117,6 +118,18 @@ static int test_hash_table_pointer(void)
 	if (!HashTable_Contains(table, key2))
 	{
 		printf("HashTable_Contains: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (!HashTable_ContainsValue(table, appleVal))
+	{
+		printf("HashTable_ContainsValue: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (HashTable_ContainsValue(table, "not-present"))
+	{
+		printf("HashTable_ContainsValue: Expected : FALSE, Actual: TRUE\n");
 		goto fail;
 	}
 
@@ -242,7 +255,7 @@ static int test_hash_table_string(void)
 		goto fail;
 	}
 
-	if (!HashTable_SetItemValue(table, key2, "apple"))
+	if (!HashTable_SetItemValue(table, key2, appleVal))
 		goto fail;
 	value = (char*)HashTable_GetItemValue(table, key2);
 
@@ -255,6 +268,18 @@ static int test_hash_table_string(void)
 	if (!HashTable_Contains(table, key2))
 	{
 		printf("HashTable_Contains: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (!HashTable_ContainsValue(table, appleVal))
+	{
+		printf("HashTable_ContainsValue: Expected : TRUE, Actual: FALSE\n");
+		goto fail;
+	}
+
+	if (HashTable_ContainsValue(table, "not-present"))
+	{
+		printf("HashTable_ContainsValue: Expected : FALSE, Actual: TRUE\n");
 		goto fail;
 	}
 
@@ -537,6 +562,55 @@ out:
 	return retCode;
 }
 
+static BOOL foreachClearAndStop(WINPR_ATTR_UNUSED const void* key, WINPR_ATTR_UNUSED void* value,
+                                void* arg)
+{
+	HashTable_Clear(arg);
+	return FALSE;
+}
+
+/** regression: HashTable_Clear called from a foreach callback must visit every bucket entry
+ *  exactly once and leave the table empty instead of looping on the first entry */
+static int test_hash_foreach_clear(void)
+{
+	int retCode = 0;
+	wHashTable* table = HashTable_New(FALSE);
+	if (!table)
+		return -1;
+
+	wObject* obj = HashTable_ValueObject(table);
+	obj->fnObjectFree = earlyExitValueFree;
+	earlyExitFreed = 0;
+
+	if (!insertEarlyExitValues(table, 3))
+	{
+		retCode = -2;
+		goto out;
+	}
+
+	if (HashTable_Foreach(table, foreachClearAndStop, table))
+	{
+		retCode = -3;
+		goto out;
+	}
+
+	if ((HashTable_Count(table) != 0) || (earlyExitFreed != 3))
+	{
+		retCode = -4;
+		goto out;
+	}
+
+	if (!insertEarlyExitValues(table, 2))
+	{
+		retCode = -5;
+		goto out;
+	}
+
+out:
+	HashTable_Free(table);
+	return retCode;
+}
+
 int TestHashTable(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -553,5 +627,8 @@ int TestHashTable(int argc, char* argv[])
 
 	if (test_hash_foreach_early_exit() < 0)
 		return 4;
+
+	if (test_hash_foreach_clear() < 0)
+		return 5;
 	return 0;
 }

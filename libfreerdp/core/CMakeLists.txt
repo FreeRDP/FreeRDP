@@ -28,10 +28,13 @@ freerdp_include_directory_add(${OPENSSL_INCLUDE_DIR})
 set(${MODULE_PREFIX}_GATEWAY_DIR "gateway")
 
 set(${MODULE_PREFIX}_GATEWAY_SRCS
+    ${${MODULE_PREFIX}_GATEWAY_DIR}/gateway.c
+    ${${MODULE_PREFIX}_GATEWAY_DIR}/gateway.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/tsg.c
     ${${MODULE_PREFIX}_GATEWAY_DIR}/tsg.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rdg.c
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rdg.h
+    ${${MODULE_PREFIX}_GATEWAY_DIR}/rdg_private.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rpc.c
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rpc.h
     ${${MODULE_PREFIX}_GATEWAY_DIR}/rpc_bind.c
@@ -116,6 +119,8 @@ set(${MODULE_PREFIX}_SRCS
     timezone.c
     timezone.h
     childsession.c
+    remote_shadow.c
+    remote_shadow.h
     rdp.c
     rdp.h
     tcp.c
@@ -148,6 +153,8 @@ set(${MODULE_PREFIX}_SRCS
     display.h
     credssp_auth.c
     credssp_auth.h
+    tsssp.c
+    tsssp.h
     rdstls.c
     rdstls.h
     aad.c
@@ -192,6 +199,12 @@ if(WITH_RDPEUDP)
 endif()
 
 freerdp_module_add(${${MODULE_PREFIX}_SRCS})
+
+if(WITH_LIBSMB2)
+  freerdp_module_add(remote_shadow_rpc.c)
+  freerdp_library_add(libsmb2)
+  freerdp_pc_add_requires_private("libsmb2")
+endif()
 
 if(WIN32)
   set(${MODULE_PREFIX}_LIBS ${${MODULE_PREFIX}_LIBS} ws2_32)

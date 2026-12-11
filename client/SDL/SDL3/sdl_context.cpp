@@ -25,11 +25,13 @@
 #include "sdl_context.hpp"
 #include "sdl_config.hpp"
 #include "sdl_channels.hpp"
+#include "sdl_input_mapping.hpp"
 #include "sdl_monitor.hpp"
 #include "sdl_display_offsets.hpp"
 #include "sdl_pointer.hpp"
 #include "sdl_touch.hpp"
 #include "sdl_prefs.hpp"
+#include "sdl_utils.hpp"
 
 #include <sdl_common_utils.hpp>
 #include <scoped_guard.hpp>
@@ -40,6 +42,7 @@
 #include <freerdp/client/aad_helper.h>
 #include <freerdp/client/geometry.h>
 #include <freerdp/gdi/gdi.h>
+#include <freerdp/client/monitor.h>
 
 static constexpr auto sdl_allow_screensaver = "sdl-allow-screensaver";
 static constexpr auto sdl_connection_dialog = "sdl-connection-dialog";
@@ -141,7 +144,12 @@ void SdlContext::setMetadata()
 		wmclass = SDL_CLIENT_UUID;
 
 	SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING, wmclass);
+#if !defined(__APPLE__)
+	/* On macOS SDL names the application menu (About, Hide, Quit) after this. Leave it unset
+	 * so SDL takes CFBundleName from the bundle's Info.plist, the name the user sees in the
+	 * Dock and Finder. */
 	SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, SDL_CLIENT_NAME);
+#endif
 	SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING, SDL_CLIENT_VERSION);
 	SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, SDL_CLIENT_VENDOR);
 	SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_COPYRIGHT_STRING, SDL_CLIENT_COPYRIGHT);
@@ -234,9 +242,13 @@ BOOL SdlContext::preConnect(freerdp* instance)
 
 		/* The server takes the scale of a single monitor from the core data only, so put the
 		 * display scale there too. Otherwise the session starts at 100% and is redone once the
-		 * display channel sends the layout. */
+		 * display channel sends the layout.
+		 * Only when the session covers whole displays: a window of a fixed /size is sized in
+		 * pixels, so at the display's scale everything in it would be twice as big. */
 		const auto overrides = freerdp_settings_get_uint64(settings, FreeRDP_MonitorOverrideFlags);
-		if (((overrides & FREERDP_MONITOR_OVERRIDE_DESKTOP_SCALE) == 0) &&
+		const bool coversDisplays = freerdp_settings_get_bool(settings, FreeRDP_Fullscreen) ||
+		                            freerdp_settings_get_bool(settings, FreeRDP_UseMultimon);
+		if (coversDisplays && ((overrides & FREERDP_MONITOR_OVERRIDE_DESKTOP_SCALE) == 0) &&
 		    !freerdp_settings_get_bool(settings, FreeRDP_SmartSizing))
 		{
 			UINT32 scale = 0;
@@ -248,7 +260,11 @@ BOOL SdlContext::preConnect(freerdp* instance)
 					scale = monitor->attributes.desktopScaleFactor;
 			}
 			if ((scale == 0) && !sdl->monitorIds().empty())
-				scale = sdl->getDisplay(sdl->monitorIds().front()).attributes.desktopScaleFactor;
+			{
+				auto monitor = sdl->getDisplay(sdl->monitorIds().front());
+				sdl->applyMonitorScaleOverride(monitor);
+				scale = monitor.attributes.desktopScaleFactor;
+			}
 			if ((scale >= 100) && (scale <= 500))
 			{
 				if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopScaleFactor, scale))
@@ -328,7 +344,12 @@ BOOL SdlContext::preConnect(freerdp* instance)
 	if (dialog && !freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
 	{
 		sdl->getDialog().create(instance->context);
-		sdl->getDialog().setTitle("Connecting to '%s'", freerdp_settings_get_server_name(settings));
+		/* Name the server as the session window will (/t), when one was given. Through a
+		 * local proxy the server name is only the proxy's address. */
+		const char* title = freerdp_settings_get_string(settings, FreeRDP_WindowTitle);
+		if (!title || (strlen(title) == 0))
+			title = freerdp_settings_get_server_name(settings);
+		sdl->getDialog().setTitle("Connecting to '%s'", title);
 		sdl->getDialog().showInfo("The connection is being established\n\nPlease wait...");
 	}
 
@@ -546,6 +567,7 @@ bool SdlContext::createWindows()
 		{
 			window.setOffsetX(originX - monitor->x);
 			window.setOffsetY(originY - monitor->y);
+			window.setLayoutPosition({ monitor->x, monitor->y });
 		}
 
 		_windows.insert({ window.id(), std::move(window) });
@@ -611,7 +633,11 @@ bool SdlContext::updateWindowList()
 	std::vector<rdpMonitor> list;
 	list.reserve(_windows.size());
 	for (const auto& win : _windows)
-		list.push_back(win.second.monitor(_windows.size() == 1));
+	{
+		auto monitor = win.second.monitor(_windows.size() == 1);
+		applyMonitorScaleOverride(monitor);
+		list.push_back(monitor);
+	}
 
 #if defined(__EMSCRIPTEN__)
 	if ((list.size() == 1) && (list.at(0).width > 0) && (list.at(0).height > 0))
@@ -643,6 +669,7 @@ bool SdlContext::updateWindow(SDL_WindowID id)
 
 	auto& w = _windows.at(id);
 	auto m = w.monitor(true);
+	applyMonitorScaleOverride(m);
 	auto r = w.rect();
 	m.width = r.w;
 	m.height = r.h;
@@ -991,16 +1018,6 @@ int SdlContext::error_info_to_error(DWORD* pcode, char** msg, size_t* len) const
 	return exit_code;
 }
 
-void SdlContext::applyMonitorOffset(SDL_WindowID window, float& x, float& y) const
-{
-	if (!freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon))
-		return;
-
-	auto w = getWindowForId(window);
-	x -= static_cast<float>(w->offsetX());
-	y -= static_cast<float>(w->offsetY());
-}
-
 void SdlContext::updateMonitorDataFromOffsets()
 {
 	for (auto& entry : _windows)
@@ -1074,10 +1091,10 @@ bool SdlContext::showOverlay(bool on)
 	if (on || !isConnected())
 		return true;
 
-	/* hidden: present the picture once without it */
+	/* hidden: present the picture once without it, with a notification if there is one */
 	auto window = overlayWindow();
 	if (window)
-		window->updateSurface();
+		window->updateSurface(&_overlay);
 	return true;
 }
 
@@ -1207,6 +1224,71 @@ SdlWindow* SdlContext::getFirstWindow()
 	return &_windows.begin()->second;
 }
 
+bool SdlContext::setNotification(const std::string& message)
+{
+	{
+		std::scoped_lock lock(_notificationLock);
+		_notification = message;
+	}
+
+	return SDL_RunOnMainThread(
+	    [](void* user) { static_cast<SdlContext*>(user)->updateNotification(); }, this, false);
+}
+
+void SdlContext::updateNotification()
+{
+	std::string message;
+	{
+		std::scoped_lock lock(_notificationLock);
+		message = _notification;
+	}
+
+	/* Also over the session picture, where the user looks; RemoteApp windows are the
+	 * server's, so there only the title shows it. */
+	_overlay.setNotification(message);
+	auto overlay = overlayWindow();
+	if (overlay && isConnected())
+		overlay->updateSurface(&_overlay);
+
+	if (message.empty())
+	{
+		/* Restore the title the window had before the first notification. */
+		if (_notificationWindow != 0)
+		{
+			auto window = SDL_GetWindowFromID(_notificationWindow);
+			if (window)
+				std::ignore = SDL_SetWindowTitle(window, _notificationSavedTitle.c_str());
+		}
+		_notificationWindow = 0;
+		_notificationSavedTitle.clear();
+		return;
+	}
+
+	/* Save the title only for the first notification: a following one replaces the
+	 * message, the saved title stays the one to restore. */
+	if (_notificationWindow == 0)
+	{
+		auto window = getFirstWindow();
+		if (!window)
+			return;
+
+		auto sdlWindow = window->window();
+		_notificationWindow = SDL_GetWindowID(sdlWindow);
+		_notificationSavedTitle = SDL_GetWindowTitle(sdlWindow);
+	}
+
+	auto window = SDL_GetWindowFromID(_notificationWindow);
+	if (!window)
+	{
+		_notificationWindow = 0;
+		_notificationSavedTitle.clear();
+		return;
+	}
+
+	const auto title = _notificationSavedTitle + " - " + message;
+	std::ignore = SDL_SetWindowTitle(window, title.c_str());
+}
+
 sdlDispContext& SdlContext::getDisplayChannelContext()
 {
 	return _disp;
@@ -1276,23 +1358,20 @@ bool SdlContext::handleEvent(const SDL_MouseMotionEvent& ev)
 			_rail.completeLocalMoveIfPending();
 		return true;
 	}
-	if (_rail.enabled() && _rail.translateToServer(ev.windowID, copy.motion.x, copy.motion.y))
-	{
-		_lastMotion = {
-			ev.windowID, { ev.x, ev.y }, { copy.motion.x, copy.motion.y }, _rail.pointerEpoch()
-		};
-		_rail.noteServerPointer(copy.motion.x, copy.motion.y);
-		return SdlTouch::handleEvent(this, copy.motion);
-	}
-
-	if (!getWindowForId(ev.windowID))
+	SDL_FPoint pos{};
+	SDL_FPoint delta{ ev.xrel, ev.yrel };
+	if (!screenToRdp(ev.windowID, { ev.x, ev.y }, pos, &delta))
 		return true; /* Event for an untracked window (e.g. closed dialog) */
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.motion.x, copy.motion.y);
-	removeLocalScaling(copy.motion.xrel, copy.motion.yrel);
-	applyMonitorOffset(copy.motion.windowID, copy.motion.x, copy.motion.y);
+	copy.motion.x = pos.x;
+	copy.motion.y = pos.y;
+	copy.motion.xrel = delta.x;
+	copy.motion.yrel = delta.y;
 
+	if (_rail.enabled() && _rail.ownsWindow(ev.windowID))
+	{
+		_lastMotion = { ev.windowID, { ev.x, ev.y }, pos, _rail.pointerEpoch() };
+		_rail.noteServerPointer(pos.x, pos.y);
+	}
 	return SdlTouch::handleEvent(this, copy.motion);
 }
 
@@ -1300,15 +1379,11 @@ bool SdlContext::handleEvent(const SDL_MouseWheelEvent& ev)
 {
 	SDL_Event copy{};
 	copy.wheel = ev;
-	if (_rail.enabled() &&
-	    _rail.translateToServer(ev.windowID, copy.wheel.mouse_x, copy.wheel.mouse_y))
-		return SdlTouch::handleEvent(this, copy.wheel);
-
-	if (!getWindowForId(ev.windowID))
+	SDL_FPoint pos{};
+	if (!screenToRdp(ev.windowID, { ev.mouse_x, ev.mouse_y }, pos))
 		return true;
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.wheel.mouse_x, copy.wheel.mouse_y);
+	copy.wheel.mouse_x = pos.x;
+	copy.wheel.mouse_y = pos.y;
 	return SdlTouch::handleEvent(this, copy.wheel);
 }
 
@@ -1507,45 +1582,67 @@ bool SdlContext::handleEvent(const SDL_MouseButtonEvent& ev)
 		{
 			_lastRelease = { ev.windowID, ev.timestamp };
 		}
-		if (_rail.translateToServer(ev.windowID, copy.button.x, copy.button.y))
-		{
-			/* The window may have moved since the last motion: keep the server's position. */
-			if ((ev.windowID == _lastMotion.window) &&
-			    (_lastMotion.epoch == _rail.pointerEpoch()) &&
-			    (fabsf(ev.x - _lastMotion.local.x) < FLT_EPSILON) &&
-			    (fabsf(ev.y - _lastMotion.local.y) < FLT_EPSILON))
-			{
-				copy.button.x = _lastMotion.server.x;
-				copy.button.y = _lastMotion.server.y;
-			}
-			/* Record the forwarded left press: it is the anchor of any server modal move/size
-			 * loop this press starts (the loop moves the window by release - anchor). */
-			if ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && (ev.button == SDL_BUTTON_LEFT))
-				_rail.noteLeftPress(copy.button.x, copy.button.y);
-			return SdlTouch::handleEvent(this, copy.button);
-		}
 	}
 
-	if (!getWindowForId(ev.windowID))
+	SDL_FPoint pos{};
+	if (!screenToRdp(ev.windowID, { ev.x, ev.y }, pos))
 		return true;
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.button.x, copy.button.y);
-	applyMonitorOffset(copy.button.windowID, copy.button.x, copy.button.y);
+	copy.button.x = pos.x;
+	copy.button.y = pos.y;
+
+	if (_rail.enabled() && _rail.ownsWindow(ev.windowID))
+	{
+		/* The window may have moved since the last motion: keep the server's position. */
+		if ((ev.windowID == _lastMotion.window) && (_lastMotion.epoch == _rail.pointerEpoch()) &&
+		    (fabsf(ev.x - _lastMotion.local.x) < FLT_EPSILON) &&
+		    (fabsf(ev.y - _lastMotion.local.y) < FLT_EPSILON))
+		{
+			copy.button.x = _lastMotion.server.x;
+			copy.button.y = _lastMotion.server.y;
+		}
+		/* Record the forwarded left press: it is the anchor of any server modal move/size
+		 * loop this press starts (the loop moves the window by release - anchor). */
+		if ((ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) && (ev.button == SDL_BUTTON_LEFT))
+			_rail.noteLeftPress(copy.button.x, copy.button.y);
+	}
 	return SdlTouch::handleEvent(this, copy.button);
+}
+
+bool SdlContext::handlePenEvent(const SDL_Event& ev)
+{
+	if (!SdlPen::available(this))
+		return true;
+	/* Same mapping as the mouse, so it covers desktop and RemoteApp windows. */
+	SDL_FPoint pos{};
+	if (!screenToRdp(ev.pmotion.windowID, { ev.pmotion.x, ev.pmotion.y }, pos))
+		return true;
+	return _pen.handleEvent(this, ev, pos);
 }
 
 bool SdlContext::handleEvent(const SDL_TouchFingerEvent& ev)
 {
+	/* SDL also reports the pen as a finger. Drop that when it is sent as a pen. */
+	if ((ev.touchID == SDL_PEN_TOUCHID) && SdlPen::available(this))
+		return true;
 	if (!getWindowForId(ev.windowID))
+		return true;
+	/* Finger positions are normalized to the window size in points. */
+	int w = 0;
+	int h = 0;
+	if (!SDL_GetWindowSize(SDL_GetWindowFromID(ev.windowID), &w, &h))
+		return true;
+	const auto fw = static_cast<float>(w);
+	const auto fh = static_cast<float>(h);
+	SDL_FPoint pos{};
+	SDL_FPoint delta{ ev.dx * fw, ev.dy * fh };
+	if (!screenToRdp(ev.windowID, { ev.x * fw, ev.y * fh }, pos, &delta))
 		return true;
 	SDL_Event copy{};
 	copy.tfinger = ev;
-	if (!eventToPixelCoordinates(ev.windowID, copy))
-		return true;
-	removeLocalScaling(copy.tfinger.dx, copy.tfinger.dy);
-	removeLocalScaling(copy.tfinger.x, copy.tfinger.y);
-	applyMonitorOffset(copy.tfinger.windowID, copy.tfinger.x, copy.tfinger.y);
+	copy.tfinger.x = pos.x;
+	copy.tfinger.y = pos.y;
+	copy.tfinger.dx = delta.x;
+	copy.tfinger.dy = delta.y;
 	return SdlTouch::handleEvent(this, copy.tfinger);
 }
 
@@ -1608,19 +1705,6 @@ void SdlContext::deleteDisplay(SDL_DisplayID id)
 	_displays.erase(id);
 }
 
-bool SdlContext::eventToPixelCoordinates(SDL_WindowID id, SDL_Event& ev)
-{
-	auto w = getWindowForId(id);
-	if (!w)
-		return false;
-
-	/* Ignore errors here, sometimes SDL has no renderer */
-	auto renderer = w->renderer();
-	if (!renderer)
-		return true;
-	return SDL_ConvertEventToRenderCoordinates(renderer, &ev);
-}
-
 SDL_FPoint SdlContext::applyLocalScaling(const SDL_FPoint& val) const
 {
 	if (!useLocalScale())
@@ -1632,35 +1716,90 @@ SDL_FPoint SdlContext::applyLocalScaling(const SDL_FPoint& val) const
 	return rval;
 }
 
-void SdlContext::removeLocalScaling(float& x, float& y) const
+bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint& rpos,
+                             SDL_FPoint* delta)
 {
-	if (!useLocalScale())
-		return;
-	x /= _localScale.x;
-	y /= _localScale.y;
+	const auto origin = inputOrigin();
+	std::optional<size_t> source;
+	const auto windows = inputWindows(id, origin, source);
+	if (!source)
+		return false;
+	const SDL_FPoint local = _rail.enabled() ? _rail.hitPosition(id, pos) : pos;
+	const auto mapped = sdl_window_to_input(windows, *source, local, origin);
+	if (!mapped)
+		return false;
+	rpos = *mapped;
+	if (delta)
+		*delta = sdl_window_delta_to_input(windows.at(*source), *delta);
+	return true;
 }
 
-SDL_FPoint SdlContext::screenToPixel(SDL_WindowID id, const SDL_FPoint& pos)
+SDL_Point SdlContext::inputOrigin() const
 {
-	auto w = getWindowForId(id);
-	if (!w)
+	auto settings = context()->settings;
+	const auto count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	std::vector<SDL_Rect> layout;
+	layout.reserve(count);
+	for (UINT32 x = 0; x < count; x++)
 	{
-		/* RAIL windows are server-authoritative 1:1 (no local scaling) and not in _windows. */
-		if (_rail.enabled() && _rail.ownsWindow(id))
-			return pos;
-		return {};
+		const auto* monitor = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
+		if (monitor)
+			layout.push_back({ monitor->x, monitor->y, monitor->width, monitor->height });
+	}
+	return sdl_layout_input_origin(layout);
+}
+
+SdlInputWindow SdlContext::inputWindowGeometry(SDL_Window* window, SDL_Renderer* renderer)
+{
+	SdlInputWindow input{};
+	if (!window)
+		return input;
+
+	/* Wayland cannot report window positions; such windows keep their own mapping. */
+	if (!sdl::utils::isWaylandDriver())
+	{
+		SDL_Rect bounds{};
+		if (SDL_GetWindowPosition(window, &bounds.x, &bounds.y) &&
+		    SDL_GetWindowSize(window, &bounds.w, &bounds.h))
+			input.local = bounds;
 	}
 
-	/* Ignore errors here, sometimes SDL has no renderer */
-	auto renderer = w->renderer();
-	if (!renderer)
-		return pos;
+	/* Without a renderer, positions are used as they are. */
+	if (renderer)
+		input.density = SDL_GetWindowPixelDensity(window);
+	return input;
+}
 
-	SDL_FPoint rpos{};
-	if (!SDL_RenderCoordinatesFromWindow(renderer, pos.x, pos.y, &rpos.x, &rpos.y))
-		return {};
-	removeLocalScaling(rpos.x, rpos.y);
-	return rpos;
+std::vector<SdlInputWindow> SdlContext::inputWindows(SDL_WindowID id, const SDL_Point& origin,
+                                                     std::optional<size_t>& source)
+{
+	source.reset();
+	std::vector<SdlInputWindow> windows;
+	windows.reserve(_windows.size());
+
+	const auto multimon = freerdp_settings_get_bool(context()->settings, FreeRDP_UseMultimon);
+	for (auto& entry : _windows)
+	{
+		auto& window = entry.second;
+		const auto isSource = (entry.first == id);
+		/* The RemoteApp desktop window is hidden unless needed. */
+		if (!isSource && ((SDL_GetWindowFlags(window.window()) & SDL_WINDOW_HIDDEN) != 0))
+			continue;
+
+		auto input = inputWindowGeometry(window.window(), window.renderer());
+		if (window.renderer() && useLocalScale())
+			input.scale = _localScale;
+		/* Without /multimon the single window is the only 'monitor': it shows the whole
+		 * desktop, from the layout origin. */
+		input.layout = multimon ? window.layoutPosition() : origin;
+		if (isSource)
+			source = windows.size();
+		windows.push_back(input);
+	}
+
+	_rail.inputWindows(id, windows, source);
+	return windows;
 }
 
 SDL_FPoint SdlContext::pixelToScreen(SDL_WindowID id, const SDL_FPoint& pos)
@@ -1733,6 +1872,19 @@ bool SdlContext::handleEvent(const SDL_Event& ev)
 			const auto& cev = ev.tfinger;
 			return handleEvent(cev);
 		}
+		case SDL_EVENT_PEN_DOWN:
+		case SDL_EVENT_PEN_UP:
+		case SDL_EVENT_PEN_MOTION:
+		case SDL_EVENT_PEN_BUTTON_DOWN:
+		case SDL_EVENT_PEN_BUTTON_UP:
+		case SDL_EVENT_PEN_AXIS:
+			return handlePenEvent(ev);
+		case SDL_EVENT_PEN_PROXIMITY_OUT:
+			/* Without this the server keeps the pen hovering and it fights with the mouse. */
+			if (!SdlPen::available(this))
+				return true;
+			return sdl::utils::inputSent(context(), getWLog(),
+			                             freerdp_client_pen_cancel_all(common()), "pen");
 		case SDL_EVENT_MOUSE_MOTION:
 
 		{
@@ -1809,6 +1961,11 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		}
 	}
 	return 0;
+}
+
+void SdlContext::applyMonitorScaleOverride(rdpMonitor& monitor) const
+{
+	freerdp_client_apply_monitor_scale(context()->settings, &monitor);
 }
 
 CriticalSection& SdlContext::lock()
@@ -2032,6 +2189,14 @@ bool SdlContext::setCursor(const rdpPointer* cursor)
 rdpPointer* SdlContext::cursor() const
 {
 	return _cursor.get();
+}
+
+SDL_Window* SdlContext::cursorWindow() const
+{
+	/* A pen does not give a window the mouse focus. */
+	if (auto window = SDL_GetMouseFocus())
+		return window;
+	return SDL_GetWindowFromID(_pen.window());
 }
 
 bool SdlContext::restoreCursor()

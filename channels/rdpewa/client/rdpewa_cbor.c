@@ -50,6 +50,91 @@ static BOOL check_duplicate(size_t offset, const char* key, BOOL* array, size_t 
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL check_is_uint32(const char* what, cbor_item_t* value)
+{
+	if (!cbor_isa_uint(value))
+	{
+		WLog_ERR(TAG, "\"%s\"is not an unsigned int", what);
+		return FALSE;
+	}
+	const uint64_t val = cbor_get_int(value);
+	if (val > UINT32_MAX)
+	{
+		WLog_ERR(TAG, "\"%s\"is out of range: 0x%16" PRIx64 " > 0x%08" PRIx32, what, val,
+		         UINT32_MAX);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+typedef struct
+{
+	uint64_t remaining;
+	BOOL exceeded;
+} RDPEWA_CBOR_BUDGET;
+
+static void rdpewa_cbor_reserve_items(void* context, uint64_t count)
+{
+	RDPEWA_CBOR_BUDGET* budget = context;
+
+	WINPR_ASSERT(budget);
+
+	if (count > budget->remaining)
+		budget->exceeded = TRUE;
+	else
+		budget->remaining -= count;
+}
+
+static void rdpewa_cbor_reserve_pairs(void* context, uint64_t count)
+{
+	/* one key and one value per pair */
+	rdpewa_cbor_reserve_items(context, count);
+	rdpewa_cbor_reserve_items(context, count);
+}
+
+cbor_item_t* rdpewa_cbor_load(const BYTE* data, size_t length, struct cbor_load_result* result)
+{
+	WINPR_ASSERT(data || (length == 0));
+	WINPR_ASSERT(result);
+
+	/* cbor_load allocates the element table of a definite length array or map as soon as it
+	 * has read the header, before any of the announced elements was seen.
+	 * Every element is at least one byte long, so the element counts announced in well
+	 * formed data can not add up to more than its length. Check that (this pass does not
+	 * allocate) before the item tree is built. */
+	RDPEWA_CBOR_BUDGET budget = { .remaining = length, .exceeded = FALSE };
+	struct cbor_callbacks callbacks = cbor_empty_callbacks;
+	callbacks.array_start = rdpewa_cbor_reserve_items;
+	callbacks.map_start = rdpewa_cbor_reserve_pairs;
+
+	size_t offset = 0;
+	while (offset < length)
+	{
+		const struct cbor_decoder_result rc =
+		    cbor_stream_decode(&data[offset], length - offset, &callbacks, &budget);
+
+		/* Incomplete or malformed, cbor_load stops here as well and reports the error */
+		if (rc.status != CBOR_DECODER_FINISHED)
+			break;
+
+		if (budget.exceeded)
+		{
+			WLog_ERR(TAG,
+			         "CBOR item at position %" PRIuz
+			         " announces more elements than fit into %" PRIuz " bytes",
+			         offset, length);
+			result->error.code = CBOR_ERR_NOTENOUGHDATA;
+			result->error.position = offset;
+			result->read = 0;
+			return nullptr;
+		}
+		offset += rc.read;
+	}
+
+	return cbor_load(data, length, result);
+}
+
 BOOL rdpewa_cbor_decode_request(const BYTE* data, size_t length, RDPEWA_REQUEST* out)
 {
 	struct cbor_load_result result = WINPR_C_ARRAY_INIT;
@@ -60,7 +145,7 @@ BOOL rdpewa_cbor_decode_request(const BYTE* data, size_t length, RDPEWA_REQUEST*
 
 	memset(out, 0, sizeof(RDPEWA_REQUEST));
 
-	cbor_item_t* root = cbor_load(data, length, &result);
+	cbor_item_t* root = rdpewa_cbor_load(data, length, &result);
 	if (!root || result.error.code != CBOR_ERR_NONE)
 	{
 		WLog_ERR(TAG, "Failed to decode CBOR request, error %u at position %" PRIuz,
@@ -90,6 +175,8 @@ BOOL rdpewa_cbor_decode_request(const BYTE* data, size_t length, RDPEWA_REQUEST*
 
 		const char* keyStr = (const char*)cbor_string_handle(key);
 		const size_t keyLen = cbor_string_length(key);
+		if (keyLen > INT32_MAX)
+			goto out;
 
 		WLog_DBG(TAG, "  key[%" PRIuz "]: \"%.*s\" type=%u", i,
 		         WINPR_ASSERTING_INT_CAST(int, keyLen), keyStr, cbor_typeof(value));
@@ -118,11 +205,8 @@ BOOL rdpewa_cbor_decode_request(const BYTE* data, size_t length, RDPEWA_REQUEST*
 					if (!check_duplicate(1, keyStr, keyAlreadyUsed, sizeof(keyAlreadyUsed)))
 						goto out;
 
-					if (!cbor_isa_uint(value))
-					{
-						WLog_ERR(TAG, "\"flags\"is not an unsigned int");
+					if (!check_is_uint32("flags", value))
 						goto out;
-					}
 					out->flags = WINPR_ASSERTING_INT_CAST(UINT32, cbor_get_int(value));
 				}
 				break;
@@ -132,11 +216,8 @@ BOOL rdpewa_cbor_decode_request(const BYTE* data, size_t length, RDPEWA_REQUEST*
 					if (!check_duplicate(2, keyStr, keyAlreadyUsed, sizeof(keyAlreadyUsed)))
 						goto out;
 
-					if (!cbor_isa_uint(value))
-					{
-						WLog_ERR(TAG, "\"command\"is not an unsigned int");
+					if (!check_is_uint32("command", value))
 						goto out;
-					}
 					out->command = WINPR_ASSERTING_INT_CAST(UINT32, cbor_get_int(value));
 				}
 				else if (memcmp(keyStr, "request", 7) == 0)
@@ -164,11 +245,8 @@ BOOL rdpewa_cbor_decode_request(const BYTE* data, size_t length, RDPEWA_REQUEST*
 					if (!check_duplicate(4, keyStr, keyAlreadyUsed, sizeof(keyAlreadyUsed)))
 						goto out;
 
-					if (!cbor_isa_uint(value))
-					{
-						WLog_ERR(TAG, "\"timeout\"is not an unsigned int");
+					if (!check_is_uint32("timeout", value))
 						goto out;
-					}
 					out->timeout = WINPR_ASSERTING_INT_CAST(UINT32, cbor_get_int(value));
 				}
 				break;
@@ -338,5 +416,16 @@ wStream* rdpewa_cbor_encode_hresult_response(HRESULT hresult)
 		return nullptr;
 
 	Stream_Write_UINT32(s, (UINT32)hresult);
+	return s;
+}
+
+wStream* rdpewa_cbor_encode_empty_array_response(void)
+{
+	wStream* s = Stream_New(nullptr, 5);
+	if (!s)
+		return nullptr;
+
+	Stream_Write_UINT32(s, (UINT32)S_OK);
+	Stream_Write_UINT8(s, 0x80); /* CBOR array of length 0 */
 	return s;
 }

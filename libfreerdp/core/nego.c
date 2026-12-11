@@ -371,6 +371,18 @@ static BOOL nego_try_connect(rdpNego* nego)
 			break;
 		case PROTOCOL_HYBRID_EX:
 			WLog_Print(nego->log, WLOG_DEBUG, "nego_security_connect with PROTOCOL_HYBRID_EX");
+			/* Remote Credential Guard over the TSSSP package and FreeRDP's TLS, when
+			 * the package can service it (Windows with the native SSPI). Otherwise,
+			 * and when RCG is not requested, use NLA. */
+			if (nego->RemoteCredsGuardRequired && tsssp_is_available())
+			{
+				WLog_Print(nego->log, WLOG_DEBUG, "Remote Credential Guard via TSSSP");
+				nego->SecurityConnected = transport_connect_tsssp(nego->transport);
+				break;
+			}
+			if (nego->RemoteCredsGuardRequired)
+				WLog_Print(nego->log, WLOG_DEBUG,
+				           "Remote Credential Guard via NLA (TSSSP not available)");
 			nego->SecurityConnected = transport_connect_nla(nego->transport, TRUE);
 			break;
 		case PROTOCOL_SSL:
@@ -2053,6 +2065,13 @@ BOOL nego_set_cookie(rdpNego* nego, const char* cookie)
 
 	if (!cookie)
 		return TRUE;
+
+	/* the cookie is sent as a single CRLF terminated line, it must not be multiline. */
+	if (winpr_str_has_control_char(cookie))
+	{
+		WLog_Print(nego->log, WLOG_ERROR, "Invalid cookie, must not contain CR or LF");
+		return FALSE;
+	}
 
 	nego->cookie = _strdup(cookie);
 

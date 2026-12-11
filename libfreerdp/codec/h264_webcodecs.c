@@ -26,9 +26,10 @@
  * h264.c converts them and combines the AVC444 main and auxiliary pictures as it does for
  * every other backend.
  *
- * Browsers return I420 or NV12 for 4:2:0 and I444 for 4:4:4, which are copied as they are.
- * Some (Firefox) return RGB frames instead, converted with the colour description of the
- * stream; h264_webcodecs.js turns those back into full resolution Y'CbCr planes, see
+ * VideoDecoder has no output format to configure, the browser picks it. I420 and I444
+ * frames are copied into the planes as they are; NV12 (hardware decoders) is split into I420
+ * once. Some browsers (Firefox) return RGB frames instead, converted with the colour description
+ * of the stream; h264_webcodecs.js turns those back into full resolution Y'CbCr planes, see
  * h264_wc_copy. The chroma planes are therefore always allocated at full resolution.
  */
 
@@ -379,6 +380,9 @@ static int webcodecs_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	H264_CONTEXT_WEBCODECS* sys = h264->pSystemData;
 	WINPR_ASSERT(sys);
 
+	/* the planes of the last picture are written again below */
+	h264_clear_decoded(h264);
+
 	if (emscripten_is_main_browser_thread())
 		return -1; /* the main thread cannot block for its own asynchronous decode */
 
@@ -455,16 +459,11 @@ static int webcodecs_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		           sys->hevc ? "HEVC" : "H.264", rc);
 	if ((rc != 1) && (rc != H264_WC_YUV444))
 		goto fail;
+
+	h264_set_decoded_i420(h264, sys->plane, sys->stride, job.dim[0], job.dim[1]);
+	/* the planes hold a full resolution 4:4:4 picture instead, see yuv444_planes_decode */
 	h264->yuv444 = (rc == H264_WC_YUV444);
 	rc = 1;
-
-	for (size_t x = 0; x < 3; x++)
-	{
-		h264->pYUVData[x] = sys->plane[x];
-		h264->iStride[x] = sys->stride[x];
-	}
-	h264->YUVWidth = job.dim[0];
-	h264->YUVHeight = job.dim[1];
 fail:
 	free(combined);
 	return rc;
@@ -482,8 +481,8 @@ static void webcodecs_uninit(H264_CONTEXT* h264)
 		                            emscripten_main_runtime_thread_id(), main_close, &sys->handle);
 	else if (sys->handle > 0)
 		main_close(&sys->handle);
-	for (size_t x = 0; x < 3; x++)
-		h264->pYUVData[x] = nullptr;
+	/* the published planes are freed below */
+	h264_clear_decoded(h264);
 	winpr_aligned_free(sys->yuv);
 	free(sys->params);
 	free(sys);

@@ -56,7 +56,10 @@ target_link_libraries(${MODULE_NAME} PRIVATE winpr)
 include(AddFuzzerTest)
 add_fuzzer_test("${FUZZERS}" "winpr")
 
-target_compile_definitions(${MODULE_NAME} PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(
+  ${MODULE_NAME} PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+                         TEST_STREAMPOOL_SIZE_LIMIT=${STREAMPOOL_SIZE_LIMIT}
+)
 set_target_properties(${MODULE_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
 
 foreach(test ${${MODULE_PREFIX}_TESTS})

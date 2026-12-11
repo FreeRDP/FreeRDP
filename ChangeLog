@@ -1,3 +1,365 @@
+# 2026-12-07 Version 3.34.2
+
+Bug and regression fix release.
+
+## What's Changed
+* [shadow,mac] share the pasteboard with the clients (#14366)
+* [shadow,mac] send the cursor at the Accessibility pointer size (#14373)
+* [server,shadow] fix GFX frame ids: the picture freezes after 8 frames (#14375)
+* [client,sdl] Don't cancel dialogs when minimized or occluded (#14377)
+* [client,x11] detectable auto repeat: two quick presses of the same key are two keystrokes (#14380)
+* Antropic12 (#14382)
+* [client,android] copy HTML through the clipboard (#14384)
+* [shadow,mac] clipboard: images both ways, HTML to the Mac (#14376)
+* [channels,rdpsnd] alsa: queue some silence when the stream starts (#14379)
+* [shadow,mac] resize the display to the client's size (#14372)
+* [channels,rdpewa] reply with an empty CBOR array when the list is empty (#14386)
+* [server,shadow,win] ride out DXGI display mode changes (#14392)
+* [primitives,sse] use masked load in *_image_copy_bgr24_bgrx32 (#14394)
+* Papercuts 3.35.0 (#14395)
+* transport: add no-progress deadline to blocking writes (#14360)
+* Antropic13 (#14396)
+* [codec,mf] use real input intervals for encoder timestamps (#14400)
+* [client,sdl2] keep the negotiated size in the first display layout (#14387)
+* [server,shadow,win] derive the WDS loopback port from the server port (#14399)
+* [server,shadow,win] pin the embedded WDS viewer to RDP security (#14398)
+* [core,listener] use exclusive address binding on Windows (#14403)
+* [server,shadow] release dying client subscribers before teardown (#14404)
+* [utils,scard] fix inverted reader filter in ConnectA (#14405)
+* Antropic14 (#14397)
+* [channels,smartcard] fix DeviceServiceEntry error paths (#14406)
+* [core,udp] fix lost relay wake-up in the relay thread (#14408)
+* [client,sdl] show rdpewa notifications without blocking (#14407)
+* [core,gateway] RDG: RFC 6455 GET fallback, reuse working method (#14413)
+* [codec,openh264] check runtime loaded version (#14416)
+* [utils,smartcard] fix partial ATR matches in LocateCardsByATR (#14415)
+* [client,common] fix build with CHANNEL_RAIL=OFF (#14417)
+* [winpr,interlocked] fix the InterlockedExchange fallback race (#14424)
+* Revert "[shadow] wire RFX dirty tile skip into the GFX send path" (#14419)
+* [server,shadow,win] close WDS capture and loopback client lifetime (#14422)
+* [channels,rdpsnd] close the audio device on CHANNEL_EVENT_DETACHED (#14423)
+* [codec,h264,mf] enforce VBR bitrate with adaptive quality (#14421)
+* [codec,zgfx] implement RDP8 bulk compression (#14425)
+* [core,rdpudp] bound out-of-order receive buffering in total bytes (#14429)
+* [primitives,opencl] fix YUV conversion correctness (#14430)
+* [server,shadow,win] synchronize keyboard toggle keys (#14427)
+* [channels,urbdrc] remove the broken hub port status query (#14428)
+* [server,shadow] expand unit test coverage (#14432)
+* [client,sdl] request only announced clipboard formats (#14431)
+* [server,shadow,win] consume refresh requests in WDS (#14420)
+* [channels,rdpsnd] alsa: report queued playback latency (#14433)
+* [core,server] avoid signed shifts for bit 31 (#14436)
+* rdpgfx server: fix zgfx output buffer size estimate (#14435)
+* Antropic15 (#14438)
+* [server,shadow,x11] close capture and resource lifetimes (#14437)
+* [channels,cliprdr] fix server lifecycle and capability negotiation (#14439)
+* [server,shadow] mac: count the interactive clients that connected (#14440)
+* [codec,zgfx] fuzz harnesses and empty input fix (#14442)
+* [client,sdl] map pointer input with the monitor layout (#13431)
+* [packaging,flatpak] update the nightly flatpak deps (#14443)
+* [core,client] lock channels during freerdp_channels_data (#14444)
+* [channels,smartcard] fix ReleaseContext deadlock with queued calls (#14414)
+* [utils,smartcard] lock the context table on every change (#14418)
+* [client,sdl] propagate highdpi flag to popup windows (#14445)
+* [server,shadow] win: chain the cliprdr MonitorReady send (#14447)
+* [core,server] deliver messages completed (#14450)
+* [server,shadow,win] drop stale WINPR_ASSERT on WDS gdi (#14486)
+* [server,shadow] Mutter backend: require libei 1.1 (#14485)
+* [channels,rdpdr] validate device io completion (#14456)
+* winpr: Fix stream shrink copy bounds (#14478)
+* [winpr,crt] fix UTF escape surrogate range checks (#14476)
+* [channels,audin][codec,dsp] audin: try other channel counts on open; FFmpeg DSP: 16-bit PCM is signed (#14492)
+* [channels,audin] fix server format negotiation (#14460)
+* [core,client] release channelsLock on missing open data in freerdp_channels_data (#14466)
+* [core,tcp] ignore unspecified target ports (#14479)
+* [channels,rail] validate conditional client orders (#14467)
+* [codec,zgfx] speed up RDP8 compression (#14451)
+* [core,settings] fix monitor connectivity validation (#14463)
+* [channels,rdpdr] Free drive IRPs on malformed completion (#14459)
+* [channels,drdynvc] answer with the supported DVC version (#14475)
+* [server,shadow] implement Authenticate for the Windows backend (#14458)
+* [winpr,clipboard] fix synthesizer re-registration (#14448)
+* [core,license] include terminators in product info sizes (#14477)
+* [channels,rdpgfx] fix persistent cache export slot index (#14471)
+* [codec,test] add libFuzzer harnesses for rfx and progressive (#14453)
+* [core,license] accept padded EncryptedPremasterSecret blob (#14474)
+* Silence warnings (#14498)
+* [codec,planar] clip destination offsets correctly (#14482)
+* [winpr,pool] initialize the default thread pool once (#14488)
+* [core] zero sensitive buffers before freeing (#14501)
+* [client,X11] init RAIL before the common channel connect handler (#14500)
+* [server,proxy] keep client context ownership (#14470)
+* [core,gateway] fix quoted Set-Cookie value parsing (#14503)
+* [client,windows] send clipboard format list response (#14502)
+* [channels] add server parser fuzzers (#14481)
+* [cache,glyph] fix fragment order parsing (#14472)
+* [core,gateway] fix SOHR debug dump bounds (#14469)
+* Fix unaligned UTF-16 stream reads and fuzz connection setup (#14457)
+* [channels,rdpei] ignore input before client ready (#14461)
+* [client,sdl] rail: keep the size of windows without a sizing frame (#14487)
+* [winpr,collections] fix queue and hash table edge cases (#14473)
+* Fix rdpsnd server wave block sequencing and padding (#14454)
+* [client,x11] announce the initial clipboard owner (#14505)
+* [core,aad] fix leak in JSON serialization (#14507)
+* [core,gateway] RDG: only fall back to GET on a rejected method (#14455)
+
+## New Contributors
+* @rbwork2024 made their first contribution in #14375
+* @0xced made their first contribution in #14377
+* @pcressant made their first contribution in #14363
+* @clintcan made their first contribution in https://github.com/FreeRDP/FreeRDP/pull/14492
+* @antoinegaubil made their first contribution in https://github.com/FreeRDP/FreeRDP/pull/14466
+* @viftode4 made their first contribution in https://github.com/FreeRDP/FreeRDP/pull/14488
+* @Jyers made their first contribution in https://github.com/FreeRDP/FreeRDP/pull/14500
+
+For a complete and detailed change log since the last release run:
+git log 3.34.2...3.34.1
+
+
+# 2026-12-01 Version 3.34.1
+
+Minor bug and regression fix
+
+## What's Changed
+* [codec,dsp] fix GSM610 context reset with SOXR (#14361)
+* antropic11 (#14359)
+* [channels,rdpdr] fix windows hotplug for more than one connection (#14362)
+* [server,shadow] log the certificate error only on failure (#14365)
+* [client,android] clipboard fixes and a per-bookmark option (#14350)
+* Aad error code signed, JWT parameter order, sdl rail SDL_WINDOW_HIGH_PIXEL_DENSITY (#14368)
+* [client,X11] Relay clipboard files between FreeRDP clients (#14297)
+
+## New Contributors
+* @LiveForToday made their first contribution in #14365
+
+For a complete and detailed change log since the last release run:
+git log 3.34.1...3.34.0
+
+Major feature & bugfix release.
+
+* Shadow server now supports wayland-mutter / windows / macos
+* [experimental] AV2 codec support
+* [experimental] HEVC codec support
+* [experimental] server side UDP support
+* sdl client now has a debug overlay
+* we've directly registered to antropic oss-scanner and addressed issues uncovered by it.
+
+## New CMake options
+
+* WITH_SHADOW_MUTTER Enable mutter backend for shadow server, OFF by default.
+* WITH_GFX_AV2 Enable AV2 codec support, OFF by default
+* WITH_RDPEUDP_SERVER Enable server side UDP support, ON by default (dependent option, guarded by WITH_RDPEUDP)
+* WITH_SDL_AUDIO Enable SDL audio backend, OFF by default
+
+## CVE
+
+Due to the huge number of AI generated reports we are still sorting out duplicates.
+We will publish them in the coming days at https://github.com/FreeRDP/FreeRDP/security/advisories
+
+## What's Changed
+* Winpr json uint64 (#13999)
+* Http context (#14002)
+* Gfx runtime scale (#14016)
+* [channels] add SDL3 audio backends for rdpsnd and audin (#14018)
+* [winpr,ndr] store the decoded WCHAR in UTF-16LE (#14060)
+* [server,shadow] release the keys a client leaves down (#13958)
+* [server,shadow] add clipboard (cliprdr) bridge for the Windows subsystem (#13955)
+* [server,shadow] send the sound from a thread of its own (#14092)
+* [gfx] AV2 codec extension (experimental, like AV1) (#13925)
+* [utils,http] use BIO_wait_read (#14120)
+* [server,shadow] a Mutter backend: share a GNOME session on Wayland (#14006)
+* [server,shadow] recover the DXGI capture through transient access denied (#14119)
+* Openssl sig hash (#14122)
+* [server,shadow,win] clipboard: the client address through the settings getter (#14130)
+* [winpr,timezone] deactivate tests (#14131)
+* [server,shadow] Mutter backend, part 2: layout changes, lock keys, cursor, virtual monitor (#14042)
+* [server,shadow] Mutter backend, part 3: sound lock, a pointer for every client, damage safety net (#14094)
+* [server,shadow] resize a graphics pipeline client with Reset Graphics (#14129)
+* [server,shadow] build several subsystems, pick one at start (#14021)
+* [server,shadow] fix warnings in mutter backend (#14134)
+* [server,shadow] tell the client its RTT and bandwidth (#14125)
+* [gdi,gfx] clip a surface at the output's edge (#14126)
+* [server,shadow,mutter] login: getpwuid_r gets the buffer's size (#14124)
+* Gfx checks improved (#14145)
+* [client,sdl] multi-monitor, work area, drag and connect-failure fixes (#14059)
+* [channels,audio] warn when no server format matches the configured one (#14146)
+* [channels,rdpsnd] emscripten: stop scheduled audio when the backlog is dropped (#14135)
+* [shadow,win] warn at startup when a medium integrity process cannot inject into elevated windows (#14139)
+* External rendering services (#14074)
+* Gw hashtable (#14147)
+* [channels,audin] emscripten: capture at the negotiated rate, merge constraints, error hook (#14136)
+* [server,shadow] a clipboard shared (#14061)
+* Hevc preparations (#14151)
+* [server,shadow] survive one refusing output and a failing dxgi init (#14140)
+* [channels,audin] emscripten: load the AudioWorklet from a file (#14155)
+* [utils,pcap] free records written (#14154)
+* [channels,rdpsnd] play queued emscripten samples in the format they came in (#14156)
+* [codec,rfx] abort on invalid decoder value (#14158)
+* [server,shadow] Mutter backend part 4: the desktop takes the client's size (#14141)
+* Avc mixed mode (#14157)
+* [ci,github] close stale pull requests automatically (#14160)
+* [channels,gfx] fix inverted caps filter (#14161)
+* Papercuts & HEVC decoding (#14162)
+* [codec,av1,av2] encoder options: quality, threads, speed, tiles, references (#14143)
+* [channels,audin] emscripten: free the microphone when capture fails to start (#14159)
+* [codec,h264] remove useless variables from H264_CONTEXT_SUBSYSTEM (#14163)
+* Hevc client support (#14164)
+* [winpr,utils] grow streams in steps that match their size (#14165)
+* Bugs along the way (#14166)
+* [client,sdl] take the scale of the window's current display (#14148)
+* [client,sdl] map server disconnect reasons to exit codes (#14168)
+* [channels,audin] winmm,mac: allow Close when capture is not open (#14167)
+* Hevc (#14144)
+* [ci,github] log files created/restored (#14172)
+* [ci,github] split save/restore for mac build (#14173)
+* [ci,github] split build and save steps (#14174)
+* [ci,github] properly name the save/restore actions (#14175)
+* [codec,support] refine encoder/decoder available check (#14176)
+* Bigfixes (#14179)
+* [codec,core] fix AV1 and AV2 available checks (#14181)
+* [channels,rail] fix leak in error branch (#14189)
+* [client,common] /gfx: offer only the AV codecs picked (#14188)
+* [core,license] free the encrypted premaster secret on failure (#14186)
+* [client,sdl] keep the fractions of a wheel notch (#14193)
+* [server,shadow] recreate DXGI devices after device loss (#14190)
+* [server,shadow] resize the surface under its lock (#14192)
+* Rail multi exec (#14150)
+* Sdl external rendering (#14170)
+* Antropic scanner fixes (#14197)
+* Antropic2 (#14200)
+* [client,sdl] fix fullscreen size on scaled wayland displays (#13576)
+* [core,transport] wake the reader when a write fails (#14191)
+* [winpr,tools] makecert: give the certificate its common name again (#14194)
+* [server,shadow] one /codec option for the encoders (#14195)
+* [server,shadow,win] define WITH_WDS_API for the whole WDS backend (#14199)
+* Implement clear compressor (#14202)
+* [client,x11] lock rail operations (#14206)
+* Antropic3 (#14207)
+* [core,gateway] fix a regression from 4ab5ca664fded840d7a98e6e78391a42… (#14210)
+* [codec,hevc] take only the rate control the encoder has (#14204)
+* Antropic4 (#14211)
+* [utils,aad] add sovereign cloud table for AVD authentication (#14201)
+* [codec,jpeg] deprecate unused function (#14217)
+* [aad] fix sovereign cloud selection papercuts (#14218)
+* [client,x11] smooth floatbar slide and cache its resources (#14214)
+* [codec,av1] decode with Apple VideoToolbox (#14220)
+* [codec,av2] decode with threads and row-mt, encode with reduced ref-frame MVs (#14222)
+* [server,shadow] implement SynchronizeEvent (#14221)
+* [server,shadow,win] survive a desktop resize (#14196)
+* [client,sdl] draw whole queue a time (#14237)
+* [cmake] give clang-cl the SIMD target-feature flags it needs (#14236)
+* [server,shadow,win] normalize injected mouse coords on scaled desktops (#14235)
+* [client,common] reset reconnect count only on ACTIVATE (#14234)
+* [core,settings] fix default setting of client EarlyCapabilityFlags (#14232)
+* [codec,audio] a filter format does not need to be valid (#14226)
+* [client,common] one reader for the runtime statistics (#14227)
+* [ci,mingw] fix workflow step names (#14241)
+* [ci,freebsd] update versions (#14242)
+* [winpr,utils] fix jansson integer handling (#14239)
+* [primitives,copy] add 32 to 24 bpp fast paths (#14240)
+* [server,shadow,win] clamp WDS surface copy to inner framebuffer (#14233)
+* [winpr,synch] implement auto-reset semantics for POSIX events (#14171)
+* [core,multitransport] server side UDP multitransport (#14062)
+* [core,client] input lost to a dropped connection does not end the client (#14128)
+* [client, ios] dynamic resolution and iPhone duo support (#14243)
+* Non blocking send queue (#14244)
+* [core,settings] revert enable SupportGraphicsPipeline (#14245)
+* [client,sdl] send each monitor's scale at connect (#14213)
+* [client,android] add Manifest.permission.ACCESS_LOCAL_NETWORK (#14247)
+* [codec,zgfx] clear the history buffer in zgfx_context_reset (#14248)
+* [codec,interleaved] fix leftover pixels in interleaved decode and 24 bpp encode (#14250)
+* [codec,dsp] reset the ADPCM state in freerdp_dsp_context_reset (#14249)
+* [codec,progressive] limit tile cache size (#14252)
+* [winpr,synch] leave attached descriptors alone in the auto-reset cleanup (#14259)
+* [codec,h264] send a full frame after yuv_ensure_buffer resized (#14257)
+* [crypto,x509] convert GEN_IPADD SANs to text (#14258)
+* [codec,rfx] fix decoder state that survives rfx_context_reset and later messages (#14254)
+* [winpr,collections] record the real buffer size in BufferPool_Take (#14255)
+* [core] read what the peer announced: freerdp_get_remote_settings (#14228)
+* Antropic5 (#14263)
+* [channels,rdpgfx] keep the whole confirmed capability set (#14229)
+* [winpr,sspi] forwardable initial TGT and MIC sequence accounting (#14260)
+* [codec,zgfx] reject matches reaching before the history start (#14268)
+* [primitives,yuv] do not offset a null pSrcOdd in the AVC444 row encoder (#14265)
+* [client,common] skip the network check of TestClientStats on emscripten (#14267)
+* [primitives,colors] avoid signed overflow in the yCbCr to RGB C paths (#14266)
+* [codec,nsc] do not read past the row in the SSE2 encoder (#14264)
+* [client,sdl] add a stats and info overlay (#14262)
+* [winpr,tools] makecert test: clean up its directory on Windows (#14270)
+* [winpr,sspicli] LSA authentication package client API (#14261)
+* [client,sdl] fix multimon layout with mixed-scale displays  (#14209)
+* Antropic6 (#14269)
+* [client,common] download pasted server files off the main thread (macOS) (#14251)
+* [codec,av1] release the dav1d data reference when nothing was sent (#14274)
+* [winpr,wlog] each WLog_* call site keeps its own logger (#14273)
+* [codec,progressive] keep tile scratch on the stack (#14281)
+* [codec,zgfx] check the Stream_New result in zgfx_compress (#14275)
+* [client,common] release the clipboard FUSE mount when the client dies (#14280)
+* Fix audio format verification for GSM610 with 0 wBitsPerSample (#14279)
+* [utils,smartcard] free the filtered reader list in ListReadersW (#14278)
+* [winpr,crt] count UTF-8 and UTF-16 lengths without null pointer arithmetic (#14276)
+* [codec,progressive] keep the tile scratch 16 byte aligned (#14293)
+* [primitives,neon] add add_16s_inplace and lShiftC_16s_inplace (#14287)
+* [codec,progressive] reset the frame index in progressive_context_reset (#14282)
+* [winpr,nt] keep the TEB key destructor valid after unload (#14291)
+* [rdpsnd,pulse] Retain sub-millisecond playback timing (#14299)
+* [utils,pcap] refactor PCAP module (#14296)
+* [codec,dsp] limit the MS ADPCM step size in the decoder (#14283)
+* Antropic7 (#14300)
+* Coverity 11 (#14301)
+* [winpr,sspi] CredSSP and TSSSP packages (#14302)
+* fix: restore ICU time zone mapping on big-endian systems (#14305)
+* [winpr,sysinfo] fix NEON detection on Linux aarch64 (#14304)
+* [core,settings] refine default settings (#14303)
+* [core,rdstls] free client credentials after the authentication request (#14310)
+* [utils,scard] fix filtering and device free (#14312)
+* Antropic8 (#14314)
+* [winpr,sspi] kerberos: accept any RFC 4121 Wrap rotation in DecryptMessage (#14307)
+* gdi/gfx: set error status when surface invalidate fails (#14317)
+* [client,common] keep modification time, remove stale download directories (macOS) (#14311)
+* Sdl monitor scale override (#14318)
+* [primitives,yuv] allow odd widths in the generic BGRX single row (#14322)
+* [cache/pointer] Remove check for GrabMouse in update_pointer_position (#14321)
+* [channels,rail] Fix wrong handling of server Compartment Status PDU (#14320)
+* Antropic9 (#14326)
+* [server,rdpsnd] fix context locking (#14328)
+* Antropic10 (#14329)
+* [client,sdl] fix RemoteApp exit on first mouse motion (#14333)
+* [primitives,sse] allow odd widths in the YUV444 tail loops (#14332)
+* [client,sdl,x11] wait for clipboard Monitor Ready again after a reconnect (#14330)
+* [primitives,yuv] allow odd widths in the generic RGB double row (#14331)
+* [server,shadow] assign frame id only when sending (#14338)
+* [core,aad] use the ARM device ID for session host authentication (#14334)
+* [utils,smartcard] avoid double unlock on a context lookup miss (#14339)
+* Cleanups 3.34.0 (#14340)
+* [winpr,sspi] fix the mingw build of the CredSSP package (#14344)
+* Cleanups2 3.34.0 (#14345)
+* [channels,urbdrc] don't time out bulk and interrupt transfers (#14351)
+* [channels,urbdrc] no timeout for interrupt transfers (#14348)
+* [client,x11] guard cached GFX repaint and add pixel tests (#14349)
+* [codec,planar] fix YCoCg decode at a destination offset (#14354)
+* [codec,planar] allocate scratch buffers on demand (#14353)
+
+## New Contributors
+* @mustafaabdullahk made their first contribution in #14165
+* @marinelay made their first contribution in #14186
+* @schotime made their first contribution in #13576
+* @darkstarfire made their first contribution in #14214
+* @Kuroge made their first contribution in #14213
+* @GeekQAQ made their first contribution in #14248
+* @booraik made their first contribution in #14251
+* @saitoha made their first contribution in #14281
+* @softerist made their first contribution in #14291
+* @9pings made their first contribution in #14299
+* @linsein made their first contribution in #14305
+* @MouettE-SC made their first contribution in #14307
+* @geldartjohn made their first contribution in #14330
+* @bassdr made their first contribution in #14348
+
+For a complete and detailed change log since the last release run:
+git log 3.34.0...3.33.1
+
+
 # 2026-11-10 Version 3.33.1
 
 Bugfix and papercut release

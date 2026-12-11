@@ -358,7 +358,7 @@ WINPR_JSON* WINPR_JSON_CreateBool(BOOL boolean)
 
 WINPR_JSON* WINPR_JSON_CreateNumber(double num)
 {
-	double intpart;
+	double intpart = NAN;
 	if (modf(num, &intpart) == 0.0)
 		return revcast(json_integer((json_int_t)intpart));
 	return revcast(json_real(num));

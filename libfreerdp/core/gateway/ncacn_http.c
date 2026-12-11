@@ -75,32 +75,28 @@ fail:
 
 BOOL rpc_ncacn_http_send_in_channel_request(RpcChannel* inChannel)
 {
-	wStream* s = nullptr;
-	SSIZE_T status = 0;
-	rdpCredsspAuth* auth = nullptr;
-	HttpContext* http = nullptr;
-	const SecBuffer* buffer = nullptr;
-	int rc = 0;
-
-	if (!inChannel || !inChannel->auth || !inChannel->http)
+	if (!inChannel || !inChannel->auth || !inChannel->client)
 		return FALSE;
 
-	auth = inChannel->auth;
-	http = inChannel->http;
+	rdpCredsspAuth* auth = inChannel->auth;
+	HttpContext* http = inChannel->client->http;
+	if (!http)
+		return FALSE;
 
-	rc = credssp_auth_authenticate(auth);
+	const int rc = credssp_auth_authenticate(auth);
 	if (rc < 0)
 		return FALSE;
 
 	const size_t contentLength = (rc == 0) ? 0 : 0x40000000;
-	buffer = credssp_auth_have_output_token(auth) ? credssp_auth_get_output_buffer(auth) : nullptr;
-	s = rpc_auth_http_request(http, "RPC_IN_DATA", contentLength, buffer,
-	                          credssp_auth_pkg_name(auth));
+	const SecBuffer* buffer =
+	    credssp_auth_have_output_token(auth) ? credssp_auth_get_output_buffer(auth) : nullptr;
+	wStream* s = rpc_auth_http_request(http, "RPC_IN_DATA", contentLength, buffer,
+	                                   credssp_auth_pkg_name(auth));
 
 	if (!s)
 		return -1;
 
-	status = rpc_channel_write(inChannel, Stream_Buffer(s), Stream_Length(s));
+	const SSIZE_T status = rpc_channel_write(inChannel, Stream_Buffer(s), Stream_Length(s));
 	Stream_Free(s, TRUE);
 	return (status > 0) ? 1 : -1;
 }
@@ -207,16 +203,16 @@ BOOL rpc_ncacn_http_send_out_channel_request(RpcChannel* outChannel, BOOL replac
 	BOOL status = TRUE;
 	wStream* s = nullptr;
 	size_t contentLength = 0;
-	rdpCredsspAuth* auth = nullptr;
-	HttpContext* http = nullptr;
 	const SecBuffer* buffer = nullptr;
 	int rc = 0;
 
-	if (!outChannel || !outChannel->auth || !outChannel->http)
+	if (!outChannel || !outChannel->auth || !outChannel->client)
 		return FALSE;
 
-	auth = outChannel->auth;
-	http = outChannel->http;
+	rdpCredsspAuth* auth = outChannel->auth;
+	HttpContext* http = outChannel->client->http;
+	if (!http)
+		return FALSE;
 
 	rc = credssp_auth_authenticate(auth);
 	if (rc < 0)

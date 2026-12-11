@@ -28,6 +28,7 @@
 
 #include <winpr/crt.h>
 #include <winpr/synch.h>
+#include <winpr/sysinfo.h>
 #include <winpr/print.h>
 #include <winpr/stream.h>
 #include <winpr/winsock.h>
@@ -38,7 +39,7 @@
 #include <freerdp/utils/ringbuffer.h>
 #include <freerdp/utils/smartcardlogon.h>
 
-#include "rdg.h"
+#include "rdg_private.h"
 #include "websocket.h"
 #include "../credssp_auth.h"
 #include "../proxy.h"
@@ -50,6 +51,9 @@
 #define TAG FREERDP_TAG("core.gateway.rdg")
 
 #define AUTH_PKG NEGO_SSP_NAME
+
+/* Bound incremental allocations for control packet payloads as they arrive. */
+#define RDG_CONTROL_PACKET_BUFFER_INCREMENT 1024
 
 /* HTTP channel response fields present flags. */
 #define HTTP_CHANNEL_RESPONSE_FIELD_CHANNELID 0x1
@@ -109,51 +113,9 @@ typedef enum
 #define HTTP_CAPABILITY_REAUTH 0x10
 #define HTTP_CAPABILITY_UDP_TRANSPORT 0x20
 
-typedef struct
-{
-	TRANSFER_ENCODING httpTransferEncoding;
-	BOOL isWebsocketTransport;
-	http_encoding_chunked_context chunked;
-	websocket_context* websocket;
-} rdg_http_encoding_context;
-
-struct rdp_rdg
-{
-	rdpContext* context;
-	BOOL attached;
-	BIO* frontBio;
-	rdpTls* tlsIn;
-	rdpTls* tlsOut;
-	rdpCredsspAuth* auth;
-	HttpContext* http;
-	CRITICAL_SECTION writeSection;
-
-	int state;
-	UINT16 packetRemainingCount;
-	UINT16 reserved1;
-	int timeout;
-	UINT16 extAuth;
-	UINT16 reserved2;
-	rdg_http_encoding_context transferEncoding;
-
-	SmartcardCertInfo* smartcard;
-	wLog* log;
-
-	/* The header of the next packet, as much of it as has arrived: a read that would block returns
-	 * without losing it, and the next read goes on from there (rdg_read_data_packet). */
-	BYTE nextHeader[8];
-	size_t nextHeaderLengthRead;
-};
-
-enum
-{
-	RDG_CLIENT_STATE_INITIAL,
-	RDG_CLIENT_STATE_HANDSHAKE,
-	RDG_CLIENT_STATE_TUNNEL_CREATE,
-	RDG_CLIENT_STATE_TUNNEL_AUTHORIZE,
-	RDG_CLIENT_STATE_CHANNEL_CREATE,
-	RDG_CLIENT_STATE_OPENED,
-};
+static const char RDG_METHOD_OUT_DATA[] = "RDG_OUT_DATA";
+/* RFC 6455 4.1 requires GET for a websocket upgrade, some HTTP proxies reject anything else */
+static const char RDG_METHOD_WEBSOCKET[] = "GET";
 
 #pragma pack(push, 1)
 
@@ -333,10 +295,82 @@ static BOOL rdg_read_http_unicode_string(wLog* log, wStream* s, const WCHAR** st
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL rdg_write_chunked(BIO* bio, wStream* sPacket)
+static BOOL rdg_redirect_continue(rdpRdg* rdg)
+{
+	if (freerdp_shall_disconnect_context(rdg->context))
+	{
+		freerdp_set_last_error_if_not(rdg->context, FREERDP_ERROR_CONNECT_CANCELLED);
+		return FALSE;
+	}
+	if (GetTickCount64() >= rdg->redirectDeadline)
+	{
+		WLog_Print(rdg->log, WLOG_ERROR, "[RDG-REUSE] Gateway response timeout expired");
+		freerdp_set_last_error_if_not(rdg->context, FREERDP_ERROR_CONNECT_TRANSPORT_FAILED);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void rdg_redirect_wait(rdpRdg* rdg, BIO* bio, BOOL writing)
+{
+	const UINT64 now = GetTickCount64();
+	if (now >= rdg->redirectDeadline)
+		return;
+	const long timeout = (long)MIN(50, rdg->redirectDeadline - now);
+	const long rc = (BIO_should_read(bio) || (!BIO_should_write(bio) && !writing))
+	                    ? BIO_wait_read(bio, timeout)
+	                    : BIO_wait_write(bio, timeout);
+	/* Readiness is advisory. Retry the I/O and check the shared deadline again. */
+	WINPR_UNUSED(rc);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_redirect_flush(rdpRdg* rdg, BIO* bio)
+{
+	while (rdg_redirect_continue(rdg))
+	{
+		const int rc = BIO_flush(bio);
+		if ((rc <= 0) && !BIO_should_retry(bio))
+			return FALSE;
+
+		/* The buffered socket can accept a whole write without sending it, and the
+		 * TLS BIO can report a successful flush while bytes are still queued. */
+		if ((rc > 0) && (BIO_wpending(bio) == 0) && (BIO_write_blocked(bio) <= 0))
+			return TRUE;
+		if ((BIO_wpending(bio) > 0) && (BIO_write_blocked(bio) <= 0) && !BIO_should_retry(bio))
+			return FALSE;
+		rdg_redirect_wait(rdg, bio, TRUE);
+	}
+	return FALSE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_redirect_write(rdpRdg* rdg, BIO* bio, const BYTE* data, size_t length)
+{
+	size_t offset = 0;
+	while (offset < length)
+	{
+		if (!rdg_redirect_continue(rdg))
+			return FALSE;
+		const int rc = BIO_write(bio, data + offset, (int)(length - offset));
+		if (rc <= 0)
+		{
+			if (!BIO_should_retry(bio))
+				return FALSE;
+			rdg_redirect_wait(rdg, bio, TRUE);
+			continue;
+		}
+		offset += (size_t)rc;
+	}
+	return rdg_redirect_flush(rdg, bio);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_write_chunked(rdpRdg* rdg, wStream* sPacket)
 {
 	size_t len = 0;
-	int status = 0;
+	BOOL status = FALSE;
+	BIO* bio = rdg->tlsIn->bio;
 	wStream* sChunk = nullptr;
 	char chunkSize[11];
 	(void)sprintf_s(chunkSize, sizeof(chunkSize), "%" PRIXz "\r\n", Stream_Length(sPacket));
@@ -359,20 +393,49 @@ static BOOL rdg_write_chunked(BIO* bio, wStream* sPacket)
 	}
 
 	ERR_clear_error();
-	status = BIO_write(bio, Stream_Buffer(sChunk), (int)len);
+	if (rdg->redirectDeadline)
+	{
+		EnterCriticalSection(&rdg->writeSection);
+		status = rdg_redirect_write(rdg, bio, Stream_Buffer(sChunk), len);
+		LeaveCriticalSection(&rdg->writeSection);
+	}
+	else
+		status = BIO_write(bio, Stream_Buffer(sChunk), (int)len) == (int)len;
 	Stream_Free(sChunk, TRUE);
 
-	return (status == (SSIZE_T)len);
+	return status;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_write_websocket(rdpRdg* rdg, wStream* sPacket)
+{
+	BIO* bio = rdg->tlsOut->bio;
+	websocket_context* websocket = rdg->transferEncoding.websocket;
+
+	if (!rdg->redirectDeadline)
+		return websocket_context_write_wstream(websocket, bio, sPacket, WebsocketBinaryOpcode);
+
+	/* While a redirected channel is replaced, writes are bounded by the phase deadline and
+	 * cancellation, like the chunked HTTP writes. websocket_context_write_wstream waits for
+	 * a blocked socket without either. */
+	wStream* frame = websocket_context_frame_new(websocket, sPacket, WebsocketBinaryOpcode);
+	if (!frame)
+		return FALSE;
+
+	EnterCriticalSection(&rdg->writeSection);
+	const BOOL status = rdg_redirect_write(rdg, bio, Stream_Buffer(frame), Stream_Length(frame));
+	LeaveCriticalSection(&rdg->writeSection);
+	Stream_Free(frame, TRUE);
+	return status;
 }
 
 WINPR_ATTR_NODISCARD
 static BOOL rdg_write_packet(rdpRdg* rdg, wStream* sPacket)
 {
 	if (rdg->transferEncoding.isWebsocketTransport)
-		return websocket_context_write_wstream(rdg->transferEncoding.websocket, rdg->tlsOut->bio,
-		                                       sPacket, WebsocketBinaryOpcode);
+		return rdg_write_websocket(rdg, sPacket);
 
-	return rdg_write_chunked(rdg->tlsIn->bio, sPacket);
+	return rdg_write_chunked(rdg, sPacket);
 }
 
 WINPR_ATTR_NODISCARD
@@ -381,7 +444,11 @@ static int rdg_socket_read(BIO* bio, rdpContext* context, BYTE* pBuffer, size_t 
 {
 	WINPR_ASSERT(encodingContext != nullptr);
 	if (size > INT32_MAX)
+	{
+		/* fatal, callers must not take a stale retry flag for a blocked read */
+		BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 		return -1;
+	}
 
 	if (encodingContext->isWebsocketTransport)
 		return websocket_context_read(encodingContext->websocket, bio, pBuffer, size);
@@ -396,6 +463,7 @@ static int rdg_socket_read(BIO* bio, rdpContext* context, BYTE* pBuffer, size_t 
 		default:
 			WLog_ERR(TAG, "Unknown HTTP transfer encoding %u, aborting",
 			         encodingContext->httpTransferEncoding);
+			BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 			return -1;
 	}
 }
@@ -408,8 +476,8 @@ static BOOL rdg_shall_abort(rdpRdg* rdg)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL rdg_read_all(rdpContext* context, rdpTls* tls, wStream* s, size_t size,
-                         rdg_http_encoding_context* transferEncoding)
+static BOOL rdg_read_all_until(rdpContext* context, rdpTls* tls, wStream* s, size_t size,
+                               rdg_http_encoding_context* transferEncoding, UINT64 deadline)
 {
 	size_t readCount = 0;
 
@@ -419,7 +487,7 @@ static BOOL rdg_read_all(rdpContext* context, rdpTls* tls, wStream* s, size_t si
 	BYTE* pBuffer = Stream_Pointer(s);
 	while (readCount < size)
 	{
-		if (freerdp_shall_disconnect_context(context))
+		if (freerdp_shall_disconnect_context(context) || (deadline && GetTickCount64() >= deadline))
 			return FALSE;
 
 		int status =
@@ -429,7 +497,17 @@ static BOOL rdg_read_all(rdpContext* context, rdpTls* tls, wStream* s, size_t si
 			if (!BIO_should_retry(tls->bio))
 				return FALSE;
 
-			BIO_wait_read(tls->bio, 50);
+			long wait = 50;
+			if (deadline)
+			{
+				const UINT64 now = GetTickCount64();
+				if (now >= deadline)
+					return FALSE;
+				wait = (long)MIN(50, deadline - now);
+			}
+			const long rc = BIO_should_write(tls->bio) ? BIO_wait_write(tls->bio, wait)
+			                                           : BIO_wait_read(tls->bio, wait);
+			WINPR_UNUSED(rc);
 			continue;
 		}
 
@@ -440,8 +518,15 @@ static BOOL rdg_read_all(rdpContext* context, rdpTls* tls, wStream* s, size_t si
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL rdg_read_all(rdpContext* context, rdpTls* tls, wStream* s, size_t size,
+                         rdg_http_encoding_context* transferEncoding)
+{
+	return rdg_read_all_until(context, tls, s, size, transferEncoding, 0);
+}
+
 WINPR_ATTR_MALLOC(Stream_Free, 1)
-static wStream* rdg_receive_packet(rdpRdg* rdg)
+static wStream* rdg_receive_packet_until(rdpRdg* rdg, UINT64 deadline)
 {
 	const size_t header = sizeof(RdgPacketHeader);
 	size_t packetLength = 0;
@@ -450,7 +535,7 @@ static wStream* rdg_receive_packet(rdpRdg* rdg)
 	if (!s)
 		return nullptr;
 
-	if (!rdg_read_all(rdg->context, rdg->tlsOut, s, header, &rdg->transferEncoding))
+	if (!rdg_read_all_until(rdg->context, rdg->tlsOut, s, header, &rdg->transferEncoding, deadline))
 		goto fail;
 
 	Stream_Seek(s, 4);
@@ -466,7 +551,8 @@ static wStream* rdg_receive_packet(rdpRdg* rdg)
 		if (offset + block > packetLength)
 			block = packetLength - offset;
 
-		if (!rdg_read_all(rdg->context, rdg->tlsOut, s, block, &rdg->transferEncoding))
+		if (!rdg_read_all_until(rdg->context, rdg->tlsOut, s, block, &rdg->transferEncoding,
+		                        deadline))
 			goto fail;
 
 		if (!Stream_SafeSeek(s, block))
@@ -593,7 +679,7 @@ static BOOL rdg_send_tunnel_request(rdpRdg* rdg)
 
 fail:
 	Stream_Free(s, TRUE);
-	free(PAACookie);
+	winpr_znfree(PAACookie, PAACookie ? PAACookieLen * sizeof(WCHAR) : 0);
 
 	if (status)
 	{
@@ -1179,7 +1265,7 @@ static BOOL rdg_process_channel_response(rdpRdg* rdg, wStream* s)
 	WLog_Print(rdg->log, WLOG_DEBUG, "channel response errorCode=%s, fieldsPresent=%s", error,
 	           channel_response_fields_present_to_string(fieldsPresent));
 
-	if (FAILED((HRESULT)errorCode))
+	if (errorCode != S_OK)
 	{
 		WLog_Print(rdg->log, WLOG_ERROR, "channel response errorCode=%s, fieldsPresent=%s", error,
 		           channel_response_fields_present_to_string(fieldsPresent));
@@ -1190,6 +1276,8 @@ static BOOL rdg_process_channel_response(rdpRdg* rdg, wStream* s)
 	if (!rdg_process_channel_response_optional(rdg, s, fieldsPresent))
 		return FALSE;
 
+	rdg->channelClosed = FALSE;
+	rdg->closeResponsePending = FALSE;
 	rdg->state = RDG_CLIENT_STATE_OPENED;
 	return TRUE;
 }
@@ -1411,11 +1499,14 @@ static BOOL rdg_tls_connect(rdpRdg* rdg, rdpTls* tls, const char* peerAddress, U
 WINPR_ATTR_NODISCARD
 static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* method,
                                           const char* peerAddress, UINT32 timeout,
-                                          BOOL* rpcFallback)
+                                          BOOL* rpcFallback, UINT16* httpStatus)
 {
 	char buffer[64] = WINPR_C_ARRAY_INIT;
 	HttpResponse* response = nullptr;
+	const BOOL isWebsocketMethod = (strcmp(method, RDG_METHOD_WEBSOCKET) == 0);
 
+	WINPR_ASSERT(httpStatus);
+	*httpStatus = 0;
 	if (!rdg_tls_connect(rdg, tls, peerAddress, timeout))
 		return FALSE;
 
@@ -1443,6 +1534,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 		(void)http_response_extract_cookies(response, rdg->http);
 
 		const UINT16 StatusCode = http_response_get_status_code(response);
+		*httpStatus = StatusCode;
 		switch (StatusCode)
 		{
 			case HTTP_STATUS_GONE:
@@ -1508,6 +1600,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 					*rpcFallback = TRUE;
 					return FALSE;
 				}
+				*httpStatus = http_response_get_status_code(response);
 				(void)http_response_extract_cookies(response, rdg->http);
 			}
 			else
@@ -1536,6 +1629,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 	}
 
 	const UINT16 statusCode = http_response_get_status_code(response);
+	*httpStatus = statusCode;
 	const size_t bodyLength = http_response_get_body_length(response);
 	const TRANSFER_ENCODING encoding = http_response_get_transfer_encoding(response);
 	const BOOL isWebsocket = http_response_is_websocket(rdg->http, response);
@@ -1546,6 +1640,12 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 	switch (statusCode)
 	{
 		case HTTP_STATUS_OK:
+			if (isWebsocketMethod)
+			{
+				/* GET is only usable as a websocket upgrade, there is no OUT channel to carry on */
+				http_response_free(response);
+				return FALSE;
+			}
 			/* old rdg endpoint without websocket support, don't request websocket for RDG_IN_DATA
 			 */
 			http_context_enable_websocket_upgrade(rdg->http, FALSE);
@@ -1563,14 +1663,14 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 				 * webserver is broken, a fallback may be possible here
 				 * but only if already tested with oppurtonistic upgrade
 				 */
-				if (http_context_is_websocket_upgrade_enabled(rdg->http))
+				if (!isWebsocketMethod && http_context_is_websocket_upgrade_enabled(rdg->http))
 				{
 					long fd = BIO_get_fd(tls->bio, nullptr);
 					if (fd >= 0)
 						closesocket((SOCKET)fd);
 					http_context_enable_websocket_upgrade(rdg->http, FALSE);
 					return rdg_establish_data_connection(rdg, tls, method, peerAddress, timeout,
-					                                     rpcFallback);
+					                                     rpcFallback, httpStatus);
 				}
 				return FALSE;
 			}
@@ -1593,7 +1693,7 @@ static BOOL rdg_establish_data_connection(rdpRdg* rdg, rdpTls* tls, const char* 
 			return FALSE;
 	}
 
-	if (strcmp(method, "RDG_OUT_DATA") == 0)
+	if (strcmp(method, RDG_METHOD_OUT_DATA) == 0)
 	{
 		if (encoding == TransferEncodingChunked)
 		{
@@ -1633,7 +1733,7 @@ static BOOL rdg_tunnel_connect(rdpRdg* rdg)
 	while (rdg->state < RDG_CLIENT_STATE_OPENED)
 	{
 		BOOL status = FALSE;
-		wStream* s = rdg_receive_packet(rdg);
+		wStream* s = rdg_receive_packet_until(rdg, 0);
 
 		if (s)
 		{
@@ -1654,17 +1754,71 @@ static BOOL rdg_tunnel_connect(rdpRdg* rdg)
 	return TRUE;
 }
 
+/* RFC 9110: 405 rejects the method for this resource, 501 does not recognize the method at all.
+ * Anything else, including no HTTP answer at all, is not a reason to try another method. */
+static BOOL rdg_is_method_rejected(UINT16 httpStatus)
+{
+	return (httpStatus == HTTP_STATUS_BAD_METHOD) || (httpStatus == HTTP_STATUS_NOT_SUPPORTED);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_establish_out_connection(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback)
+{
+	WINPR_ASSERT(rdg);
+	WINPR_ASSERT(rdg->context);
+	rdpRdp* rdp = rdg->context->rdp;
+	WINPR_ASSERT(rdp);
+	UINT16 httpStatus = 0;
+
+	/* Reconnecting: the method that worked before is known, do not probe the other one. A gateway
+	 * that is restarting fails both, and the second request could stall until the proxy in front
+	 * of it times out. */
+	if (rdp->rdgOutMethod)
+		return rdg_establish_data_connection(rdg, rdg->tlsOut, rdp->rdgOutMethod, nullptr, timeout,
+		                                     rpcFallback, &httpStatus);
+
+	if (rdg_establish_data_connection(rdg, rdg->tlsOut, RDG_METHOD_OUT_DATA, nullptr, timeout,
+	                                  rpcFallback, &httpStatus))
+	{
+		rdp->rdgOutMethod = RDG_METHOD_OUT_DATA;
+		return TRUE;
+	}
+
+	/* Only retry if the method itself was rejected. A gateway that is down or restarting answers
+	 * with a 5xx or not at all, and would only make the GET request wait for a proxy timeout. */
+	if (!rdg_is_method_rejected(httpStatus) ||
+	    !http_context_is_websocket_upgrade_enabled(rdg->http) || rdg_shall_abort(rdg))
+		return FALSE;
+
+	WLog_Print(rdg->log, WLOG_INFO,
+	           "%s request rejected, retrying the websocket upgrade with a %s request",
+	           RDG_METHOD_OUT_DATA, RDG_METHOD_WEBSOCKET);
+
+	credssp_auth_free(rdg->auth);
+	rdg->auth = nullptr;
+
+	/* rpcFallback stays as decided by the RDG_OUT_DATA answer, GET is not part of [MS-TSGU] */
+	BOOL ignored = FALSE;
+	if (!rdg_establish_data_connection(rdg, rdg->tlsOut, RDG_METHOD_WEBSOCKET, nullptr, timeout,
+	                                   &ignored, &httpStatus))
+		return FALSE;
+
+	rdp->rdgOutMethod = RDG_METHOD_WEBSOCKET;
+	*rpcFallback = FALSE;
+	return TRUE;
+}
+
 BOOL rdg_connect(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback)
 {
 	BOOL status = 0;
 	SOCKET outConnSocket = 0;
 	char* peerAddress = nullptr;
 	BOOL rpcFallbackLocal = FALSE;
+	UINT16 httpStatus = 0;
 
 	WINPR_ASSERT(rdg != nullptr);
 	freerdp_set_last_error(rdg->context, ERROR_SUCCESS);
-	status = rdg_establish_data_connection(rdg, rdg->tlsOut, "RDG_OUT_DATA", nullptr, timeout,
-	                                       &rpcFallbackLocal);
+	status = rdg_establish_out_connection(rdg, timeout, &rpcFallbackLocal);
 
 	if (status)
 	{
@@ -1680,7 +1834,7 @@ BOOL rdg_connect(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback)
 			BIO_get_socket(rdg->tlsOut->underlying, &outConnSocket);
 			peerAddress = freerdp_tcp_get_peer_address(outConnSocket);
 			status = rdg_establish_data_connection(rdg, rdg->tlsIn, "RDG_IN_DATA", peerAddress,
-			                                       timeout, &rpcFallbackLocal);
+			                                       timeout, &rpcFallbackLocal, &httpStatus);
 			free(peerAddress);
 		}
 	}
@@ -1806,7 +1960,7 @@ static int rdg_write_data_packet(rdpRdg* rdg, const BYTE* buf, int isize)
 WINPR_ATTR_NODISCARD
 static BOOL rdg_process_close_packet(rdpRdg* rdg, wStream* s)
 {
-	int status = -1;
+	BOOL status = FALSE;
 	wStream* sClose = nullptr;
 	UINT32 errorCode = 0;
 	UINT32 packetSize = 12;
@@ -1831,17 +1985,26 @@ static BOOL rdg_process_close_packet(rdpRdg* rdg, wStream* s)
 	status = rdg_write_packet(rdg, sClose);
 	Stream_Free(sClose, TRUE);
 
-	return ((status >= 0));
+	if (status && (errorCode == 0))
+		rdg->channelClosed = TRUE;
+	return status;
 }
 
 WINPR_ATTR_NODISCARD
 static BOOL rdg_process_keep_alive_packet(rdpRdg* rdg)
 {
-	int status = -1;
-	wStream* sKeepAlive = nullptr;
+	BOOL status = FALSE;
 	size_t packetSize = 8;
 
-	sKeepAlive = Stream_New(nullptr, packetSize);
+	/* A write never blocks, what the socket does not accept is queued without limit. Do not
+	 * queue one more answer for every keep alive received while the gateway has not read the
+	 * previous output, what is already pending keeps the connection alive. */
+	BIO* bio = rdg->transferEncoding.isWebsocketTransport ? rdg->tlsOut->bio : rdg->tlsIn->bio;
+	(void)BIO_flush(bio);
+	if (BIO_wpending(bio) > 0)
+		return TRUE;
+
+	wStream* sKeepAlive = Stream_New(nullptr, packetSize);
 
 	if (!sKeepAlive)
 		return FALSE;
@@ -1853,7 +2016,7 @@ static BOOL rdg_process_keep_alive_packet(rdpRdg* rdg)
 	status = rdg_write_packet(rdg, sKeepAlive);
 	Stream_Free(sKeepAlive, TRUE);
 
-	return ((status >= 0));
+	return status;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1887,58 +2050,144 @@ static BOOL rdg_process_unknown_packet(rdpRdg* rdg, int type)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength)
+static BOOL rdg_control_packet_payload_size_valid(int type, size_t payloadSize)
+{
+	switch (type)
+	{
+		case PKT_TYPE_KEEPALIVE:
+			return payloadSize == 0;
+		case PKT_TYPE_CLOSE_CHANNEL:
+		case PKT_TYPE_CLOSE_CHANNEL_RESPONSE:
+			return payloadSize == 4;
+		case PKT_TYPE_REAUTH_MESSAGE:
+			return payloadSize == 8;
+		case PKT_TYPE_SERVICE_MESSAGE:
+			/* cbMessageLen is a UINT16 followed by that many message bytes. */
+			return (payloadSize >= sizeof(UINT16)) && (payloadSize <= sizeof(UINT16) + UINT16_MAX);
+		default:
+			/* Unknown packets are tolerated for forward compatibility. Their payload is
+			 * discarded in bounded chunks below instead of being allocated. */
+			return TRUE;
+	}
+}
+
+/* Returns -1 on failure, 0 if the packet did not arrive completely yet (call again once there is
+ * more to read) and 1 if the packet was processed. */
+WINPR_ATTR_NODISCARD
+static int rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLength)
 {
 	wStream* s = nullptr;
-	size_t readCount = 0;
 	int status = 0;
-	size_t payloadSize = packetLength - sizeof(RdgPacketHeader);
 
 	if (packetLength < sizeof(RdgPacketHeader))
-		return FALSE;
+		return -1;
+
+	const size_t payloadSize = packetLength - sizeof(RdgPacketHeader);
+
+	/* Validate the fixed-size control packet shapes before allocating anything. In particular
+	 * KEEPALIVE packets have no payload at all, despite what a malicious gateway may claim. */
+	if (!rdg_control_packet_payload_size_valid(type, payloadSize))
+	{
+		WLog_Print(rdg->log, WLOG_ERROR,
+		           "invalid control packet type %" PRIX32 " or payload size %" PRIuz,
+		           WINPR_CXX_COMPAT_CAST(UINT32, type), payloadSize);
+		return -1;
+	}
 
 	// NOLINTNEXTLINE(bugprone-sizeof-expression)
 	WINPR_ASSERT(sizeof(RdgPacketHeader) < INT_MAX);
 
-	if (payloadSize)
+	const BOOL payloadIgnored =
+	    (type != PKT_TYPE_CLOSE_CHANNEL) && (type != PKT_TYPE_SERVICE_MESSAGE);
+	if (payloadSize && payloadIgnored)
 	{
-		s = Stream_New(nullptr, payloadSize);
+		/* Reauthentication, close responses and unknown packets are currently ignored once
+		 * their framing has been consumed. Do not allocate attacker-controlled payload sizes
+		 * for them; discard the payload in bounded chunks while keeping the non-blocking
+		 * reassembly semantics of this callback. */
+		while (rdg->nextControlPayloadDiscardCount < payloadSize)
+		{
+			BYTE discard[RDG_CONTROL_PACKET_BUFFER_INCREMENT] = WINPR_C_ARRAY_INIT;
+			const size_t remaining = payloadSize - rdg->nextControlPayloadDiscardCount;
+			const size_t readSize = (remaining < sizeof(discard)) ? remaining : sizeof(discard);
 
+			if (rdg_shall_abort(rdg))
+				return -1;
+
+			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, discard, readSize,
+			                         &rdg->transferEncoding);
+			if (status <= 0)
+			{
+				if (!BIO_should_retry(rdg->tlsOut->bio))
+					return -1;
+
+				return 0;
+			}
+
+			if ((size_t)status > readSize)
+				return -1;
+			rdg->nextControlPayloadDiscardCount += (size_t)status;
+		}
+		rdg->nextControlPayloadDiscardCount = 0;
+	}
+	else if (payloadSize)
+	{
+		if (payloadSize > INT_MAX)
+			return -1;
+
+		/* This runs below a BIO read callback with the lock of the RDP session's TLS layer held, so
+		 * never wait for the rest of the payload here: keep what has arrived in rdg (released in
+		 * rdg_free if the packet never completes) and go on with the next read. The declared packet
+		 * length is only an upper bound for the fixed initial allocation; grow as payload bytes
+		 * actually arrive instead of trusting it up front. */
+		if (!rdg->nextControlPayload)
+		{
+			const size_t initialSize = (payloadSize < RDG_CONTROL_PACKET_BUFFER_INCREMENT)
+			                               ? payloadSize
+			                               : RDG_CONTROL_PACKET_BUFFER_INCREMENT;
+			rdg->nextControlPayload = Stream_New(nullptr, initialSize);
+		}
+
+		s = rdg->nextControlPayload;
 		if (!s)
-			return FALSE;
+			return -1;
 
-		while (readCount < payloadSize)
+		while (Stream_GetPosition(s) < payloadSize)
 		{
 			if (rdg_shall_abort(rdg))
+				return -1;
+
+			if (Stream_GetRemainingCapacity(s) == 0)
 			{
-				Stream_Free(s, TRUE);
-				return FALSE;
+				const size_t remaining = payloadSize - Stream_GetPosition(s);
+				const size_t increment = (remaining < RDG_CONTROL_PACKET_BUFFER_INCREMENT)
+				                             ? remaining
+				                             : RDG_CONTROL_PACKET_BUFFER_INCREMENT;
+				if (!Stream_EnsureRemainingCapacity(s, increment))
+					return -1;
 			}
-			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, Stream_Pointer(s),
-			                         payloadSize - readCount, &rdg->transferEncoding);
+
+			const size_t remaining = payloadSize - Stream_GetPosition(s);
+			const size_t remainingCapacity = Stream_GetRemainingCapacity(s);
+			const size_t readSize = (remaining < remainingCapacity) ? remaining : remainingCapacity;
+
+			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context, Stream_Pointer(s), readSize,
+			                         &rdg->transferEncoding);
 
 			if (status <= 0)
 			{
 				if (!BIO_should_retry(rdg->tlsOut->bio))
-				{
-					Stream_Free(s, TRUE);
-					return FALSE;
-				}
+					return -1;
 
-				BIO_wait_read(rdg->tlsOut->bio, 50);
-				continue;
+				return 0;
 			}
 
-			Stream_Seek(s, (size_t)status);
-			readCount += (size_t)status;
-
-			if (readCount > INT_MAX)
-			{
-				Stream_Free(s, TRUE);
-				return FALSE;
-			}
+			if (!Stream_SafeSeek(s, (size_t)status))
+				return -1;
 		}
 
+		rdg->nextControlPayload = nullptr;
+		Stream_SealLength(s);
 		Stream_ResetPosition(s);
 	}
 
@@ -1949,7 +2198,7 @@ static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLengt
 			{
 				WLog_Print(rdg->log, WLOG_ERROR,
 				           "PKT_TYPE_CLOSE_CHANNEL requires payload but none was sent");
-				return FALSE;
+				return -1;
 			}
 			EnterCriticalSection(&rdg->writeSection);
 			status = rdg_process_close_packet(rdg, s);
@@ -1967,7 +2216,7 @@ static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLengt
 			{
 				WLog_Print(rdg->log, WLOG_ERROR,
 				           "PKT_TYPE_SERVICE_MESSAGE requires payload but none was sent");
-				return FALSE;
+				return -1;
 			}
 			status = rdg_process_service_message(rdg, s);
 			break;
@@ -1979,14 +2228,13 @@ static BOOL rdg_process_control_packet(rdpRdg* rdg, int type, size_t packetLengt
 	}
 
 	Stream_Free(s, TRUE);
-	return status;
+	return status ? 1 : -1;
 }
 
 WINPR_ATTR_NODISCARD
 static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 {
 	RdgPacketHeader header = WINPR_C_ARRAY_INIT;
-	size_t readCount = 0;
 	size_t readSize = 0;
 	int status = 0;
 
@@ -2006,15 +2254,13 @@ static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 
 			if (status <= 0)
 			{
-				/* bio_rdp_tls_read always returns -1 if no read succeeded.
-				 * but if a retry reason was given pass that on as no data read to the upper layers.
+				/* If a retry reason was given pass that on as no data read to the upper layers.
+				 * Everything else is an error or the end of the stream: bio_rdp_tls_read
+				 * returns 0 without a retry reason after the peer sent a TLS close_notify.
 				 */
-				if (status < 0)
-				{
-					if (BIO_should_retry(rdg->tlsOut->bio))
-						return 0;
-				}
-				return status;
+				if (BIO_should_retry(rdg->tlsOut->bio))
+					return 0;
+				return -1;
 			}
 
 			if ((size_t)status > sizeof(RdgPacketHeader) - rdg->nextHeaderLengthRead)
@@ -2030,35 +2276,39 @@ static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 		{
 			status = rdg_process_control_packet(rdg, header.type, header.packetLength);
 
-			if (!status)
-				return -1;
+			/* the header is still needed as long as the packet is incomplete */
+			if (status <= 0)
+				return status;
 
 			rdg->nextHeaderLengthRead = 0;
 			return 0;
 		}
 
-		readCount = 0;
-
-		while (readCount < 2)
+		while (rdg->nextDataLengthRead < sizeof(rdg->nextDataLength))
 		{
 			if (rdg_shall_abort(rdg))
 				return -1;
-			status = rdg_socket_read(rdg->tlsOut->bio, rdg->context,
-			                         (BYTE*)(&rdg->packetRemainingCount) + readCount, 2 - readCount,
-			                         &rdg->transferEncoding);
+			status = rdg_socket_read(
+			    rdg->tlsOut->bio, rdg->context, &rdg->nextDataLength[rdg->nextDataLengthRead],
+			    sizeof(rdg->nextDataLength) - rdg->nextDataLengthRead, &rdg->transferEncoding);
 
 			if (status <= 0)
 			{
 				if (!BIO_should_retry(rdg->tlsOut->bio))
 					return -1;
 
-				BIO_wait_read(rdg->tlsOut->bio, 50);
-				continue;
+				/* header and partial length stay in rdg for the next read */
+				return 0;
 			}
 
-			readCount += (size_t)status;
+			if ((size_t)status > sizeof(rdg->nextDataLength) - rdg->nextDataLengthRead)
+				return -1;
+			rdg->nextDataLengthRead += (size_t)status;
 		}
 
+		WINPR_STATIC_ASSERT(sizeof(rdg->packetRemainingCount) == sizeof(rdg->nextDataLength));
+		memcpy(&rdg->packetRemainingCount, rdg->nextDataLength, sizeof(rdg->nextDataLength));
+		rdg->nextDataLengthRead = 0;
 		rdg->nextHeaderLengthRead = 0;
 	}
 
@@ -2085,6 +2335,8 @@ static int rdg_bio_write(BIO* bio, const char* buf, int num)
 	rdpRdg* rdg = (rdpRdg*)BIO_get_data(bio);
 	if (num < 0)
 		return num;
+	if (rdg->channelClosed || rdg->closeResponsePending)
+		return -1;
 
 	BIO_clear_flags(bio, BIO_FLAGS_WRITE);
 	EnterCriticalSection(&rdg->writeSection);
@@ -2398,8 +2650,240 @@ void rdg_free(rdpRdg* rdg)
 	smartcardCertInfo_Free(rdg->smartcard);
 
 	websocket_context_free(rdg->transferEncoding.websocket);
+	Stream_Free(rdg->nextControlPayload, TRUE);
 
 	free(rdg);
+}
+
+BOOL rdg_detach_for_redirect(rdpRdg* rdg)
+{
+	if (!rdg)
+		return FALSE;
+
+	/* The tunnel must be between packets: a partially read header, control payload or data
+	 * length cannot be resumed once the channel is replaced. An unread data payload is fine, it
+	 * is old channel data and is discarded by rdg_reopen_channel. A partially read websocket
+	 * frame is fine too, the websocket context carries on with it. But nothing can be sent once
+	 * a websocket close frame went out. */
+	const BOOL websocketClosing = rdg->transferEncoding.isWebsocketTransport &&
+	                              websocket_context_is_closing(rdg->transferEncoding.websocket);
+	if (!rdg->attached || !rdg->frontBio || websocketClosing ||
+	    (rdg->state != RDG_CLIENT_STATE_OPENED) || rdg->nextHeaderLengthRead ||
+	    rdg->nextControlPayload || rdg->nextControlPayloadDiscardCount || rdg->nextDataLengthRead ||
+	    rdg->closeResponsePending)
+	{
+		WLog_Print(rdg->log, WLOG_INFO,
+		           "[RDG-REUSE] Cannot detach tunnel: attached=%d frontBioPresent=%d websocket=%d "
+		           "websocketClosing=%d "
+		           "state=%d expectedState=%d remainingPayloadBytes=%u bufferedHeaderBytes=%zu "
+		           "bufferedControlPayload=%d discardedControlBytes=%zu "
+		           "bufferedDataLengthBytes=%zu closeResponsePending=%d",
+		           (int)rdg->attached, rdg->frontBio != nullptr,
+		           (int)rdg->transferEncoding.isWebsocketTransport, (int)websocketClosing,
+		           (int)rdg->state, (int)RDG_CLIENT_STATE_OPENED,
+		           (unsigned int)rdg->packetRemainingCount, rdg->nextHeaderLengthRead,
+		           rdg->nextControlPayload != nullptr, rdg->nextControlPayloadDiscardCount,
+		           rdg->nextDataLengthRead, (int)rdg->closeResponsePending);
+		return FALSE;
+	}
+
+	/* The old transport still owns this BIO, possibly under session TLS.
+	 * Its destruction does not own or free rdg, or the two outer HTTPS streams. */
+	rdg->frontBio = nullptr;
+	rdg->attached = FALSE;
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_send_redirect_close(rdpRdg* rdg)
+{
+	BYTE buf[12] = WINPR_C_ARRAY_INIT;
+	const size_t bsize = sizeof(buf);
+	wStream s = WINPR_C_ARRAY_INIT;
+	Stream_StaticInit(&s, buf, sizeof(buf));
+	Stream_Write_UINT16(&s, PKT_TYPE_CLOSE_CHANNEL);
+	Stream_Write_UINT16(&s, 0);
+	Stream_Write_UINT32(&s, bsize);
+	Stream_Write_UINT32(&s, 0);
+	Stream_SealLength(&s);
+	return rdg_write_packet(rdg, &s);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_discard_redirect_payload(rdpRdg* rdg)
+{
+	if (!rdg->packetRemainingCount)
+		return TRUE;
+
+	WLog_Print(rdg->log, WLOG_INFO, "[RDG-REUSE] Discarding %u unread bytes from the old channel",
+	           (unsigned int)rdg->packetRemainingCount);
+	BYTE buffer[1024];
+	wStream discard = WINPR_C_ARRAY_INIT;
+	Stream_StaticInit(&discard, buffer, sizeof(buffer));
+	while (rdg->packetRemainingCount)
+	{
+		const UINT16 count = (UINT16)MIN(sizeof(buffer), rdg->packetRemainingCount);
+		if (!rdg_read_all_until(rdg->context, rdg->tlsOut, &discard, count, &rdg->transferEncoding,
+		                        rdg->redirectDeadline))
+			return FALSE;
+		rdg->packetRemainingCount -= count;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_wait_for_redirect_channel(rdpRdg* rdg, BOOL closing, UINT64 deadline)
+{
+	while (rdg_redirect_continue(rdg))
+	{
+		wStream* s = rdg_receive_packet_until(rdg, deadline);
+		if (!s)
+			return FALSE;
+		if (!rdg_redirect_continue(rdg))
+		{
+			Stream_Free(s, TRUE);
+			return FALSE;
+		}
+
+		UINT16 type = 0;
+		UINT32 code = 0;
+		BOOL done = FALSE;
+		BOOL ok = TRUE;
+		Stream_ResetPosition(s);
+		Stream_Read_UINT16(s, type);
+		Stream_Seek(s, 6);
+		switch (type)
+		{
+			case PKT_TYPE_CLOSE_CHANNEL_RESPONSE:
+				ok = closing && rdg->closeResponsePending &&
+				     Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, 4);
+				if (ok)
+				{
+					Stream_Read_UINT32(s, code);
+					ok = (code == 0);
+					if (!ok)
+						freerdp_set_last_error_log(rdg->context, code);
+					else
+					{
+						rdg->closeResponsePending = FALSE;
+						rdg->channelClosed = TRUE;
+					}
+					done = TRUE;
+				}
+				break;
+			case PKT_TYPE_CLOSE_CHANNEL:
+				/* A simultaneous server close must be acknowledged, but does not
+				 * consume the outstanding response to our own close request. */
+				ok = rdg_process_close_packet(rdg, s) && rdg->channelClosed;
+				if (!closing)
+					ok = FALSE;
+				break;
+			case PKT_TYPE_CHANNEL_RESPONSE:
+				ok = !closing && rdg_process_channel_response(rdg, s);
+				done = TRUE;
+				break;
+			case PKT_TYPE_KEEPALIVE:
+				ok = rdg_process_keep_alive_packet(rdg);
+				break;
+			case PKT_TYPE_SERVICE_MESSAGE:
+				ok = rdg_process_service_message(rdg, s);
+				break;
+			case PKT_TYPE_DATA:
+				/* As required by MS-TSGU 3.7.5.4, discard data for the closing channel. */
+				ok = closing;
+				break;
+			default:
+				ok = FALSE;
+				break;
+		}
+
+		WLog_Print(rdg->log, WLOG_DEBUG, "[RDG-REUSE] %s: %s (ok=%d, code=0x%08" PRIx32 ")",
+		           closing ? "close" : "open", rdg_pkt_type_to_string(type), ok, code);
+		Stream_Free(s, TRUE);
+		if (!ok || done)
+			return ok;
+	}
+	return FALSE;
+}
+
+BOOL rdg_reopen_channel(rdpRdg* rdg)
+{
+	BOOL status = FALSE;
+	WINPR_ASSERT(rdg);
+	WINPR_ASSERT(!rdg->frontBio && !rdg->attached);
+	const UINT32 timeout =
+	    freerdp_settings_get_uint32(rdg->context->settings, FreeRDP_GatewayResponseTimeout);
+	if (timeout == 0)
+	{
+		WLog_Print(rdg->log, WLOG_ERROR, "[RDG-REUSE] GatewayResponseTimeout must be positive");
+		goto out;
+	}
+
+	/* A fresh session TLS BIO will be built over the new channel. Keep the
+	 * authorized gateway tunnel (and HTTP framing state) intact. */
+	WLog_Print(rdg->log, WLOG_INFO, "[RDG-REUSE] Reusing authorized HTTP gateway tunnel");
+	rdg->redirectDeadline = GetTickCount64() + timeout;
+	if (!rdg_redirect_continue(rdg))
+		goto out;
+	if (!rdg->channelClosed)
+	{
+		rdg->closeResponsePending = TRUE;
+		if (!rdg_send_redirect_close(rdg))
+		{
+			WLog_Print(rdg->log, WLOG_ERROR, "[RDG-REUSE] Failed to write/drain close request");
+			goto out;
+		}
+	}
+
+	/* The RDP redirect may end inside a gateway DATA packet. Its unread payload is
+	 * old channel data, not a new header. Drain it within the close phase budget. */
+	if (!rdg_discard_redirect_payload(rdg))
+	{
+		const BOOL timely = rdg_redirect_continue(rdg);
+		WLog_Print(rdg->log, WLOG_ERROR, "[RDG-REUSE] Old channel payload drain failed: %s",
+		           timely ? "read error or disconnect" : "timeout or cancellation");
+		goto out;
+	}
+	if (rdg->closeResponsePending)
+	{
+		if (!rdg_wait_for_redirect_channel(rdg, TRUE, rdg->redirectDeadline))
+		{
+			const BOOL timely = rdg_redirect_continue(rdg);
+			WLog_Print(rdg->log, WLOG_ERROR, "[RDG-REUSE] Close response failed: %s",
+			           timely ? "disconnect or unexpected packet" : "timeout or cancellation");
+			goto out;
+		}
+	}
+
+	/* Each phase uses the configured gateway response budget, including writes.
+	 * TcpConnectTimeout applies only to creating TCP sockets, not these responses. */
+	rdg->redirectDeadline = GetTickCount64() + timeout;
+	if (!rdg_send_channel_create(rdg))
+	{
+		WLog_Print(rdg->log, WLOG_ERROR,
+		           "[RDG-REUSE] Failed to write/drain channel create request");
+		goto out;
+	}
+	if (!rdg_wait_for_redirect_channel(rdg, FALSE, rdg->redirectDeadline))
+	{
+		const BOOL timely = rdg_redirect_continue(rdg);
+		WLog_Print(rdg->log, WLOG_ERROR, "[RDG-REUSE] Channel response failed: %s",
+		           timely ? "gateway result, disconnect or unexpected packet"
+		                  : "timeout or cancellation");
+		goto out;
+	}
+
+	rdg->frontBio = BIO_new(BIO_s_rdg());
+	if (!rdg->frontBio)
+		goto out;
+	BIO_set_data(rdg->frontBio, rdg);
+	WLog_Print(rdg->log, WLOG_INFO, "[RDG-REUSE] Opened redirected channel");
+	status = TRUE;
+out:
+	rdg->redirectDeadline = 0;
+	if (!status)
+		freerdp_set_last_error_if_not(rdg->context, FREERDP_ERROR_CONNECT_TRANSPORT_FAILED);
+	return status;
 }
 
 BIO* rdg_get_front_bio_and_take_ownership(rdpRdg* rdg)

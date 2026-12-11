@@ -50,6 +50,9 @@ struct s_rdpei_server_private
 {
 	HANDLE channelHandle;
 	HANDLE eventHandle;
+	/* Guards the channel handle: the channel thread releases it while the calls of the
+	 * context may use it from other threads */
+	CRITICAL_SECTION lock;
 
 	HANDLE stopEvent;
 	HANDLE thread;
@@ -213,8 +216,13 @@ static DWORD WINAPI rdpei_server_thread_func(LPVOID arg)
 		}
 	}
 
-	(void)WTSVirtualChannelClose(priv->channelHandle);
+	/* Detach the handle before closing it: a send in progress has returned by then, later
+	 * ones find no channel. */
+	EnterCriticalSection(&priv->lock);
+	HANDLE channel = priv->channelHandle;
 	priv->channelHandle = nullptr;
+	LeaveCriticalSection(&priv->lock);
+	(void)WTSVirtualChannelClose(channel);
 
 	ExitThread(error);
 	return error;
@@ -290,6 +298,7 @@ RdpeiServerContext* rdpei_server_context_new(HANDLE vcm)
 	ret->priv = calloc(1, sizeof(*ret->priv));
 	if (!ret->priv)
 		goto fail;
+	InitializeCriticalSection(&ret->priv->lock);
 
 	ret->priv->inputStream = Stream_New(nullptr, 256);
 	if (!ret->priv->inputStream)
@@ -360,6 +369,7 @@ void rdpei_server_context_free(RdpeiServerContext* context)
 			(void)WTSVirtualChannelClose(priv->channelHandle);
 		Stream_Free(priv->inputStream, TRUE);
 		Stream_Free(priv->outputStream, TRUE);
+		DeleteCriticalSection(&priv->lock);
 	}
 	free(priv);
 	free(context);
@@ -732,14 +742,16 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 		if (pduLen < RDPINPUT_HEADER_LENGTH)
 		{
 			WLog_ERR(TAG, "invalid pduLength %" PRIu32 "", pduLen);
-			return ERROR_INVALID_DATA;
+			error = ERROR_INVALID_DATA;
+			goto out;
 		}
 
 		if (pduLen > RDPINPUT_MAX_PDU_LENGTH)
 		{
 			WLog_ERR(TAG, "invalid pduLength %" PRIu32 " > RDPINPUT_MAX_PDU_LENGTH(%llu)", pduLen,
 			         RDPINPUT_MAX_PDU_LENGTH);
-			return ERROR_INVALID_DATA;
+			error = ERROR_INVALID_DATA;
+			goto out;
 		}
 
 		priv->expectedBytes = pduLen - RDPINPUT_HEADER_LENGTH;
@@ -750,10 +762,24 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 			if (!Stream_EnsureCapacity(s, priv->expectedBytes))
 			{
 				WLog_ERR(TAG, "Stream_EnsureCapacity failed!");
-				return CHANNEL_RC_NO_MEMORY;
+				error = CHANNEL_RC_NO_MEMORY;
+				goto out;
 			}
 			return CHANNEL_RC_OK;
 		}
+	}
+
+	/* Input PDUs are only valid while the channel is in the waiting-for-frame
+	 * state: before CS_READY they violate the initialization sequence, and while
+	 * suspended the client must not send input at all ([MS-RDPEI] 3.1.5.1).
+	 * Ignore them in every other state. */
+	if (((priv->currentMsgType == EVENTID_TOUCH) || (priv->currentMsgType == EVENTID_PEN) ||
+	     (priv->currentMsgType == EVENTID_DISMISS_HOVERING_CONTACT)) &&
+	    (priv->automataState != STATE_WAITING_FRAME))
+	{
+		WLog_WARN(TAG, "ignoring input PDU 0x%" PRIx16 " in state %u", priv->currentMsgType,
+		          priv->automataState);
+		goto out;
 	}
 
 	/* when here we have the header + the body */
@@ -764,13 +790,14 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 			{
 				WLog_ERR(TAG, "not expecting a CS_READY packet in this state(%u)",
 				         priv->automataState);
-				return ERROR_INVALID_STATE;
+				error = ERROR_INVALID_STATE;
+				goto out;
 			}
 
 			if ((error = read_cs_ready_message(context, s)))
 			{
 				WLog_ERR(TAG, "read_cs_ready_message failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			priv->automataState = STATE_WAITING_FRAME;
 			break;
@@ -779,27 +806,30 @@ UINT rdpei_server_handle_messages(RdpeiServerContext* context)
 			if ((error = read_touch_event(context, s)))
 			{
 				WLog_ERR(TAG, "read_touch_event failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			break;
 		case EVENTID_DISMISS_HOVERING_CONTACT:
 			if ((error = read_dismiss_hovering_contact(context, s)))
 			{
 				WLog_ERR(TAG, "read_dismiss_hovering_contact failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			break;
 		case EVENTID_PEN:
 			if ((error = read_pen_event(context, s)))
 			{
 				WLog_ERR(TAG, "read_pen_event failed with error %" PRIu32 "", error);
-				return error;
+				goto out;
 			}
 			break;
 		default:
 			WLog_ERR(TAG, "unexpected message type 0x%" PRIx16 "", priv->currentMsgType);
 	}
 
+out:
+	/* Always return to the initial state, also after a failure: the next call reads
+	 * expectedBytes to the current stream position and must find both consistent. */
 	Stream_ResetPosition(s);
 	priv->waitingHeaders = TRUE;
 	priv->expectedBytes = RDPINPUT_HEADER_LENGTH;
@@ -843,8 +873,11 @@ UINT rdpei_server_send_sc_ready(RdpeiServerContext* context, UINT32 version, UIN
 	const size_t pos = Stream_GetPosition(priv->outputStream);
 
 	WINPR_ASSERT(pos <= UINT32_MAX);
-	if (!WTSVirtualChannelWrite(priv->channelHandle, Stream_BufferAs(priv->outputStream, char),
-	                            (ULONG)pos, &written))
+	EnterCriticalSection(&priv->lock);
+	const BOOL rc = WTSVirtualChannelWrite(
+	    priv->channelHandle, Stream_BufferAs(priv->outputStream, char), (ULONG)pos, &written);
+	LeaveCriticalSection(&priv->lock);
+	if (!rc)
 	{
 		WLog_ERR(TAG, "WTSVirtualChannelWrite failed!");
 		return ERROR_INTERNAL_ERROR;
@@ -889,8 +922,11 @@ UINT rdpei_server_suspend(RdpeiServerContext* context)
 	const size_t pos = Stream_GetPosition(priv->outputStream);
 
 	WINPR_ASSERT(pos <= UINT32_MAX);
-	if (!WTSVirtualChannelWrite(priv->channelHandle, Stream_BufferAs(priv->outputStream, char),
-	                            (ULONG)pos, &written))
+	EnterCriticalSection(&priv->lock);
+	const BOOL rc = WTSVirtualChannelWrite(
+	    priv->channelHandle, Stream_BufferAs(priv->outputStream, char), (ULONG)pos, &written);
+	LeaveCriticalSection(&priv->lock);
+	if (!rc)
 	{
 		WLog_ERR(TAG, "WTSVirtualChannelWrite failed!");
 		return ERROR_INTERNAL_ERROR;
@@ -935,8 +971,11 @@ UINT rdpei_server_resume(RdpeiServerContext* context)
 	const size_t pos = Stream_GetPosition(priv->outputStream);
 
 	WINPR_ASSERT(pos <= UINT32_MAX);
-	if (!WTSVirtualChannelWrite(priv->channelHandle, Stream_BufferAs(priv->outputStream, char),
-	                            (ULONG)pos, &written))
+	EnterCriticalSection(&priv->lock);
+	const BOOL rc = WTSVirtualChannelWrite(
+	    priv->channelHandle, Stream_BufferAs(priv->outputStream, char), (ULONG)pos, &written);
+	LeaveCriticalSection(&priv->lock);
+	if (!rc)
 	{
 		WLog_ERR(TAG, "WTSVirtualChannelWrite failed!");
 		return ERROR_INTERNAL_ERROR;

@@ -17,8 +17,7 @@
  * limitations under the License.
  */
 
-#ifndef FREERDP_LIB_CORE_GATEWAY_RDG_H
-#define FREERDP_LIB_CORE_GATEWAY_RDG_H
+#pragma once
 
 #include <winpr/wtypes.h>
 #include <winpr/stream.h>
@@ -44,7 +43,13 @@ FREERDP_LOCAL BIO* rdg_get_front_bio_and_take_ownership(rdpRdg* rdg);
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdg_connect(rdpRdg* rdg, DWORD timeout, BOOL* rpcFallback);
 
+/* Tunnel reuse on redirection, see gateway.h. Only the protocol side lives here: whether the
+ * tunnel state allows detaching it, and replacing the channel inside it. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdg_detach_for_redirect(rdpRdg* rdg);
+
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdg_reopen_channel(rdpRdg* rdg);
+
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL DWORD rdg_get_event_handles(rdpRdg* rdg, HANDLE* events, DWORD count);
-
-#endif /* FREERDP_LIB_CORE_GATEWAY_RDG_H */

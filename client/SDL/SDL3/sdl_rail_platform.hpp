@@ -36,6 +36,7 @@ enum class RailBandMechanism
 {
 	None,
 	FrameExtents, /* X11 _GTK_FRAME_EXTENTS, published before the resize */
+	BorderInsets, /* Wayland SDL border insets, applied with the resize */
 	NativeFrame   /* Win32 sizing frame: the OS adds it outside the client area */
 };
 
@@ -57,6 +58,8 @@ struct RailPlatformCaps
 	bool supportsWindowPositions = true;
 	bool supportsTransparentWindows = true;
 	bool supportsRestack = false;
+	/* The maximized state marks a maximized window; tiling compositors set it on every one. */
+	bool supportsMaximizedState = true;
 	RailBandMechanism band = RailBandMechanism::None;
 	RailDragModel drag = RailDragModel::None;
 };
@@ -79,6 +82,9 @@ void railPlatformPrepareWindow(SDL_Window* window);
 
 /* Place a window by its client rect where SDL cannot (Win32 native frame); false otherwise. */
 bool railPlatformSetWindowRect(SDL_Window* window, const SDL_Rect& rect);
+
+/** Bounds (or usable bounds) of a display in pixels; SDL reports them in points. */
+[[nodiscard]] bool railDisplayRect(SDL_DisplayID display, bool usable, SDL_Rect& rect);
 
 /* ModalLoop: redraw on the native loop's ticks; resize at start (RAIL_WMSZ_* edge) and end
  * of a native-frame resize. A default handler unregisters. */

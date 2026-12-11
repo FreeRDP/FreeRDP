@@ -10,6 +10,8 @@
 static COMMAND_LINE_ARGUMENT_A options[] = {
 	{ "codec", COMMAND_LINE_VALUE_REQUIRED, "<codec>:<key>:<value>[,<codec>:<key>:<value>...]",
 	  nullptr, nullptr, -1, nullptr, "Encoder settings" },
+	{ "max-frame-rate", COMMAND_LINE_VALUE_REQUIRED, "<1-240>", nullptr, nullptr, -1, nullptr,
+	  "maximum frame rate each encoder aims for" },
 	{ nullptr, 0, nullptr, nullptr, nullptr, -1, nullptr, nullptr }
 };
 
@@ -19,6 +21,7 @@ typedef struct
 	H264_RATECONTROL_MODE h264Mode;
 	UINT32 h264BitRate;
 	UINT32 h264QP;
+	UINT32 maxFrameRate;
 #if defined(WITH_GFX_AV1)
 	FREERDP_AV1_RATECONTROL av1Mode;
 	UINT32 av1BitRate;
@@ -39,6 +42,7 @@ static void get_fields(const rdpShadowServer* server, FIELDS* fields)
 	fields->h264Mode = server->h264RateControlMode;
 	fields->h264BitRate = server->h264BitRate;
 	fields->h264QP = server->h264QP;
+	fields->maxFrameRate = server->maxFrameRate;
 #if defined(WITH_GFX_AV1)
 	fields->av1Mode = server->AV1RateControlMode;
 	fields->av1BitRate = server->AV1BitRate;
@@ -137,6 +141,11 @@ static void hevc_vbr_2000(FIELDS* f)
 }
 #endif
 
+static void max_frame_rate_60(FIELDS* f)
+{
+	f->maxFrameRate = 60;
+}
+
 static void mixed(FIELDS* f)
 {
 	h264_cqp_26(f);
@@ -154,6 +163,12 @@ int TestShadowCodecOptions(int argc, char* argv[])
 
 	/* none: every default stays */
 	ok &= expect("none", nullptr, TRUE, nullptr);
+
+	/* the encoder frame rate limit: a whole number in the documented range only */
+	ok &= expect("max frame rate 60", "/max-frame-rate:60", TRUE, max_frame_rate_60);
+	ok &= expect("max frame rate 0", "/max-frame-rate:0", FALSE, nullptr);
+	ok &= expect("max frame rate 241", "/max-frame-rate:241", FALSE, nullptr);
+	ok &= expect("max frame rate junk", "/max-frame-rate:60fps", FALSE, nullptr);
 
 	/* h264: bit rates in kbit/s, h264BitRate in bit/s */
 	ok &= expect("h264 vbr 4000", "/codec:h264:rate-control:vbr,h264:bitrate:4000", TRUE,

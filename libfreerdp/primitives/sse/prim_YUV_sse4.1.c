@@ -432,9 +432,20 @@ static inline pstatus_t sse41_YUV444ToRGB_8u_P3AC4R_BGRX_DOUBLE_ROW(
 		sse41_BGRX_fillRGB(dstp, Y, U, V);
 	}
 
-	for (; x < nWidth; x += 2)
+	for (; x < nWidth - nWidth % 2; x += 2)
 	{
 		BGRX_fillRGB(x, pDst, YData, UData, VData, TRUE);
+	}
+
+	for (; x < nWidth; x++)
+	{
+		for (size_t i = 0; i < 2; i++)
+		{
+			const BYTE Y = YData[i][x];
+			const BYTE U = UData[i][x];
+			const BYTE V = VData[i][x];
+			writeYUVPixel(&pDst[i][x * 4], PIXEL_FORMAT_BGRX32, Y, U, V, writePixelBGRX);
+		}
 	}
 
 	return PRIMITIVES_SUCCESS;
@@ -465,9 +476,18 @@ static inline pstatus_t sse41_YUV444ToRGB_8u_P3AC4R_BGRX_SINGLE_ROW(
     BYTE* WINPR_RESTRICT pDst, const BYTE* WINPR_RESTRICT YData, const BYTE* WINPR_RESTRICT UData,
     const BYTE* WINPR_RESTRICT VData, UINT32 nWidth)
 {
-	for (size_t x = 0; x < nWidth; x += 2)
+	size_t x = 0;
+	for (; x < nWidth - nWidth % 2; x += 2)
 	{
 		BGRX_fillRGB_single(x, pDst, YData, UData, VData, TRUE);
+	}
+
+	for (; x < nWidth; x++)
+	{
+		const BYTE Y = YData[x];
+		const BYTE U = UData[x];
+		const BYTE V = VData[x];
+		writeYUVPixel(&pDst[x * 4], PIXEL_FORMAT_BGRX32, Y, U, V, writePixelBGRX);
 	}
 
 	return PRIMITIVES_SUCCESS;
@@ -1553,20 +1573,13 @@ static pstatus_t sse41_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
                                         const UINT32 dstStep[3],
                                         const RECTANGLE_16* WINPR_RESTRICT roi)
 {
-	const UINT32 mod = 16;
-	UINT32 uY = 0;
-	UINT32 vY = 0;
 	const UINT32 nWidth = roi->right - roi->left;
 	const UINT32 nHeight = roi->bottom - roi->top;
 	const UINT32 halfWidth = (nWidth + 1) / 2;
 	const UINT32 halfPad = halfWidth % 16;
 	const UINT32 halfHeight = (nHeight + 1) / 2;
-	const UINT32 oddY = 1;
 	const UINT32 evenY = 0;
 	const UINT32 oddX = 1;
-	/* The auxiliary frame is aligned to multiples of 16x16.
-	 * We need the padded height for B4 and B5 conversion. */
-	const UINT32 padHeight = nHeight + 16 - nHeight % 16;
 	const BYTE* pSrc[3] = { pSrcRaw[0] + 1ULL * roi->top * srcStep[0] + roi->left,
 		                    pSrcRaw[1] + 1ULL * roi->top / 2 * srcStep[1] + roi->left / 2,
 		                    pSrcRaw[2] + 1ULL * roi->top / 2 * srcStep[2] + roi->left / 2 };
@@ -1579,33 +1592,8 @@ static pstatus_t sse41_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
 
 	/* The second half of U and V is a bit more tricky... */
 	/* B4 and B5 */
-	for (size_t y = 0; y < padHeight; y++)
-	{
-		const BYTE* Ya = pSrc[0] + 1ULL * srcStep[0] * y;
-		BYTE* pX = nullptr;
-
-		if ((y) % mod < (mod + 1) / 2)
-		{
-			const UINT32 pos = (2 * uY++ + oddY);
-
-			if (pos >= nHeight)
-				continue;
-
-			pX = pDst[1] + 1ULL * dstStep[1] * pos;
-		}
-		else
-		{
-			const UINT32 pos = (2 * vY++ + oddY);
-
-			if (pos >= nHeight)
-				continue;
-
-			pX = pDst[2] + 1ULL * dstStep[2] * pos;
-		}
-
-		if (y < nHeight)
-			memcpy(pX, Ya, nWidth);
-	}
+	prim_ChromaV1ToYUV444_B4B5(pSrcRaw[0], srcStep[0], pDstRaw[1], dstStep[1], pDstRaw[2],
+	                           dstStep[2], roi);
 
 	/* B6 and B7 */
 	for (size_t y = 0; y < halfHeight; y++)

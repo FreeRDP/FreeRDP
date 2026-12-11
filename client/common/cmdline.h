@@ -28,7 +28,7 @@ static const COMMAND_LINE_ARGUMENT_A global_cmd_args[] = {
 	{ "a", COMMAND_LINE_VALUE_REQUIRED, "<addin>[,<options>]", nullptr, nullptr, -1, "addin",
 	  "Addin" },
 	{ "azure", COMMAND_LINE_VALUE_REQUIRED,
-	  "[tenantid:<id>],[use-tenantid[:[on|off]],[ad:<url>]"
+	  ",[use-login-hint[:[on|off]],[tenantid:<id>],[use-tenantid[:[on|off]],[ad:<url>]"
 	  "[avd-access:<format string>],[avd-token:<format string>],[avd-scope:<format string>],"
 	  "[user-agent:<string>],[auth-helper:<path|autodetect>],"
 	  "cloud:[commercial|usgov|<name from aad-clouds.json>]",
@@ -125,6 +125,8 @@ static const COMMAND_LINE_ARGUMENT_A global_cmd_args[] = {
 	{ "connect-child-session", COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1, "",
 	  "connect to child session (win32)" },
 #endif
+	{ "client-address", COMMAND_LINE_VALUE_REQUIRED, "<address>", nullptr, nullptr, -1, nullptr,
+	  "User-specified client address to send in Client Info PDU" },
 	{ "client-build-number", COMMAND_LINE_VALUE_REQUIRED, "<number>", nullptr, nullptr, -1, nullptr,
 	  "Client Build Number sent to server (influences smartcard behaviour, see [MS-RDPESC])" },
 	{ "client-hostname", COMMAND_LINE_VALUE_REQUIRED, "<name>", nullptr, nullptr, -1, nullptr,
@@ -348,8 +350,12 @@ static const COMMAND_LINE_ARGUMENT_A global_cmd_args[] = {
 	{ "monitor-list", COMMAND_LINE_VALUE_FLAG | COMMAND_LINE_PRINT, nullptr, nullptr, nullptr, -1,
 	  nullptr, "[DEPRECATED, use /list:monitor] List detected monitors" },
 #endif
-	{ "monitors", COMMAND_LINE_VALUE_REQUIRED, "<id>[,<id>[,...]]", nullptr, nullptr, -1, nullptr,
-	  "[experimental] Select monitors to use (only effective in fullscreen or multimonitor mode)" },
+	{ "monitors", COMMAND_LINE_VALUE_REQUIRED, "<id>[:<desktop>[:<device>]][,...]", nullptr,
+	  nullptr, -1, nullptr,
+	  "[experimental] Select monitors to use (only effective in fullscreen or multimonitor mode). "
+	  "IDs are shown by /list:monitor. Optionally override the remote scale of a monitor: "
+	  "desktop 100..500, device 100, 140 or 180 (default 100). A monitor without a scale keeps "
+	  "the detected value. Cannot be combined with /scale-desktop or /scale-device" },
 	{ "mouse-motion", COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueTrue, nullptr, -1, nullptr,
 	  "Send mouse motion events" },
 	{ "mouse-relative", COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1, nullptr,
@@ -472,6 +478,13 @@ static const COMMAND_LINE_ARGUMENT_A global_cmd_args[] = {
 #endif
 	{ "server-name", COMMAND_LINE_VALUE_REQUIRED, "<name>", nullptr, nullptr, -1, nullptr,
 	  "User-specified server name to use for validation (TLS, Kerberos)" },
+#if defined(WITH_LIBSMB2)
+	{ "shadow", COMMAND_LINE_VALUE_REQUIRED, "<session-id>[,control][,noconsent]", nullptr, nullptr,
+	  -1, nullptr,
+	  "Shadow (view) a session of the server, like mstsc /shadow, keeping its user logged in. "
+	  "control: take control of keyboard and mouse; noconsent: do not ask the session user "
+	  "(needs the server's shadow policy to allow it)" },
+#endif
 	{ "shell", COMMAND_LINE_VALUE_REQUIRED, "<shell>", nullptr, nullptr, -1, nullptr,
 	  "Alternate shell" },
 	{ "shell-dir", COMMAND_LINE_VALUE_REQUIRED, "<dir>", nullptr, nullptr, -1, nullptr,

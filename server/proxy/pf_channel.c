@@ -211,6 +211,9 @@ void channelTracker_free(ChannelStateTracker* t)
  * Flushes the current accumulated tracker content, if it's the first packet, then
  * when can just return that the packet shall be passed, otherwise to have to refragment
  * the accumulated current packet.
+ *
+ * Everything received so far is forwarded by this, so the tracker is switched to
+ * CHANNEL_TRACKER_PASS: the remaining fragments of the packet follow as they are.
  */
 
 PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, BOOL last,
@@ -226,6 +229,10 @@ PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, 
 
 	WLog_VRB(TAG, "channelTracker_flushCurrent(%s): %s sz=%" PRIuz " first=%d last=%d",
 	         t->channel->channel_name, direction, Stream_GetPosition(currentPacket), first, last);
+
+	/* Do not stay in peek mode, that would send the accumulated data again (with
+	 * CHANNEL_FLAG_FIRST) for every further fragment of this packet */
+	channelTracker_setMode(t, CHANNEL_TRACKER_PASS);
 
 	if (first)
 		return PF_CHANNEL_RESULT_PASS;
@@ -247,10 +254,17 @@ PfChannelResult channelTracker_flushCurrent(ChannelStateTracker* t, BOOL first, 
 		ev.total_size = currentPacketSize;
 
 		pClientContext* pc = proxy_data_get_client_context(pdata);
-		if (!pc->sendChannelData)
+		if (!pc)
 			return PF_CHANNEL_RESULT_ERROR;
+		if (!pc->sendChannelData)
+		{
+			proxy_data_return_client_context(pc->pdata, pc);
+			return PF_CHANNEL_RESULT_ERROR;
+		}
 
-		return pc->sendChannelData(pc, &ev) ? PF_CHANNEL_RESULT_DROP : PF_CHANNEL_RESULT_ERROR;
+		const BOOL rc = pc->sendChannelData(pc, &ev);
+		proxy_data_return_client_context(pc->pdata, pc);
+		return rc ? PF_CHANNEL_RESULT_DROP : PF_CHANNEL_RESULT_ERROR;
 	}
 
 	pServerContext* ps = proxy_data_get_server_context(pdata);

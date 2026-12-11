@@ -25,6 +25,56 @@
 #include "shadow_screen.h"
 #include "shadow_lobby.h"
 
+/* The surface coordinate domain is the framebuffer the clients see. In legacy
+ * single-monitor mode it is also the capture domain of the selected monitor,
+ * so the surface keeps that monitor's physical origin. A virtual-screen
+ * surface is normalized to the bounding rectangle of the monitor topology:
+ * framebuffer coordinate (0,0) is virtualScreen(left,top), which can itself
+ * be negative in physical desktop coordinates. */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_screen_surface_geometry(rdpShadowServer* server, UINT16* x, UINT16* y,
+                                           UINT32* width, UINT32* height)
+{
+	WINPR_ASSERT(server);
+	WINPR_ASSERT(server->subsystem);
+	WINPR_ASSERT(x);
+	WINPR_ASSERT(y);
+	WINPR_ASSERT(width);
+	WINPR_ASSERT(height);
+
+	rdpShadowSubsystem* subsystem = server->subsystem;
+	const MONITOR_DEF* monitor = nullptr;
+	INT64 surfaceX = 0;
+	INT64 surfaceY = 0;
+
+	if (subsystem->useVirtualScreen)
+	{
+		monitor = &subsystem->virtualScreen;
+	}
+	else
+	{
+		WINPR_ASSERT(subsystem->selectedMonitor < ARRAYSIZE(subsystem->monitors));
+		monitor = &subsystem->monitors[subsystem->selectedMonitor];
+		surfaceX = monitor->left;
+		surfaceY = monitor->top;
+	}
+
+	WINPR_ASSERT(monitor);
+	const INT64 surfaceWidth = (INT64)monitor->right - monitor->left + 1;
+	const INT64 surfaceHeight = (INT64)monitor->bottom - monitor->top + 1;
+
+	if ((surfaceX < 0) || (surfaceX > UINT16_MAX) || (surfaceY < 0) || (surfaceY > UINT16_MAX) ||
+	    (surfaceWidth < 1) || (surfaceWidth > UINT16_MAX) || (surfaceHeight < 1) ||
+	    (surfaceHeight > UINT16_MAX))
+		return FALSE;
+
+	*x = (UINT16)surfaceX;
+	*y = (UINT16)surfaceY;
+	*width = (UINT32)surfaceWidth;
+	*height = (UINT32)surfaceHeight;
+	return TRUE;
+}
+
 rdpShadowScreen* shadow_screen_new(rdpShadowServer* server)
 {
 	WINPR_ASSERT(server);
@@ -38,44 +88,31 @@ rdpShadowScreen* shadow_screen_new(rdpShadowServer* server)
 	screen->server = server;
 
 	{
-		rdpShadowSubsystem* subsystem = server->subsystem;
 		if (!InitializeCriticalSectionAndSpinCount(&(screen->lock), 4000))
 			goto fail;
 
 		region16_init(&(screen->invalidRegion));
 
 		{
-			WINPR_ASSERT(subsystem->selectedMonitor < ARRAYSIZE(subsystem->monitors));
-			const MONITOR_DEF* primary = &(subsystem->monitors[subsystem->selectedMonitor]);
-			WINPR_ASSERT(primary);
+			UINT16 x = 0;
+			UINT16 y = 0;
+			UINT32 width = 0;
+			UINT32 height = 0;
 
-			const INT64 x = primary->left;
-			const INT64 y = primary->top;
-			const INT64 width = primary->right - primary->left + 1;
-			const INT64 height = primary->bottom - primary->top + 1;
+			if (!shadow_screen_surface_geometry(server, &x, &y, &width, &height))
+				goto fail;
 
-			WINPR_ASSERT(x >= 0);
-			WINPR_ASSERT(x <= UINT16_MAX);
-			WINPR_ASSERT(y >= 0);
-			WINPR_ASSERT(y <= UINT16_MAX);
-			WINPR_ASSERT(width >= 0);
-			WINPR_ASSERT(width <= UINT16_MAX);
-			WINPR_ASSERT(height >= 0);
-			WINPR_ASSERT(height <= UINT16_MAX);
+			screen->width = width;
+			screen->height = height;
 
-			screen->width = (UINT16)width;
-			screen->height = (UINT16)height;
-
-			screen->primary =
-			    shadow_surface_new(server, (UINT16)x, (UINT16)y, (UINT16)width, (UINT16)height);
+			screen->primary = shadow_surface_new(server, x, y, width, height);
 
 			if (!screen->primary)
 				goto fail;
 
 			server->surface = screen->primary;
 
-			screen->lobby =
-			    shadow_surface_new(server, (UINT16)x, (UINT16)y, (UINT16)width, (UINT16)height);
+			screen->lobby = shadow_surface_new(server, x, y, width, height);
 		}
 	}
 
@@ -129,36 +166,22 @@ BOOL shadow_screen_resize(rdpShadowScreen* screen)
 
 	WINPR_ASSERT(screen->server);
 
-	rdpShadowSubsystem* subsystem = screen->server->subsystem;
-	WINPR_ASSERT(subsystem);
-	WINPR_ASSERT(subsystem->monitors);
+	UINT16 x = 0;
+	UINT16 y = 0;
+	UINT32 width = 0;
+	UINT32 height = 0;
 
-	MONITOR_DEF* primary = &(subsystem->monitors[subsystem->selectedMonitor]);
-	WINPR_ASSERT(primary);
+	if (!shadow_screen_surface_geometry(screen->server, &x, &y, &width, &height))
+		return FALSE;
 
-	const INT32 x = primary->left;
-	const INT32 y = primary->top;
-	const INT32 width = primary->right - primary->left + 1;
-	const INT32 height = primary->bottom - primary->top + 1;
-
-	WINPR_ASSERT(x >= 0);
-	WINPR_ASSERT(x <= UINT16_MAX);
-	WINPR_ASSERT(y >= 0);
-	WINPR_ASSERT(y <= UINT16_MAX);
-	WINPR_ASSERT(width >= 0);
-	WINPR_ASSERT(width <= UINT16_MAX);
-	WINPR_ASSERT(height >= 0);
-	WINPR_ASSERT(height <= UINT16_MAX);
-
-	if (shadow_surface_resize(screen->primary, (UINT16)x, (UINT16)y, (UINT16)width,
-	                          (UINT16)height) &&
-	    shadow_surface_resize(screen->lobby, (UINT16)x, (UINT16)y, (UINT16)width, (UINT16)height))
+	if (shadow_surface_resize(screen->primary, x, y, width, height) &&
+	    shadow_surface_resize(screen->lobby, x, y, width, height))
 	{
-		if (((UINT32)width != screen->width) || ((UINT32)height != screen->height))
+		if ((width != screen->width) || (height != screen->height))
 		{
 			/* screen size is changed. Store new size and reinit lobby */
-			screen->width = (UINT32)width;
-			screen->height = (UINT32)height;
+			screen->width = width;
+			screen->height = height;
 			return shadow_client_init_lobby(screen->server);
 		}
 		return TRUE;

@@ -62,6 +62,7 @@ struct rdp_peer_channel
 
 	wStream* receiveData;
 	wMessageQueue* queue;
+	LONG queuedBytes; /* client data in queue that was not read yet, see wts_queue_receive_data */
 
 	BYTE dvc_open_state;
 	INT32 creationStatus;
@@ -79,6 +80,9 @@ struct rdp_peer_channel
 	/* True once the Close Request is posted; set while holding the writeLock. Soft-Sync
 	 * excludes the channel from this point forward. Only the tunnel code sets this. */
 	BOOL closing;
+
+	size_t offset;
+	size_t total;
 };
 
 struct WTSVirtualChannelManager

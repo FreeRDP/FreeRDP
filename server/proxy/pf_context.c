@@ -39,6 +39,12 @@
 
 #define TAG PROXY_TAG("server")
 
+typedef struct
+{
+	proxyData pdata;
+	pClientContext* pc;
+} proxyDataInternal;
+
 WINPR_ATTR_NODISCARD
 static UINT32 ChannelId_Hash(const void* key)
 {
@@ -72,6 +78,9 @@ static BOOL dyn_intercept(pServerContext* ps, const char* name)
 	if (!cfg->AudioOutput)
 		return TRUE;
 	if (!cfg->AudioInput)
+		return TRUE;
+	/* Mouse input might also arrive via the ainput dynamic channel */
+	if (!cfg->Mouse)
 		return TRUE;
 	if (!cfg->Multitouch)
 		return TRUE;
@@ -331,10 +340,11 @@ error:
 proxyData* proxy_data_new(void)
 {
 	BYTE temp[16] = WINPR_C_ARRAY_INIT;
-	proxyData* pdata = calloc(1, sizeof(proxyData));
-	if (!pdata)
+	proxyDataInternal* pintdata = calloc(1, sizeof(proxyDataInternal));
+	if (!pintdata)
 		return nullptr;
 
+	proxyData* pdata = &pintdata->pdata;
 	if (!(pdata->abort_event = CreateEvent(nullptr, TRUE, FALSE, nullptr)))
 		goto error;
 
@@ -374,15 +384,29 @@ error:
 void proxy_data_set_client_context(proxyData* pdata, pClientContext* context)
 {
 	WINPR_ASSERT(pdata);
-	WINPR_ASSERT(context);
 	pdata->pc = (rdpContext*)context;
-	context->pdata = pdata;
+	if (context)
+		context->pdata = pdata;
 }
 
 pClientContext* proxy_data_get_client_context(proxyData* pdata)
 {
 	WINPR_ASSERT(pdata);
+	HashTable_Lock(pdata->modules_info);
+	if (!pdata->pc)
+	{
+		HashTable_Unlock(pdata->modules_info);
+		return nullptr;
+	}
 	return (pClientContext*)pdata->pc;
+}
+
+void proxy_data_return_client_context(proxyData* pdata, pClientContext* pc)
+{
+	WINPR_ASSERT(pdata);
+	if (!pc)
+		return;
+	HashTable_Unlock(pdata->modules_info);
 }
 
 /* updates circular pointers between proxyData and pServerContext instances */
@@ -390,8 +414,10 @@ void proxy_data_set_server_context(proxyData* pdata, pServerContext* context)
 {
 	WINPR_ASSERT(pdata);
 	WINPR_ASSERT(context);
+	HashTable_Lock(pdata->modules_info);
 	pdata->ps = (rdpContext*)context;
 	context->pdata = pdata;
+	HashTable_Unlock(pdata->modules_info);
 }
 
 pServerContext* proxy_data_get_server_context(proxyData* pdata)
@@ -417,9 +443,11 @@ void proxy_data_free(proxyData* pdata)
 	if (pdata->modules_info)
 		HashTable_Free(pdata->modules_info);
 
-	if (pdata->pc)
-		freerdp_client_context_free(pdata->pc);
-
+	/* The client context is owned by the client thread and released when the
+	 * thread terminates, so it must not be freed here. */
+	proxyDataInternal* pintdata = (proxyDataInternal*)pdata;
+	if (pintdata->pc)
+		freerdp_client_context_free(&pintdata->pc->cctx.context);
 	free(pdata);
 }
 
@@ -432,6 +460,7 @@ void proxy_data_abort_connect(proxyData* pdata)
 	pClientContext* pc = proxy_data_get_client_context(pdata);
 	if (pc)
 		freerdp_abort_connect_context(&pc->cctx.context);
+	proxy_data_return_client_context(pdata, pc);
 }
 
 BOOL proxy_data_shall_disconnect(proxyData* pdata)

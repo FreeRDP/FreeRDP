@@ -533,11 +533,13 @@ void HashTable_Clear(wHashTable* table)
 			else
 			{
 				disposePair(table, pair);
-				pair = nextPair;
 			}
+			pair = nextPair;
 		}
 
-		table->bucketArray[index] = nullptr;
+		/* Keep marked entries reachable for the deferred cleanup in HashTable_Foreach. */
+		if (!table->foreachRecursionLevel)
+			table->bucketArray[index] = nullptr;
 	}
 
 	table->numOfElements = 0;
@@ -738,7 +740,7 @@ BOOL HashTable_ContainsValue(wHashTable* table, const void* value)
 
 		while (pair)
 		{
-			if (!pair->markedForRemove && HashTable_Equals(table, pair, value))
+			if (!pair->markedForRemove && table->value.fnObjectEquals(value, pair->value))
 			{
 				status = TRUE;
 				break;

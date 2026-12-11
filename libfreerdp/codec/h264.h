@@ -54,8 +54,10 @@ extern "C"
 	{
 		BOOL Compressor;
 
-		UINT32 width;
+		UINT32 width; /**< width of the coded picture */
 		UINT32 height;
+		UINT32 frameWidth; /**< width of the caller's frame, less than width for AVC444v2 when
+		                    *   it is not a multiple of 32 */
 
 		H264_RATECONTROL_MODE RateControlMode;
 		UINT32 BitRate;
@@ -80,10 +82,14 @@ extern "C"
 		YUV_CONTEXT* yuv;
 
 		BOOL encodingBuffer;
+		BOOL compressDropped;
+		BOOL compressDropDisabled;
 		BOOL firstLumaFrameDone;
 		BOOL firstChromaFrameDone;
 
 		void* lumaData;
+		BYTE* spsData;      /**< an encoded frame whose SPS got the bitstream_restriction */
+		size_t spsDataSize; /**< allocated size of spsData */
 		wLog* log;
 
 		UINT32 YUVWidth;
@@ -93,11 +99,49 @@ extern "C"
 		BOOL hevc444; /**< the HEVC stream is 4:4:4, needs a subsystem with SupportsHEVC444 */
 		BOOL yuv444;  /**< set by the subsystem: pYUVData holds a full resolution 4:4:4 picture
 		               *   (Y, Cb, Cr) instead of 4:2:0 */
+		FREERDP_DECODE_RESULT lastDecode;
 	};
 
 	WINPR_ATTR_NODISCARD
 	FREERDP_LOCAL BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width,
 	                                        UINT32 height);
+
+	/** @brief An I420 picture owned by a decoder subsystem.
+	 *
+	 *  Decoders hand h264.c planar 4:2:0 (I420: Y, Cb, Cr) pictures. Subsystems configure
+	 *  their platform decoder to output that and publish the decoder's own planes. Only where
+	 *  a decoder can't output planar 4:2:0 at all (it only offers NV12) the picture is
+	 *  converted into this, once. The planes are padded like the buffers of yuv_ensure_buffer. */
+	typedef struct
+	{
+		BYTE* data;
+		size_t capacity;
+		BYTE* plane[3];
+		UINT32 stride[3];
+	} H264_I420_PICTURE;
+
+	FREERDP_LOCAL void h264_i420_picture_free(H264_I420_PICTURE* picture);
+
+	/** @brief Deinterleaves a NV12 picture (a Y plane and one plane of Cb/Cr pairs) to I420.
+	 *
+	 *  The fallback for decoders that can't be configured for planar output. Odd sizes round
+	 *  the chroma up, as the codec does.
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_LOCAL BOOL h264_i420_picture_from_nv12(H264_I420_PICTURE* WINPR_RESTRICT picture,
+	                                               const BYTE* WINPR_RESTRICT pY, UINT32 yStride,
+	                                               const BYTE* WINPR_RESTRICT pUV, UINT32 uvStride,
+	                                               UINT32 width, UINT32 height);
+
+	/** @brief Publishes a decoded I420 picture to h264.c.
+	 *
+	 *  The planes are only referenced: they must stay valid and unchanged until the next
+	 *  Decompress or Uninit of the subsystem. */
+	FREERDP_LOCAL void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3],
+	                                         const UINT32 stride[3], UINT32 width, UINT32 height);
+
+	/** @brief Forgets the published picture, before its planes go away */
+	FREERDP_LOCAL void h264_clear_decoded(H264_CONTEXT* h264);
 
 #ifdef WITH_MEDIACODEC
 	extern const H264_CONTEXT_SUBSYSTEM g_Subsystem_mediacodec;

@@ -40,6 +40,7 @@
 #include <freerdp/channels/disp.h>
 #include <freerdp/channels/rail.h>
 #include <freerdp/channels/rdpei.h>
+#include <freerdp/channels/ainput.h>
 #include <freerdp/channels/tsmf.h>
 #include <freerdp/channels/video.h>
 #include <freerdp/channels/rdpecam.h>
@@ -57,6 +58,9 @@
 #define CONFIG_PRINT_UINT16(config, key) WLog_INFO(TAG, "\t\t%s: %" PRIu16 "", #key, (config)->key)
 #define CONFIG_PRINT_UINT32(config, key) WLog_INFO(TAG, "\t\t%s: %" PRIu32 "", #key, (config)->key)
 
+/* Time in milliseconds a peer has to finish the connection sequence, 0 to disable */
+#define PROXY_DEFAULT_HANDSHAKE_TIMEOUT_MS 30000
+
 static const char* bool_str_true = "true";
 static const char* bool_str_false = "false";
 
@@ -70,6 +74,7 @@ static const char* section_server = "Server";
 static const char* key_host = "Host";
 static const char* key_port = "Port";
 static const char* key_sam_file = "SamFile";
+static const char* key_handshake_timeout = "HandshakeTimeout"; /** @since version 3.34.0 */
 
 static const char* section_target = "Target";
 static const char* key_target_fixed = "FixedTarget";
@@ -278,6 +283,10 @@ static BOOL pf_config_load_server(wIniFile* ini, proxyConfig* config)
 	}
 
 	if (!pf_config_get_uint16(ini, section_server, key_port, &config->Port, FALSE))
+		return FALSE;
+
+	if (!pf_config_get_uint32(ini, section_server, key_handshake_timeout,
+	                          &config->ServerHandshakeTimeout, FALSE))
 		return FALSE;
 
 	const char* sam = pf_config_get_str(ini, section_server, key_sam_file, FALSE);
@@ -772,6 +781,7 @@ proxyConfig* server_config_load_ini(wIniFile* ini)
 	{
 		/* Set default values != 0 */
 		config->TargetTlsSecLevel = 1;
+		config->ServerHandshakeTimeout = PROXY_DEFAULT_HANDSHAKE_TIMEOUT_MS;
 
 		/* Load from ini */
 		if (!pf_config_load_server(ini, config))
@@ -825,6 +835,9 @@ BOOL pf_server_config_dump(const char* file)
 		goto fail;
 	if (IniFile_SetKeyValueString(ini, section_server, key_sam_file,
 	                              "optional/path/some/file.sam") < 0)
+		goto fail;
+	if (IniFile_SetKeyValueInt(ini, section_server, key_handshake_timeout,
+	                           PROXY_DEFAULT_HANDSHAKE_TIMEOUT_MS) < 0)
 		goto fail;
 
 	/* Target configuration */
@@ -1057,6 +1070,7 @@ void pf_server_config_print(const proxyConfig* config)
 	CONFIG_PRINT_STR(config, Host);
 	CONFIG_PRINT_STR(config, SamFile);
 	CONFIG_PRINT_UINT16(config, Port);
+	CONFIG_PRINT_UINT32(config, ServerHandshakeTimeout);
 
 	if (config->FixedTarget)
 	{
@@ -1522,6 +1536,9 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 		else if (strncmp(AUDIN_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(AUDIN_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->AudioInput;
+		else if (strncmp(AINPUT_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(AINPUT_DVC_CHANNEL_NAME)) == 0)
+			accept = cfg->Mouse;
 		else if (strncmp(RDPEI_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(RDPEI_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->Multitouch;
@@ -1534,8 +1551,10 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 		else if (strncmp(VIDEO_DATA_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(VIDEO_DATA_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->VideoRedirection;
-		else if (strncmp(RDPECAM_DVC_CHANNEL_NAME, channel->channel_name,
-		                 sizeof(RDPECAM_DVC_CHANNEL_NAME)) == 0)
+		/* The per device channels have client chosen names that are only announced on the
+		 * enumerator channel, so filter that one. */
+		else if (strncmp(RDPECAM_CONTROL_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(RDPECAM_CONTROL_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->CameraRedirection;
 	}
 

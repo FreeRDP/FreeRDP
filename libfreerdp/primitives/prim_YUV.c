@@ -100,19 +100,12 @@ static inline pstatus_t general_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrc
                                                  const UINT32 dstStep[3],
                                                  const RECTANGLE_16* WINPR_RESTRICT roi)
 {
-	const UINT32 mod = 16;
-	UINT32 uY = 0;
-	UINT32 vY = 0;
 	const UINT32 nWidth = roi->right - roi->left;
 	const UINT32 nHeight = roi->bottom - roi->top;
 	const UINT32 halfWidth = (nWidth) / 2;
 	const UINT32 halfHeight = (nHeight) / 2;
-	const UINT32 oddY = 1;
 	const UINT32 evenY = 0;
 	const UINT32 oddX = 1;
-	/* The auxiliary frame is aligned to multiples of 16x16.
-	 * We need the padded height for B4 and B5 conversion. */
-	const UINT32 padHeight = nHeight + 16 - nHeight % 16;
 	const BYTE* pSrc[3] = { pSrcRaw[0] + 1ULL * roi->top * srcStep[0] + roi->left,
 		                    pSrcRaw[1] + 1ULL * roi->top / 2 * srcStep[1] + roi->left / 2,
 		                    pSrcRaw[2] + 1ULL * roi->top / 2 * srcStep[2] + roi->left / 2 };
@@ -122,33 +115,8 @@ static inline pstatus_t general_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrc
 
 	/* The second half of U and V is a bit more tricky... */
 	/* B4 and B5 */
-	for (size_t y = 0; y < padHeight; y++)
-	{
-		const BYTE* Ya = pSrc[0] + y * srcStep[0];
-		BYTE* pX = nullptr;
-
-		if ((y) % mod < (mod + 1) / 2)
-		{
-			const size_t pos = (2 * uY++ + oddY);
-
-			if (pos >= nHeight)
-				continue;
-
-			pX = pDst[1] + dstStep[1] * pos;
-		}
-		else
-		{
-			const size_t pos = (2 * vY++ + oddY);
-
-			if (pos >= nHeight)
-				continue;
-
-			pX = pDst[2] + dstStep[2] * pos;
-		}
-
-		if (y < nHeight)
-			memcpy(pX, Ya, nWidth);
-	}
+	prim_ChromaV1ToYUV444_B4B5(pSrcRaw[0], srcStep[0], pDstRaw[1], dstStep[1], pDstRaw[2],
+	                           dstStep[2], roi);
 
 	/* B6 and B7 */
 	for (UINT32 y = 0; y < halfHeight; y++)
@@ -344,7 +312,8 @@ static inline void general_YUV444ToRGB_DOUBLE_ROW(BYTE* WINPR_RESTRICT pRGB[2], 
 {
 	fkt_writePixel writePixel = getPixelWriteFunction(DstFormat, FALSE);
 
-	for (size_t x = 0; x < nWidth; x += 2)
+	size_t x = 0;
+	for (; x < nWidth - nWidth % 2; x += 2)
 	{
 		for (size_t i = 0; i < 2; i++)
 		{
@@ -367,6 +336,17 @@ static inline void general_YUV444ToRGB_DOUBLE_ROW(BYTE* WINPR_RESTRICT pRGB[2], 
 			}
 		}
 	}
+
+	for (; x < nWidth; x++)
+	{
+		for (size_t i = 0; i < 2; i++)
+		{
+			const BYTE y = pY[i][x];
+			const BYTE u = pU[i][x];
+			const BYTE v = pV[i][x];
+			pRGB[i] = writeYUVPixel(pRGB[i], DstFormat, y, u, v, writePixel);
+		}
+	}
 }
 
 static inline void general_YUV444ToRGB_SINGLE_ROW(BYTE* WINPR_RESTRICT pRGB, UINT32 DstFormat,
@@ -376,7 +356,8 @@ static inline void general_YUV444ToRGB_SINGLE_ROW(BYTE* WINPR_RESTRICT pRGB, UIN
 {
 	fkt_writePixel writePixel = getPixelWriteFunction(DstFormat, FALSE);
 
-	for (size_t x = 0; x < nWidth; x += 2)
+	size_t x = 0;
+	for (; x < nWidth - nWidth % 2; x += 2)
 	{
 		for (size_t j = 0; j < 2; j++)
 		{
@@ -385,6 +366,14 @@ static inline void general_YUV444ToRGB_SINGLE_ROW(BYTE* WINPR_RESTRICT pRGB, UIN
 			const BYTE v = pV[x + j];
 			pRGB = writeYUVPixel(pRGB, DstFormat, y, u, v, writePixel);
 		}
+	}
+
+	for (; x < nWidth; x++)
+	{
+		const BYTE y = pY[x];
+		const BYTE u = pU[x];
+		const BYTE v = pV[x];
+		pRGB = writeYUVPixel(pRGB, DstFormat, y, u, v, writePixel);
 	}
 }
 
@@ -432,8 +421,8 @@ static inline void general_YUV444ToBGRX_DOUBLE_ROW(BYTE* WINPR_RESTRICT pRGB[2],
                                                    const BYTE* WINPR_RESTRICT pU[2],
                                                    const BYTE* WINPR_RESTRICT pV[2], size_t nWidth)
 {
-	WINPR_ASSERT(nWidth % 2 == 0);
-	for (size_t x = 0; x < nWidth; x += 2)
+	size_t x = 0;
+	for (; x < nWidth - nWidth % 2; x += 2)
 	{
 		const INT32 subU = pU[0][x + 1] + pU[1][x] + pU[1][x + 1];
 		const INT32 avgU = ((4 * pU[0][x]) - subU);
@@ -456,6 +445,16 @@ static inline void general_YUV444ToBGRX_DOUBLE_ROW(BYTE* WINPR_RESTRICT pRGB[2],
 			}
 		}
 	}
+	for (; x < nWidth; x++)
+	{
+		for (size_t i = 0; i < 2; i++)
+		{
+			const BYTE y = pY[i][x];
+			const BYTE u = pU[i][x];
+			const BYTE v = pV[i][x];
+			pRGB[i] = writeYUVPixel(pRGB[i], DstFormat, y, u, v, writePixelBGRX);
+		}
+	}
 }
 
 static inline void general_YUV444ToBGRX_SINGLE_ROW(BYTE* WINPR_RESTRICT pRGB, UINT32 DstFormat,
@@ -463,8 +462,8 @@ static inline void general_YUV444ToBGRX_SINGLE_ROW(BYTE* WINPR_RESTRICT pRGB, UI
                                                    const BYTE* WINPR_RESTRICT pU,
                                                    const BYTE* WINPR_RESTRICT pV, size_t nWidth)
 {
-	WINPR_ASSERT(nWidth % 2 == 0);
-	for (size_t x = 0; x < nWidth; x += 2)
+	size_t x = 0;
+	for (; x < nWidth - nWidth % 2; x += 2)
 	{
 		for (size_t j = 0; j < 2; j++)
 		{
@@ -473,6 +472,14 @@ static inline void general_YUV444ToBGRX_SINGLE_ROW(BYTE* WINPR_RESTRICT pRGB, UI
 			const BYTE V = pV[x + j];
 			pRGB = writeYUVPixel(pRGB, DstFormat, Y, U, V, writePixelBGRX);
 		}
+	}
+
+	for (; x < nWidth; x++)
+	{
+		const BYTE Y = pY[x];
+		const BYTE U = pU[x];
+		const BYTE V = pV[x];
+		pRGB = writeYUVPixel(pRGB, DstFormat, Y, U, V, writePixelBGRX);
 	}
 }
 
@@ -1418,10 +1425,13 @@ static inline void int_general_RGBToAVC444YUV_BGRX_DOUBLE_ROW(
     BYTE* WINPR_RESTRICT b3, BYTE* WINPR_RESTRICT b4, BYTE* WINPR_RESTRICT b5,
     BYTE* WINPR_RESTRICT b6, BYTE* WINPR_RESTRICT b7, UINT32 width)
 {
+	WINPR_ASSERT((pSrcOdd && b1Odd) || (!pSrcOdd && !b1Odd));
+	const BOOL haveOdd = b1Odd && pSrcOdd;
+
 	for (size_t x = offset; x < width; x += 2)
 	{
 		const BYTE* srcEven = &pSrcEven[4ULL * x];
-		const BYTE* srcOdd = pSrcOdd ? &pSrcOdd[4ULL * x] : nullptr;
+		const BYTE* srcOdd = haveOdd ? &pSrcOdd[4ULL * x] : nullptr;
 		const BOOL lastX = (x + 1) >= width;
 		BYTE Y1e = 0;
 		BYTE Y2e = 0;
@@ -1457,7 +1467,7 @@ static inline void int_general_RGBToAVC444YUV_BGRX_DOUBLE_ROW(
 			V2e = RGB2V(r, g, b);
 		}
 
-		if (b1Odd)
+		if (haveOdd)
 		{
 			const BYTE b = *srcOdd++;
 			const BYTE g = *srcOdd++;
@@ -1468,7 +1478,7 @@ static inline void int_general_RGBToAVC444YUV_BGRX_DOUBLE_ROW(
 			V1o = V2o = RGB2V(r, g, b);
 		}
 
-		if (b1Odd && !lastX)
+		if (haveOdd && !lastX)
 		{
 			const BYTE b = *srcOdd++;
 			const BYTE g = *srcOdd++;
@@ -1483,7 +1493,7 @@ static inline void int_general_RGBToAVC444YUV_BGRX_DOUBLE_ROW(
 		*b1Even++ = Y1e;
 		*b1Even++ = Y2e;
 
-		if (b1Odd)
+		if (haveOdd)
 		{
 			*b1Odd++ = Y1o;
 			*b1Odd++ = Y2o;
@@ -1499,7 +1509,7 @@ static inline void int_general_RGBToAVC444YUV_BGRX_DOUBLE_ROW(
 		}
 
 		/* UV from 2x, 2y+1 */
-		if (b1Odd)
+		if (haveOdd)
 		{
 			*b4++ = U1o;
 			*b5++ = V1o;

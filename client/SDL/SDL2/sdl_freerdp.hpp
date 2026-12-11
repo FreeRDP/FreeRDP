@@ -100,6 +100,11 @@ class SdlContext
 
 	[[nodiscard]] std::shared_ptr<SdlAadAuthHelper>& getAadAuthHelper();
 
+	void setSelectedPointer(rdpPointer* pointer);
+	[[nodiscard]] bool isSelectedPointer(const rdpPointer* pointer);
+	[[nodiscard]] rdpPointer* getSelectedPointer() const;
+
   private:
 	std::shared_ptr<SdlAadAuthHelper> _aadAuthHelper;
+	rdpPointer* _selected_pointer = nullptr;
 };

@@ -25,6 +25,7 @@
 
 #include <winpr/assert.h>
 #include <winpr/cast.h>
+#include <winpr/sysinfo.h>
 
 #include <freerdp/api.h>
 #include <freerdp/log.h>
@@ -38,6 +39,29 @@
 /* Maximum number of rectangles kept in gdiGfxSurface::invalidRegion before it is replaced by its
  * bounding box. */
 #define GDI_GFX_MAX_INVALID_RECTS 256
+
+#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
+/* A decoder's verdict for the channel's statistics, the time includes the colour conversion */
+static void gdi_report_decode(RdpgfxClientContext* context, UINT32 codecId, UINT64 startNS,
+                              const gdiGfxSurface* surface)
+{
+	const UINT64 decodeNS = winpr_GetTickCount64NS() - startNS;
+	FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
+	BOOL valid = FALSE;
+#if defined(WITH_GFX_AV1)
+	if (codecId == RDPGFX_CODECID_AV1)
+		valid = freerdp_av1_context_get_last_decode(surface->av1, &result);
+#endif
+#if defined(WITH_GFX_H264)
+	if ((codecId == RDPGFX_CODECID_AVC420) || (codecId == RDPGFX_CODECID_AVC444) ||
+	    (codecId == RDPGFX_CODECID_AVC444v2))
+		valid = h264_context_get_last_decode(surface->h264, &result);
+#endif
+	if (valid)
+		IFCALL(context->DecodeResult, context, WINPR_ASSERTING_INT_CAST(UINT16, codecId), &result,
+		       decodeNS);
+}
+#endif
 
 WINPR_ATTR_NODISCARD
 static BOOL is_rect_valid(const RECTANGLE_16* rect, size_t width, size_t height)
@@ -437,7 +461,7 @@ WINPR_ATTR_NODISCARD
 static UINT gdi_SurfaceCommand_Uncompressed(rdpGdi* gdi, RdpgfxClientContext* context,
                                             const RDPGFX_SURFACE_COMMAND* cmd)
 {
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	gdiGfxSurface* surface = nullptr;
 	RECTANGLE_16 invalidRect;
 	DWORD bpp = 0;
@@ -496,7 +520,7 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
                                    const RDPGFX_SURFACE_COMMAND* cmd)
 {
 	INT32 rc = 0;
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	gdiGfxSurface* surface = nullptr;
 	RDPGFX_H264_METABLOCK* meta = nullptr;
 	RDPGFX_AVC420_BITMAP_STREAM* bs = nullptr;
@@ -540,9 +564,12 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
 		return ERROR_INTERNAL_ERROR;
 
 	meta = &(bs->meta);
+	const UINT64 startNS = winpr_GetTickCount64NS();
 	rc = freerdp_av1_decompress(surface->av1, bs->data, bs->length, surface->data, surface->format,
 	                            surface->scanline, surface->width, surface->height,
 	                            meta->regionRects, meta->numRegionRects);
+
+	gdi_report_decode(context, cmd->codecId, startNS, surface);
 
 	if (rc < 0)
 	{
@@ -575,7 +602,7 @@ static UINT gdi_SurfaceCommand_AV2(rdpGdi* gdi, RdpgfxClientContext* context,
                                    const RDPGFX_SURFACE_COMMAND* cmd)
 {
 	INT32 rc = 0;
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	gdiGfxSurface* surface = nullptr;
 	RDPGFX_H264_METABLOCK* meta = nullptr;
 	RDPGFX_AVC420_BITMAP_STREAM* bs = nullptr;
@@ -631,8 +658,7 @@ static UINT gdi_SurfaceCommand_AV2(rdpGdi* gdi, RdpgfxClientContext* context,
 
 	for (UINT32 i = 0; i < meta->numRegionRects; i++)
 	{
-		if (!region16_union_rect(&(surface->invalidRegion), &(surface->invalidRegion),
-		                         &(meta->regionRects[i])))
+		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
 			goto fail;
 	}
 
@@ -698,6 +724,7 @@ static UINT gdi_SurfaceCommand_RemoteFX(rdpGdi* gdi, RdpgfxClientContext* contex
 
 	if (status != CHANNEL_RC_OK)
 		goto fail;
+	status = ERROR_INTERNAL_ERROR;
 
 	for (UINT32 x = 0; x < nrRects; x++)
 	{
@@ -722,7 +749,7 @@ static UINT gdi_SurfaceCommand_ClearCodec(rdpGdi* gdi, RdpgfxClientContext* cont
                                           const RDPGFX_SURFACE_COMMAND* cmd)
 {
 	INT32 rc = 0;
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	gdiGfxSurface* surface = nullptr;
 	RECTANGLE_16 invalidRect;
 	WINPR_ASSERT(gdi);
@@ -780,7 +807,7 @@ WINPR_ATTR_NODISCARD
 static UINT gdi_SurfaceCommand_Planar(rdpGdi* gdi, RdpgfxClientContext* context,
                                       const RDPGFX_SURFACE_COMMAND* cmd)
 {
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	BYTE* DstData = nullptr;
 	gdiGfxSurface* surface = nullptr;
 	RECTANGLE_16 invalidRect;
@@ -805,8 +832,8 @@ static UINT gdi_SurfaceCommand_Planar(rdpGdi* gdi, RdpgfxClientContext* context,
 
 	if (!freerdp_bitmap_decompress_planar(surface->codecs->planar, cmd->data, cmd->length,
 	                                      cmd->width, cmd->height, DstData, surface->format,
-	                                      surface->scanline, cmd->left, cmd->top, cmd->width,
-	                                      cmd->height, FALSE))
+	                                      surface->scanline, cmd->left, cmd->top, surface->width,
+	                                      surface->height, FALSE))
 		return ERROR_INTERNAL_ERROR;
 
 	invalidRect.left = (UINT16)MIN(UINT16_MAX, cmd->left);
@@ -838,7 +865,7 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
 {
 #ifdef WITH_GFX_H264
 	INT32 rc = 0;
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	gdiGfxSurface* surface = nullptr;
 	RDPGFX_H264_METABLOCK* meta = nullptr;
 	RDPGFX_AVC420_BITMAP_STREAM* bs = nullptr;
@@ -887,9 +914,12 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
 		return ERROR_INTERNAL_ERROR;
 
 	meta = &(bs->meta);
+	const UINT64 startNS = winpr_GetTickCount64NS();
 	rc = avc420_decompress(surface->h264, bs->data, bs->length, surface->data, surface->format,
 	                       surface->scanline, surface->width, surface->height, meta->regionRects,
 	                       meta->numRegionRects);
+
+	gdi_report_decode(context, cmd->codecId, startNS, surface);
 
 	if (rc < 0)
 	{
@@ -924,7 +954,7 @@ WINPR_ATTR_NODISCARD
 static UINT gdi_SurfaceCommand_HEVC(rdpGdi* gdi, RdpgfxClientContext* context,
                                     const RDPGFX_SURFACE_COMMAND* cmd)
 {
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 
 	WINPR_ASSERT(gdi);
 	WINPR_ASSERT(context);
@@ -1027,7 +1057,7 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
 {
 #ifdef WITH_GFX_H264
 	INT32 rc = 0;
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	gdiGfxSurface* surface = nullptr;
 	RDPGFX_AVC444_BITMAP_STREAM* bs = nullptr;
 	RDPGFX_AVC420_BITMAP_STREAM* avc1 = nullptr;
@@ -1081,10 +1111,13 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
 	avc2 = &bs->bitstream[1];
 	meta1 = &avc1->meta;
 	meta2 = &avc2->meta;
+	const UINT64 startNS = winpr_GetTickCount64NS();
 	rc = avc444_decompress(surface->h264, bs->LC, meta1->regionRects, meta1->numRegionRects,
 	                       avc1->data, avc1->length, meta2->regionRects, meta2->numRegionRects,
 	                       avc2->data, avc2->length, surface->data, surface->format,
 	                       surface->scanline, surface->width, surface->height, cmd->codecId);
+
+	gdi_report_decode(context, cmd->codecId, startNS, surface);
 
 	if (rc < 0)
 	{
@@ -1103,6 +1136,7 @@ static UINT gdi_SurfaceCommand_AVC444(rdpGdi* gdi, RdpgfxClientContext* context,
 
 	if (status != CHANNEL_RC_OK)
 		goto fail;
+	status = ERROR_INTERNAL_ERROR;
 
 	for (UINT32 i = 0; i < meta2->numRegionRects; i++)
 	{
@@ -1169,7 +1203,7 @@ WINPR_ATTR_NODISCARD
 static UINT gdi_SurfaceCommand_Alpha(rdpGdi* gdi, RdpgfxClientContext* context,
                                      const RDPGFX_SURFACE_COMMAND* cmd)
 {
-	UINT status = CHANNEL_RC_OK;
+	UINT status = ERROR_INTERNAL_ERROR;
 	UINT16 alphaSig = 0;
 	UINT16 compressed = 0;
 	RECTANGLE_16 invalidRect;
@@ -1845,6 +1879,7 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
 
 			if (status != CHANNEL_RC_OK)
 				goto fail;
+			status = ERROR_INTERNAL_ERROR;
 		}
 	}
 
@@ -2004,6 +2039,7 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
 
 		if (status != CHANNEL_RC_OK)
 			goto fail;
+		status = ERROR_INTERNAL_ERROR;
 	}
 
 	LeaveCriticalSection(&context->mux);

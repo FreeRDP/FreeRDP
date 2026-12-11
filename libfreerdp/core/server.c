@@ -57,6 +57,11 @@
 
 #define DVC_MAX_DATA_PDU_SIZE 1600
 
+/* The client's data waits in rdpPeerChannel::queue until the channel is read, and the client
+ * may send faster than that happens. A channel that holds this much unread data takes no
+ * more: the connection ends. */
+#define WTS_CHANNEL_RECEIVE_QUEUE_LIMIT (64ull * 1024ull * 1024ull)
+
 typedef struct
 {
 	UINT16 channelId;
@@ -71,14 +76,27 @@ static DWORD g_SessionId = 1;
 static wHashTable* g_ServerHandles = nullptr;
 static INIT_ONCE g_HandleInitializer = INIT_ONCE_STATIC_INIT;
 
+WINPR_ATTR_NODISCARD
 static rdpPeerChannel* wts_get_dvc_channel_by_id(WTSVirtualChannelManager* vcm, UINT32 ChannelId)
 {
 	WINPR_ASSERT(vcm);
 	return HashTable_GetItemValue(vcm->dynamicVirtualChannels, &ChannelId);
 }
 
-static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const BYTE* Buffer1, size_t Length1,
-                                   const BYTE* Buffer2, size_t Length2)
+/* What a message adds to rdpPeerChannel::queuedBytes. The queue entry counts too, or small and
+ * empty messages would be free. A message larger than the limit counts as the limit. */
+WINPR_ATTR_NODISCARD
+static LONG wts_queue_receive_cost(size_t length)
+{
+	const size_t overhead = sizeof(wtsChannelMessage) + sizeof(wMessage);
+	return (length > WTS_CHANNEL_RECEIVE_QUEUE_LIMIT - overhead)
+	           ? WTS_CHANNEL_RECEIVE_QUEUE_LIMIT
+	           : WINPR_ASSERTING_INT_CAST(LONG, (length + overhead));
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1, size_t Length1,
+                                   const void* Buffer2, size_t Length2)
 {
 	WINPR_ASSERT(channel);
 
@@ -87,7 +105,27 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const BYTE* Buffer1,
 	if (Length2 > UINT32_MAX - sizeof(wtsChannelMessage) - Length1)
 		return FALSE;
 	const size_t len = Length1 + Length2;
+
+	/* Ignore empty messages. */
+	if (len == 0)
+		return TRUE;
+
+	/* abort if the channel ID is invalid */
+	if (channel->channelId > UINT16_MAX)
+		return FALSE;
+
 	const size_t tlen = sizeof(wtsChannelMessage) + len;
+
+	/* Checked before the message is added: a single message of any size is taken as long as
+	 * the channel is below its limit. */
+	const LONG val = InterlockedCompareExchange(&channel->queuedBytes, 0, 0);
+	if ((val >= 0) && ((size_t)val >= WTS_CHANNEL_RECEIVE_QUEUE_LIMIT))
+	{
+		WLog_ERR(TAG, "channel %s [%" PRIu32 "]: too much unread data queued (limit %llu bytes)",
+		         channel->channelName, channel->channelId, WTS_CHANNEL_RECEIVE_QUEUE_LIMIT);
+		return FALSE;
+	}
+
 	wtsChannelMessage* messageCtx = (wtsChannelMessage*)malloc(tlen);
 	if (!messageCtx)
 		return FALSE;
@@ -104,18 +142,25 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const BYTE* Buffer1,
 	if (Buffer2)
 		CopyMemory(buffer, Buffer2, Length2);
 
-	return MessageQueue_Post(channel->queue, messageCtx, 0, nullptr, nullptr);
+	/* peer_channel_queue_free_message uses the channel to subtract the message again */
+	const LONG cost = wts_queue_receive_cost(len);
+	if (!MessageQueue_Post(channel->queue, messageCtx, 0, channel, nullptr))
+	{
+		free(messageCtx);
+		return FALSE;
+	}
+
+	(void)InterlockedExchangeAdd(&channel->queuedBytes, cost);
+	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_queue_send_item(rdpPeerChannel* channel, BYTE* Buffer, UINT32 Length)
 {
-	BYTE* buffer = nullptr;
-	UINT32 length = 0;
-
 	WINPR_ASSERT(channel);
 	WINPR_ASSERT(channel->vcm);
-	buffer = Buffer;
-	length = Length;
+	BYTE* buffer = Buffer;
+	const UINT32 length = Length;
 
 	WINPR_ASSERT(channel->channelId <= UINT16_MAX);
 	const UINT16 channelId = (UINT16)channel->channelId;
@@ -123,6 +168,7 @@ static BOOL wts_queue_send_item(rdpPeerChannel* channel, BYTE* Buffer, UINT32 Le
 	                         (void*)(UINT_PTR)length);
 }
 
+WINPR_ATTR_NODISCARD
 static unsigned wts_read_variable_uint(wStream* s, int cbLen, UINT32* val)
 {
 	WINPR_ASSERT(s);
@@ -156,6 +202,7 @@ static unsigned wts_read_variable_uint(wStream* s, int cbLen, UINT32* val)
 	}
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_capabilities_response(rdpPeerChannel* channel, wStream* s)
 {
 	UINT16 Version = 0;
@@ -182,9 +229,13 @@ static BOOL wts_read_drdynvc_capabilities_response(rdpPeerChannel* channel, wStr
 	/* we only support version 1 for now (no compression yet) */
 	vcm->dvc_spoken_version = MAX(Version, 1);
 
-	return SetEvent(MessageQueue_Event(vcm->queue));
+	/* Wake up the thread waiting on the queue with an empty message.
+	 * The queue only resets its event when the last message is removed, so setting the event
+	 * directly would leave it signalled as long as nothing else is queued. */
+	return MessageQueue_Post(vcm->queue, nullptr, 0, nullptr, nullptr);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_create_response(rdpPeerChannel* channel, wStream* s)
 {
 	UINT32 CreationStatus = 0;
@@ -222,6 +273,7 @@ static BOOL wts_read_drdynvc_create_response(rdpPeerChannel* channel, wStream* s
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_data_first(rdpPeerChannel* channel, wStream* s, int cbLen)
 {
 	WINPR_ASSERT(channel);
@@ -242,9 +294,21 @@ static BOOL wts_read_drdynvc_data_first(rdpPeerChannel* channel, wStream* s, int
 		return FALSE;
 
 	Stream_Write(channel->receiveData, Stream_ConstPointer(s), length);
+
+	/* [MS-RDPEDYC] 3.1.5.2: the sequence of DYNVC_DATA PDUs following a DYNVC_DATA_FIRST
+	 * is optional, the first fragment may already complete the message. */
+	if (Stream_GetPosition(channel->receiveData) >= channel->dvc_total_length)
+	{
+		const BOOL ret = wts_queue_receive_data(channel, Stream_Buffer(channel->receiveData),
+		                                        channel->dvc_total_length, nullptr, 0);
+		channel->dvc_total_length = 0;
+		return ret;
+	}
+
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_read_drdynvc_data(rdpPeerChannel* channel, wStream* s)
 {
 	BOOL ret = FALSE;
@@ -443,6 +507,7 @@ static BOOL wts_read_drdynvc_pdu(rdpPeerChannel* channel)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static int wts_write_variable_uint(wStream* s, UINT32 val)
 {
 	int cb = 0;
@@ -477,6 +542,7 @@ static void wts_write_drdynvc_header(wStream* s, BYTE Cmd, UINT32 ChannelId)
 	*bm = (((Cmd & 0x0F) << 4) | cbChId) & 0xFF;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL wts_write_drdynvc_create_request(wStream* s, UINT32 ChannelId, const char* ChannelName)
 {
 	size_t len = 0;
@@ -494,56 +560,69 @@ static BOOL wts_write_drdynvc_create_request(wStream* s, UINT32 ChannelId, const
 	return TRUE;
 }
 
-static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, const BYTE* data,
-                                  size_t s, UINT32 flags, size_t t)
+WINPR_ATTR_NODISCARD
+static BOOL WTSProcessChannelDataShowProtocol(rdpPeerChannel* channel, UINT16 channelId,
+                                              const BYTE* data, size_t size, UINT32 flags, size_t t)
 {
-	BOOL ret = TRUE;
-	size_t size = s;
-	const size_t totalSize = t;
-
 	WINPR_ASSERT(channel);
 	WINPR_ASSERT(channel->vcm);
 	WINPR_UNUSED(channelId);
 
-	if (channel->channelFlags & CHANNEL_OPTION_SHOW_PROTOCOL)
+	BOOL firstPass = TRUE;
+
+	while (size)
 	{
-		BOOL firstPass = TRUE;
+		const UINT32 payloadLen = (size > CHANNEL_CHUNK_LENGTH)
+		                              ? CHANNEL_CHUNK_LENGTH
+		                              : WINPR_ASSERTING_INT_CAST(UINT32, size);
+		size -= payloadLen;
 
-		while (size)
+		/* here we skip other flags than CHANNEL_FLAG_FIRST and CHANNEL_FLAG_LAST
+		 * as it's the only ones treated by ChannelPduTracker.
+		 */
+		UINT32 newFlags = 0;
+		if (firstPass)
 		{
-			const UINT32 payloadLen = (size > CHANNEL_CHUNK_LENGTH)
-			                              ? CHANNEL_CHUNK_LENGTH
-			                              : WINPR_ASSERTING_INT_CAST(UINT32, size);
-			size -= payloadLen;
-
-			/* here we skip other flags than CHANNEL_FLAG_FIRST and CHANNEL_FLAG_LAST
-			 * as it's the only ones treated by ChannelPduTracker.
-			 */
-			UINT32 newFlags = 0;
-			if (firstPass)
+			firstPass = FALSE;
+			if (flags & CHANNEL_FLAG_FIRST)
 			{
-				firstPass = FALSE;
-				if (flags & CHANNEL_FLAG_FIRST)
-					newFlags = CHANNEL_FLAG_FIRST;
+				channel->offset = 0;
+				channel->total = t;
+				newFlags = CHANNEL_FLAG_FIRST;
 			}
-
-			if (!size && (flags & CHANNEL_FLAG_LAST))
-				newFlags |= CHANNEL_FLAG_LAST;
-
-			const CHANNEL_PDU_HEADER header = {
-				.length = payloadLen,
-				.flags = newFlags,
-			};
-
-			if (!wts_queue_receive_data(channel, (const BYTE*)&header, sizeof(header), data,
-			                            payloadLen))
-				return FALSE;
-
-			data += payloadLen;
 		}
-		return TRUE;
-	}
 
+		if (!size && (flags & CHANNEL_FLAG_LAST))
+			newFlags |= CHANNEL_FLAG_LAST;
+
+		const CHANNEL_PDU_HEADER header = { .length = payloadLen, .flags = newFlags };
+
+		channel->offset += payloadLen;
+		if ((channel->total != t) || (channel->offset > t))
+		{
+			WLog_ERR(TAG, "channelId %" PRIu16 " received %" PRIuz " but limit is %" PRIuz,
+			         channelId, channel->offset, t);
+			return FALSE;
+		}
+
+		if (!wts_queue_receive_data(channel, &header, sizeof(header), data, payloadLen))
+			return FALSE;
+
+		data += payloadLen;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL WTSProcessChannelDataProcess(rdpPeerChannel* channel, UINT16 channelId,
+                                         const BYTE* data, size_t size, UINT32 flags,
+                                         size_t totalSize)
+{
+	BOOL ret = TRUE;
+
+	WINPR_ASSERT(channel);
+	WINPR_ASSERT(channel->vcm);
+	WINPR_UNUSED(channelId);
 	if ((flags & CHANNEL_FLAG_FIRST) != 0)
 	{
 		Stream_ResetPosition(channel->receiveData);
@@ -581,6 +660,20 @@ static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, con
 	return ret;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL WTSProcessChannelData(rdpPeerChannel* channel, UINT16 channelId, const BYTE* data,
+                                  size_t s, UINT32 flags, size_t t)
+{
+	WINPR_ASSERT(channel);
+	WINPR_ASSERT(channel->vcm);
+	WINPR_UNUSED(channelId);
+
+	if (channel->channelFlags & CHANNEL_OPTION_SHOW_PROTOCOL)
+		return WTSProcessChannelDataShowProtocol(channel, channelId, data, s, flags, t);
+	return WTSProcessChannelDataProcess(channel, channelId, data, s, flags, t);
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL WTSReceiveChannelData(freerdp_peer* client, UINT16 channelId, const BYTE* data,
                                   size_t size, UINT32 flags, size_t totalSize)
 {
@@ -674,12 +767,11 @@ BOOL WTSVirtualChannelManagerCheckFileDescriptorEx(HANDLE hServer, BOOL autoOpen
 {
 	wMessage message = WINPR_C_ARRAY_INIT;
 	BOOL status = TRUE;
-	WTSVirtualChannelManager* vcm = nullptr;
 
 	if (!hServer || hServer == INVALID_HANDLE_VALUE)
 		return FALSE;
 
-	vcm = (WTSVirtualChannelManager*)hServer;
+	WTSVirtualChannelManager* vcm = (WTSVirtualChannelManager*)hServer;
 
 	if (autoOpen)
 	{
@@ -692,12 +784,13 @@ BOOL WTSVirtualChannelManagerCheckFileDescriptorEx(HANDLE hServer, BOOL autoOpen
 
 	while (MessageQueue_Peek(vcm->queue, &message, TRUE))
 	{
-		BYTE* buffer = nullptr;
-		UINT32 length = 0;
-		UINT16 channelId = 0;
-		channelId = (UINT16)(UINT_PTR)message.context;
-		buffer = (BYTE*)message.wParam;
-		length = (UINT32)(UINT_PTR)message.lParam;
+		const UINT16 channelId = (UINT16)(UINT_PTR)message.context;
+		BYTE* buffer = (BYTE*)message.wParam;
+		const UINT32 length = (UINT32)(UINT_PTR)message.lParam;
+
+		/* wake up message, nothing to send */
+		if (!buffer)
+			continue;
 
 		WINPR_ASSERT(vcm->client);
 		WINPR_ASSERT(vcm->client->SendChannelData);
@@ -728,6 +821,7 @@ HANDLE WTSVirtualChannelManagerGetEventHandle(HANDLE hServer)
 	return MessageQueue_Event(vcm->queue);
 }
 
+WINPR_ATTR_NODISCARD
 static rdpMcsChannel* wts_get_joined_channel_by_name(rdpMcs* mcs, const char* channel_name)
 {
 	if (!mcs || !channel_name || !strnlen(channel_name, CHANNEL_NAME_LEN + 1))
@@ -746,6 +840,7 @@ static rdpMcsChannel* wts_get_joined_channel_by_name(rdpMcs* mcs, const char* ch
 	return nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static rdpMcsChannel* wts_get_joined_channel_by_id(rdpMcs* mcs, const UINT16 channel_id)
 {
 	if (!mcs || !channel_id)
@@ -1066,6 +1161,7 @@ static void array_channel_free(void* ptr)
 	channel_free(channel);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL dynChannelMatch(const void* v1, const void* v2)
 {
 	const UINT32* p1 = (const UINT32*)v1;
@@ -1073,6 +1169,7 @@ static BOOL dynChannelMatch(const void* v1, const void* v2)
 	return *p1 == *p2;
 }
 
+WINPR_ATTR_NODISCARD
 static UINT32 channelId_Hash(const void* key)
 {
 	const UINT32* v = (const UINT32*)key;
@@ -1085,6 +1182,7 @@ static void clearHandles(void)
 	g_ServerHandles = nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL CALLBACK initializeHandles(WINPR_ATTR_UNUSED PINIT_ONCE once,
                                        WINPR_ATTR_UNUSED PVOID param,
                                        WINPR_ATTR_UNUSED PVOID* context)
@@ -1095,6 +1193,7 @@ static BOOL CALLBACK initializeHandles(WINPR_ATTR_UNUSED PINIT_ONCE once,
 	return g_ServerHandles != nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static bool setup(void)
 {
 	return InitOnceExecuteOnce(&g_HandleInitializer, initializeHandles, nullptr, nullptr);
@@ -1102,10 +1201,6 @@ static bool setup(void)
 
 static void wtsCloseVCM(WTSVirtualChannelManager* vcm, bool closeDrdynvc)
 {
-	WINPR_ASSERT(vcm);
-
-	HashTable_Lock(g_ServerHandles);
-
 /* clang analyzer does not like the check for INVALID_HANDLE_VALUE and considers the path not taken,
  * leading to false positives on memory leaks. */
 #ifdef __clang_analyzer__
@@ -1113,8 +1208,12 @@ static void wtsCloseVCM(WTSVirtualChannelManager* vcm, bool closeDrdynvc)
 #else
 	const BOOL valid = (vcm != nullptr) && (vcm != INVALID_HANDLE_VALUE);
 #endif
+
+	/* Closing a handle that was never opened is a no-op. This happens when a peer context is
+	 * freed after its setup failed, g_ServerHandles might not even exist then. */
 	if (valid)
 	{
+		HashTable_Lock(g_ServerHandles);
 		HashTable_Remove(g_ServerHandles, (void*)(UINT_PTR)vcm->SessionId);
 
 		wts_tunnel_free(vcm);
@@ -1130,8 +1229,8 @@ static void wtsCloseVCM(WTSVirtualChannelManager* vcm, bool closeDrdynvc)
 
 		MessageQueue_Free(vcm->queue);
 		free(vcm);
+		HashTable_Unlock(g_ServerHandles);
 	}
-	HashTable_Unlock(g_ServerHandles);
 }
 
 HANDLE WINAPI FreeRDP_WTSOpenServerA(LPSTR pServerName)
@@ -1431,10 +1530,18 @@ static void peer_channel_queue_free_message(void* obj)
 	if (!msg)
 		return;
 
+	/* read or dropped with its channel: the message no longer counts as queued */
+	rdpPeerChannel* channel = msg->wParam;
+	const wtsChannelMessage* messageCtx = msg->context;
+	if (channel && messageCtx)
+		(void)InterlockedExchangeAdd(&channel->queuedBytes,
+		                             -wts_queue_receive_cost(messageCtx->length));
+
 	free(msg->context);
 	msg->context = nullptr;
 }
 
+WINPR_ATTR_MALLOC(channel_free, 1)
 static rdpPeerChannel* channel_new(WTSVirtualChannelManager* vcm, freerdp_peer* client,
                                    UINT32 ChannelId, UINT16 index, UINT16 type, size_t chunkSize,
                                    const char* name, UINT32 flags)
@@ -1463,6 +1570,7 @@ fail:
 	return nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static HANDLE WINAPI FreeRDP_WTSVirtualChannelOpenStatic(HANDLE hServer,
                                                          WINPR_ATTR_UNUSED DWORD SessionId,
                                                          LPSTR pVirtualName, UINT32 Flags)
@@ -1689,6 +1797,11 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelClose(HANDLE hChannelHandle)
 		}
 		else
 		{
+			/* A write in progress holds this lock and uses the channel until it returns. Wait
+			 * for it in every open state: the client may already have closed the channel.
+			 * Soft-Sync holds this lock while moving the channel to ensure the Close
+			 * Request is sent on the same transport as preceding data. */
+			EnterCriticalSection(&channel->writeLock);
 			if (channel->dvc_open_state == DVC_OPEN_STATE_SUCCEEDED)
 			{
 				ULONG written = 0;
@@ -1705,16 +1818,13 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelClose(HANDLE hChannelHandle)
 
 					const size_t pos = Stream_GetPosition(s);
 					WINPR_ASSERT(pos <= UINT32_MAX);
-					/* Soft-Sync holds this lock while moving the channel to ensure the Close
-					 * Request is sent on the same transport as preceding data. */
-					EnterCriticalSection(&channel->writeLock);
 					if (!wts_tunnel_close_request(channel, Stream_Buffer(s), pos, &ret))
 						ret = WTSVirtualChannelWrite(vcm->drdynvc_channel, Stream_BufferAs(s, char),
 						                             (UINT32)pos, &written);
-					LeaveCriticalSection(&channel->writeLock);
 					Stream_Free(s, TRUE);
 				}
 			}
+			LeaveCriticalSection(&channel->writeLock);
 			/* Soft-Sync waits for channels lacking a Create Response; removing this
 			 * channel may allow it to proceed. */
 			const BOOL waited = (channel->dvc_open_state == DVC_OPEN_STATE_NONE);
@@ -1804,7 +1914,10 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelWrite(HANDLE hChannelHandle, PCHAR Buffer, 
 		CopyMemory(buffer, Buffer, uLength);
 		totalWritten = uLength;
 		if (!wts_queue_send_item(channel, buffer, uLength))
+		{
+			free(buffer);
 			goto fail;
+		}
 	}
 	else if (!channel->vcm->drdynvc_channel || (channel->vcm->drdynvc_state != DRDYNVC_STATE_READY))
 	{
@@ -1859,7 +1972,10 @@ BOOL WINAPI FreeRDP_WTSVirtualChannelWrite(HANDLE hChannelHandle, PCHAR Buffer, 
 			if (!wts_tunnel_queue_send_item(channel, buffer, (UINT32)length, &queued))
 				queued = wts_queue_send_item(channel->vcm->drdynvc_channel, buffer, (UINT32)length);
 			if (!queued)
+			{
+				free(buffer);
 				goto fail;
+			}
 		}
 	}
 

@@ -30,6 +30,20 @@
 #include <freerdp/api.h>
 #include <freerdp/utils/gfx.h>
 
+/* The most update rectangles the client accepts in a single AVC420/AVC444/HEVC frame.
+ *
+ * MS-RDPEGFX does not limit them, and a server may send one per 16x16 macroblock. Allow one per
+ * 16x16 block of the largest frame the codecs define: MaxFS of H.264 level 6.2 and
+ * MaxLumaPs / 256 of HEVC level 6.2 are both 139264 (an 8K UHD frame, 7680x4320, has 129600).
+ * Beyond 1080 rectangles, the H.264 decoder bounds the work they cause by the 16x16 blocks of the
+ * frame (codec/h264.c).
+ */
+#define RDPGFX_MAX_META_REGION_COUNT 139264
+
+/* The most update rectangles the server sends in a single AVC420/AVC444/HEVC frame: clients from
+ * 3.34.0 to 3.34.2 refuse a frame with more, which fails their graphics pipeline. */
+#define RDPGFX_SERVER_MAX_META_REGION_COUNT 1080
+
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL UINT rdpgfx_read_header(wLog* log, wStream* s, RDPGFX_HEADER* header,
                                       size_t* pPacketLength);

@@ -38,7 +38,7 @@ DWORD ios_ui_verify_changed_certificate_ex(freerdp* instance, const char* host, 
 WINPR_ATTR_NODISCARD
 SSIZE_T ios_ui_retry_dialog(freerdp* instance, const char* what, size_t current, void* userarg);
 
-void ios_ui_set_clipboard_text(rdpContext* context, const char* text, UINT32 size);
+void ios_ui_set_clipboard_text(rdpContext* context, const char* text, size_t size);
 
 WINPR_ATTR_MALLOC(free, 1)
 char* ios_ui_get_clipboard_text(rdpContext* context);

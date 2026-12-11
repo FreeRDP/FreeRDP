@@ -534,34 +534,35 @@ static BOOL device_is_filtered(const UDEVMAN* udevman, struct libusb_device* dev
 	if (filter_by_class(udevman, desc->bDeviceClass, desc->bDeviceSubClass))
 		filtered = TRUE;
 
-	switch (desc->bDeviceClass)
-	{
-		case LIBUSB_CLASS_PER_INTERFACE:
-		{
-			struct libusb_config_descriptor* config = nullptr;
-			int rc = libusb_get_active_config_descriptor(dev, &config);
-			if (rc == LIBUSB_SUCCESS)
-			{
-				for (uint8_t x = 0; x < config->bNumInterfaces; x++)
-				{
-					const struct libusb_interface* ifc = &config->interface[x];
-					for (int y = 0; y < ifc->num_altsetting; y++)
-					{
-						const struct libusb_interface_descriptor* const alt = &ifc->altsetting[y];
-						if (filter_by_class(udevman, alt->bInterfaceClass, alt->bInterfaceSubClass))
-							filtered = TRUE;
+	/* The device class does not tell what the interfaces are (e.g. composite devices
+	 * announcing 0xEF/0x02/0x01 or vendor specific ones), so always check them. */
+	struct libusb_config_descriptor* config = nullptr;
+	int rc = libusb_get_active_config_descriptor(dev, &config);
+	if (rc == LIBUSB_ERROR_NOT_FOUND)
+		rc = libusb_get_config_descriptor(dev, 0, &config);
 
-						append(buffer, sizeof(buffer), "|");
-						append(buffer, sizeof(buffer),
-						       usb_interface_class_to_string(alt->bInterfaceClass));
-					}
-				}
+	if (rc == LIBUSB_SUCCESS)
+	{
+		for (uint8_t x = 0; x < config->bNumInterfaces; x++)
+		{
+			const struct libusb_interface* ifc = &config->interface[x];
+			for (int y = 0; y < ifc->num_altsetting; y++)
+			{
+				const struct libusb_interface_descriptor* const alt = &ifc->altsetting[y];
+				if (filter_by_class(udevman, alt->bInterfaceClass, alt->bInterfaceSubClass))
+					filtered = TRUE;
+
+				append(buffer, sizeof(buffer), "|");
+				append(buffer, sizeof(buffer), usb_interface_class_to_string(alt->bInterfaceClass));
 			}
-			libusb_free_config_descriptor(config);
 		}
-		break;
-		default:
-			break;
+		libusb_free_config_descriptor(config);
+	}
+	else
+	{
+		/* interface classes unknown, do not automatically redirect the device */
+		WLog_WARN(TAG, "libusb_get_config_descriptor %s [%d]", libusb_error_name(rc), rc);
+		filtered = TRUE;
 	}
 
 	if (filtered)

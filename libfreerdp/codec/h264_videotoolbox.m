@@ -245,13 +245,7 @@ static void videotoolbox_release_image(H264_CONTEXT *h264)
 		sys->image = nullptr;
 	}
 	sys->imageLocked = FALSE;
-	for (size_t x = 0; x < 3; x++)
-	{
-		h264->pYUVData[x] = nullptr;
-		h264->iStride[x] = 0;
-	}
-	h264->YUVWidth = 0;
-	h264->YUVHeight = 0;
+	h264_clear_decoded(h264);
 }
 
 static void videotoolbox_destroy_session(H264_CONTEXT *h264)
@@ -412,6 +406,10 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
 	if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return FALSE;
 	sys->imageLocked = TRUE;
+	/* The session decodes to planar 4:2:0 (videotoolbox_ensure_session): the planes are I420
+	 * and read in place until the next picture */
+	BYTE *planes[3] = WINPR_C_ARRAY_INIT;
+	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
 	for (size_t x = 0; x < 3; x++)
 	{
 		const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, x);
@@ -422,11 +420,11 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
 		    (CVPixelBufferGetWidthOfPlane(image, x) < planeWidth) ||
 		    (CVPixelBufferGetHeightOfPlane(image, x) < planeHeight))
 			return FALSE;
-		h264->pYUVData[x] = data;
-		h264->iStride[x] = (UINT32)stride;
+		planes[x] = data;
+		strides[x] = (UINT32)stride;
 	}
-	h264->YUVWidth = (UINT32)width;
-	h264->YUVHeight = (UINT32)height;
+	h264_set_decoded_i420(h264, planes, strides, WINPR_ASSERTING_INT_CAST(UINT32, width),
+	                      WINPR_ASSERTING_INT_CAST(UINT32, height));
 	return TRUE;
 }
 
@@ -565,9 +563,10 @@ fail:
 	return result;
 }
 
-/* The encoder: VideoToolbox compresses NV12 into AVCC (length-prefixed NAL units, the
- * parameter sets kept in the format description); RDP's AVC420 carries an Annex B stream, so
- * the lengths become start codes and SPS/PPS go in front of every keyframe. */
+/* The encoder: VideoToolbox compresses planar 4:2:0 (FreeRDP's I420 frames) into AVCC
+ * (length-prefixed NAL units, the parameter sets kept in the format description); RDP's AVC420
+ * carries an Annex B stream, so the lengths become start codes and SPS/PPS go in front of every
+ * keyframe. */
 typedef struct
 {
 	VTCompressionSessionRef session;
@@ -864,8 +863,9 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
 	surface = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
 	                                    &kCFTypeDictionaryValueCallBacks);
 	const BOOL fullRange = videotoolbox_encoder_full_range(h264);
-	const int32_t pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-	                                      : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	/* the frames are I420 (h264.c): the session takes them as planar 4:2:0 pictures */
+	const int32_t pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
+	                                      : kCVPixelFormatType_420YpCbCr8Planar;
 	number = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
 	if (!source || !surface || !number)
 		goto fail;
@@ -898,6 +898,8 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
 	/* Baseline, as OpenH264 sends: every RDP client decodes it */
 	(void)videotoolbox_encoder_set(enc, kVTCompressionPropertyKey_ProfileLevel,
 	                               kVTProfileLevel_H264_Baseline_AutoLevel, "ProfileLevel");
+	(void)videotoolbox_encoder_set(enc, kVTCompressionPropertyKey_MaxFrameDelayCount, 0,
+	                               "MaxFrameDelayCount");
 	(void)videotoolbox_encoder_set_int(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, 30,
 	                                   "MaxKeyFrameInterval");
 	(void)videotoolbox_encoder_set_int(enc, kVTCompressionPropertyKey_ExpectedFrameRate,
@@ -929,8 +931,7 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
 		goto fail;
 	}
 
-	/* only logged: to yuv_ensure_buffer h264->hwAccel means NV12 YUV buffers, and this encoder
-	 * takes the I420 buffers FreeRDP fills */
+	/* only logged: the encoder takes the I420 buffers FreeRDP fills either way */
 	BOOL hardware = FALSE;
 	if (__builtin_available(macOS 10.9, iOS 17.4, tvOS 17.4, *))
 	{
@@ -1003,37 +1004,30 @@ static BOOL videotoolbox_encoder_update(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
 	return TRUE;
 }
 
-/* I420 planes (FreeRDP's YUV buffers) into the NV12 picture the encoder takes */
+/* I420 planes (FreeRDP's YUV buffers) into the planar picture the encoder takes, plane by plane */
 WINPR_ATTR_NODISCARD
 static BOOL videotoolbox_encoder_copy(CVPixelBufferRef image, const BYTE **WINPR_RESTRICT pSrcYuv,
                                       const UINT32 *WINPR_RESTRICT pStride, UINT32 width,
                                       UINT32 height)
 {
+	if (CVPixelBufferGetPlaneCount(image) != 3)
+		return FALSE;
 	if (CVPixelBufferLockBaseAddress(image, 0) != kCVReturnSuccess)
 		return FALSE;
 
 	BOOL rc = FALSE;
-	BYTE *luma = CVPixelBufferGetBaseAddressOfPlane(image, 0);
-	BYTE *chroma = CVPixelBufferGetBaseAddressOfPlane(image, 1);
-	const size_t lumaStride = CVPixelBufferGetBytesPerRowOfPlane(image, 0);
-	const size_t chromaStride = CVPixelBufferGetBytesPerRowOfPlane(image, 1);
-	if (!luma || !chroma || (lumaStride < width) || (chromaStride < width) ||
-	    (CVPixelBufferGetHeightOfPlane(image, 0) < height) ||
-	    (CVPixelBufferGetHeightOfPlane(image, 1) < height / 2))
-		goto out;
-
-	for (UINT32 y = 0; y < height; y++)
-		memcpy(&luma[y * lumaStride], &pSrcYuv[0][1ull * y * pStride[0]], width);
-	for (UINT32 y = 0; y < height / 2; y++)
+	for (size_t p = 0; p < 3; p++)
 	{
-		const BYTE *u = &pSrcYuv[1][1ull * y * pStride[1]];
-		const BYTE *v = &pSrcYuv[2][1ull * y * pStride[2]];
-		BYTE *uv = &chroma[y * chromaStride];
-		for (UINT32 x = 0; x < width / 2; x++)
-		{
-			uv[2 * x] = u[x];
-			uv[2 * x + 1] = v[x];
-		}
+		const size_t planeWidth = (p == 0) ? width : width / 2;
+		const size_t planeHeight = (p == 0) ? height : height / 2;
+		BYTE *dst = CVPixelBufferGetBaseAddressOfPlane(image, p);
+		const size_t dstStride = CVPixelBufferGetBytesPerRowOfPlane(image, p);
+		if (!dst || (dstStride < planeWidth) ||
+		    (CVPixelBufferGetHeightOfPlane(image, p) < planeHeight))
+			goto out;
+
+		for (size_t y = 0; y < planeHeight; y++)
+			memcpy(&dst[y * dstStride], &pSrcYuv[p][y * pStride[p]], planeWidth);
 	}
 	rc = TRUE;
 out:
@@ -1072,8 +1066,8 @@ static int videotoolbox_compress(H264_CONTEXT *WINPR_RESTRICT h264,
 
 	CVPixelBufferRef image = nullptr;
 	CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(enc->session);
-	const OSType pixelFormat = enc->fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-	                                          : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	const OSType pixelFormat = enc->fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
+	                                          : kCVPixelFormatType_420YpCbCr8Planar;
 	const CVReturn cv = pool ? CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &image)
 	                         : CVPixelBufferCreate(kCFAllocatorDefault, width, height, pixelFormat,
 	                                               nullptr, &image);

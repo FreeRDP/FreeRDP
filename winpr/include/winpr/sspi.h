@@ -102,6 +102,7 @@ typedef SecPkgInfoW* PSecPkgInfoW;
 #define NTLM_SSP_NAME _T("NTLM")
 #define KERBEROS_SSP_NAME _T("Kerberos")
 #define NEGO_SSP_NAME _T("Negotiate")
+#define TSSSP_SSP_NAME _T("TSSSP")
 
 #define SECPKG_ID_NONE 0xFFFF
 
@@ -1506,6 +1507,29 @@ extern "C"
 	};
 
 #define SECPKG_CRED_ATTR_TICKET_LOGON 1200
+
+/* WinPR-private context attribute: the per-context handle value that [MS-RDPEAR]
+ * servicing places in the TSRemoteGuardPacket TsPkgContext field. On Windows the
+ * TSSSP forwarder returns the native context's dwUpper; the POSIX proxy returns
+ * the lsa4posix context id. */
+#define SECPKG_ATTR_WINPR_TSPKG_CONTEXT 1201
+
+/* WinPR-private context attribute: the AES key the CredSSP client used to seal the forwarded
+ * NTLM supplemental credential (Remote Credential Guard). The lsa4posix daemon needs it to open
+ * the secrets the target ships back in the redirected [MS-RDPEAR] MSV1_0 calls. */
+#define SECPKG_ATTR_WINPR_NTLM_RGUARD_KEY 1203
+
+	typedef struct
+	{
+		UINT32 KeyLength;
+		BYTE Key[32];
+	} SecPkgContext_WinPrNtlmRGuardKey;
+
+/* WinPR-private credential attribute (SetCredentialsAttributes on a CredSSP credential): the
+ * 16-byte NT hash to forward as the NTLM supplemental credential (Remote Credential Guard) when
+ * the credential holds no password, for a caller that keeps the hash itself, such as the
+ * lsa4posix daemon after a logon. */
+#define SECPKG_CRED_ATTR_WINPR_NTLM_OWF 1204
 
 	typedef struct
 	{
