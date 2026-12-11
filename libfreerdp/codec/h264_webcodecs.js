@@ -59,12 +59,12 @@ function h264_wc_copy_rgb(frame, t, order)
 }
 
 /* Copies frame into the planes t (y, u, v, ys, cs, gbr), whose chroma planes have full
- * resolution; resolves with 1 for a 4:2:0 picture, 3 for a 4:4:4 one, or -4 for an
- * unsupported pixel format. */
+ * resolution; resolves with 1 for an I420 picture, 3 for a 4:4:4 one, 4 for an NV12 one, or -4
+ * for an unsupported pixel format. */
 function h264_wc_copy(frame, t)
 {
-	const w = frame.visibleRect.width, h = frame.visibleRect.height;
-	const cw = (w + 1) >> 1, ch = (h + 1) >> 1;
+	const h = frame.visibleRect.height;
+	const ch = (h + 1) >> 1;
 	if (frame.format === "I444")
 	{
 		const view = HEAPU8.subarray(t.y, t.v + t.cs * h);
@@ -96,27 +96,14 @@ function h264_wc_copy(frame, t)
 	}
 	if (frame.format !== "NV12")
 		return Promise.resolve(-4);
-	/* hardware decoders return NV12: split the interleaved chroma plane */
-	const tmp = new Uint8Array(frame.allocationSize());
-	return frame.copyTo(tmp).then((layout) => {
-		const heap = HEAPU8;
-		for (let r = 0; r < h; r++)
-		{
-			const s = layout[0].offset + r * layout[0].stride;
-			heap.set(tmp.subarray(s, s + w), t.y + r * t.ys);
-		}
-		for (let r = 0; r < ch; r++)
-		{
-			const s = layout[1].offset + r * layout[1].stride, du = t.u + r * t.cs,
-			      dv = t.v + r * t.cs;
-			for (let x = 0; x < cw; x++)
-			{
-				heap[du + x] = tmp[s + 2 * x];
-				heap[dv + x] = tmp[s + 2 * x + 1];
-			}
-		}
-		return 1;
-	});
+	/* Hardware decoders return NV12. It goes into the heap as it is, in one copyTo: Y, then the
+	 * interleaved U/V rows in the U plane (a row of the full resolution U plane holds one of
+	 * them). h264.c converts NV12 directly, so nothing splits the chroma here. */
+	const view = HEAPU8.subarray(t.y, t.u + t.cs * ch);
+	return frame
+	    .copyTo(view,
+	            { layout: [{ offset: 0, stride: t.ys }, { offset: t.u - t.y, stride: t.cs }] })
+	    .then(() => 4);
 }
 
 /* Opens a decoder slot once the browser has confirmed it can decode the codec of the probe

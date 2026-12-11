@@ -1109,10 +1109,31 @@ static int mediacodec_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 					pYUVData[2] = outputBuffer + lumaSize + chromaSize +
 					              ((size_t)(sys->cropTop / 2) * (size_t)chromaStride) +
 					              ((size_t)sys->cropLeft / 2);
+					h264->nv12 = FALSE;
+				}
+				else if ((((size_t)sys->cropLeft & ~(size_t)1) +
+				          2 * (size_t)((sys->outputWidth + 1) / 2)) <= (size_t)sys->outputStride)
+				{
+					/* SemiPlanar (NV12) or flexible YUV, read as NV12 where the codec put it:
+					 * h264.c converts NV12 directly, and the buffer stays ours until the next
+					 * decode, as for the planar layout. The chroma row starts at the even column
+					 * at or left of cropLeft, the sample pair that covers it. */
+					iStride[0] = (UINT32)sys->outputStride;
+					iStride[1] = (UINT32)sys->outputStride;
+					iStride[2] = 0;
+					pYUVData[0] = outputBuffer +
+					              ((size_t)sys->cropTop * (size_t)sys->outputStride) +
+					              (size_t)sys->cropLeft;
+					pYUVData[1] = outputBuffer + lumaSize +
+					              ((size_t)(sys->cropTop / 2) * (size_t)sys->outputStride) +
+					              ((size_t)sys->cropLeft & ~(size_t)1);
+					pYUVData[2] = nullptr;
+					h264->nv12 = TRUE;
 				}
 				else
 				{
-					/* SemiPlanar (NV12) or flexible YUV: deinterleave into staging I420 buffer */
+					/* A crop whose chroma pairs run past the row: deinterleave into a staging I420
+					 * buffer, which clamps them and fills the rest with neutral chroma */
 					const UINT32 dstYStride = (UINT32)sys->outputWidth;
 					const UINT32 dstUVStride = (UINT32)((sys->outputWidth + 1) / 2);
 					const size_t yBytes = (size_t)dstYStride * (size_t)sys->outputHeight;
@@ -1144,6 +1165,7 @@ static int mediacodec_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 					    pYUVData, iStride, outputBuffer, sys->outputWidth, sys->outputHeight,
 					    sys->outputStride, sys->outputSliceHeight, sys->cropLeft, sys->cropTop);
 					release_current_outputbuffer(h264);
+					h264->nv12 = FALSE;
 				}
 
 				h264->YUVWidth = (UINT32)sys->outputWidth;

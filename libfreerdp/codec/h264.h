@@ -100,12 +100,23 @@ extern "C"
 		BOOL nv12;    /**< set by the subsystem: pYUVData holds a 4:2:0 picture as NV12, Y and
 		               *   one plane of interleaved U/V pairs (pYUVData[2] unused), instead of
 		               *   I420 */
+		BOOL bufferNV12; /**< the layout pYUVData/pOldYUVData were last allocated in: NV12 (Y and
+		                  *   one interleaved U/V plane) or I420 */
 		FREERDP_DECODE_RESULT lastDecode;
 	};
 
+	/** Allocates pYUVData/pOldYUVData for the encoder, in the layout its subsystem takes: NV12
+	 *  with hwAccel (the FFmpeg hardware encoder), I420 otherwise. */
 	WINPR_ATTR_NODISCARD
 	FREERDP_LOCAL BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width,
 	                                        UINT32 height);
+
+	/** Allocates pYUVData/pOldYUVData for a decoder that copies its picture into them, in the
+	 *  layout it copies (nv12: Y and one interleaved U/V plane, else I420). Requesting hardware
+	 *  decoding (hwAccel) says nothing about that layout. */
+	WINPR_ATTR_NODISCARD
+	FREERDP_LOCAL BOOL h264_ensure_decode_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width,
+	                                             UINT32 height, BOOL nv12);
 
 #ifdef WITH_MEDIACODEC
 	extern const H264_CONTEXT_SUBSYSTEM g_Subsystem_mediacodec;

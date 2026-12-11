@@ -630,6 +630,12 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	int status = 0;
 	int gotFrame = 0;
 	AVPacket* packet = nullptr;
+#if defined(WITH_FFMPEG_HWACCEL)
+	/* Whether the decoder answers into hwVideoFrame. Once libavcodec_get_format fell back to
+	 * software (useHwDecoder FALSE) it answers into videoFrame although hwctx stays set, and
+	 * hwVideoFrame holds nothing of this picture (or an older one). */
+	BOOL intoHw = FALSE;
+#endif
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(pSrcData || (SrcSize == 0));
@@ -668,12 +674,22 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		goto fail;
 	}
 
+#if defined(WITH_FFMPEG_HWACCEL)
+	intoHw = sys->useHwDecoder && sys->hwctx;
+	/* A 4:2:0 hardware frame is copied out in NV12, the hardware's own layout (the frames
+	 * context's sw_format), which h264.c converts directly. Asking for YUV420P made most
+	 * drivers fall back to a full-frame swscale pass per picture. */
+	if (h264->hevc444)
+		sys->videoFrame->format = AV_PIX_FMT_YUV444P;
+	else
+		sys->videoFrame->format = intoHw ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+#else
 	sys->videoFrame->format = h264->hevc444 ? AV_PIX_FMT_YUV444P : AV_PIX_FMT_YUV420P;
+#endif
 
 #if defined(WITH_FFMPEG_HWACCEL)
-	status = avcodec_receive_frame(sys->codecDecoderContext, (sys->useHwDecoder && sys->hwctx)
-	                                                             ? sys->hwVideoFrame
-	                                                             : sys->videoFrame);
+	status = avcodec_receive_frame(sys->codecDecoderContext,
+	                               intoHw ? sys->hwVideoFrame : sys->videoFrame);
 #else
 	status = avcodec_receive_frame(sys->codecDecoderContext, sys->videoFrame);
 #endif
@@ -687,9 +703,9 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		gotFrame = 1;
 #else
 #if defined(WITH_FFMPEG_HWACCEL)
-	status =
-	    avcodec_decode_video2(sys->codecDecoderContext,
-	                          sys->hwctx ? sys->hwVideoFrame : sys->videoFrame, &gotFrame, packet);
+	intoHw = sys->hwctx != nullptr;
+	status = avcodec_decode_video2(sys->codecDecoderContext,
+	                               intoHw ? sys->hwVideoFrame : sys->videoFrame, &gotFrame, packet);
 #else
 	status = avcodec_decode_video2(sys->codecDecoderContext, sys->videoFrame, &gotFrame, packet);
 #endif
@@ -702,7 +718,26 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 
 #if defined(WITH_FFMPEG_HWACCEL)
 
-	if (sys->hwctx)
+	if (!gotFrame || !intoHw)
+	{
+		/* nothing to fetch from the hardware: no picture, or the software decoder already
+		 * answered into videoFrame, in its own layout (checked by the mapping below) */
+	}
+	else if (sys->hwVideoFrame->format != sys->hw_pix_fmt)
+	{
+		/* The decoder answered into hwVideoFrame with a frame already in memory (it fell back
+		 * to software while this picture was in flight). It is used in its own layout. */
+		av_frame_unref(sys->videoFrame);
+		status = av_frame_ref(sys->videoFrame, sys->hwVideoFrame);
+		gotFrame = (status == 0);
+		if (status < 0)
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "Failed to reference video frame (status=%d) (%s)",
+			           status, av_err2str(status));
+			goto fail;
+		}
+	}
+	else
 	{
 		AVFrame* target = sys->videoFrame;
 		if (sys->hwFrameSupportsNativeFormat < 0)
@@ -728,14 +763,20 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 
 		if (sys->hwFrameSupportsNativeFormat >= 0)
 		{
-			if (sys->hwVideoFrame->format == sys->hw_pix_fmt)
+			/* av_hwframe_transfer_data writes into whatever buffers target already holds. Those
+			 * must be ours and of this picture's size: after the reference above, videoFrame
+			 * holds the decoder's own (shared, so not writable) buffers in another layout. */
+			if (target->buf[0] &&
+			    (!av_frame_is_writable(target) || (target->width != sys->hwVideoFrame->width) ||
+			     (target->height != sys->hwVideoFrame->height)))
 			{
-				target->width = sys->hwVideoFrame->width;
-				target->height = sys->hwVideoFrame->height;
-				status = av_hwframe_transfer_data(target, sys->hwVideoFrame, 0);
+				const int format = target->format;
+				av_frame_unref(target);
+				target->format = format;
 			}
-			else
-				status = av_frame_copy(target, sys->hwVideoFrame);
+			target->width = sys->hwVideoFrame->width;
+			target->height = sys->hwVideoFrame->height;
+			status = av_hwframe_transfer_data(target, sys->hwVideoFrame, 0);
 		}
 
 		gotFrame = (status == 0);
@@ -756,6 +797,16 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 				                             SWS_BILINEAR, nullptr, nullptr, nullptr);
 				if (!sys->swsctx)
 					goto fail;
+			}
+
+			/* sws_scale_frame, too, writes into the buffers videoFrame already holds */
+			if (sys->videoFrame->buf[0] && (!av_frame_is_writable(sys->videoFrame) ||
+			                                (sys->videoFrame->width != target->width) ||
+			                                (sys->videoFrame->height != target->height)))
+			{
+				const int format = sys->videoFrame->format;
+				av_frame_unref(sys->videoFrame);
+				sys->videoFrame->format = format;
 			}
 
 #if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(6, 4, 100)
@@ -787,15 +838,21 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 			case AV_PIX_FMT_YUVJ444P:
 			case AV_PIX_FMT_GBRP:
 				h264->yuv444 = TRUE;
+				h264->nv12 = FALSE;
+				break;
+			case AV_PIX_FMT_NV12:
+				h264->yuv444 = FALSE;
+				h264->nv12 = TRUE;
 				break;
 			case AV_PIX_FMT_YUV420P:
 			case AV_PIX_FMT_YUVJ420P:
 				h264->yuv444 = FALSE;
+				h264->nv12 = FALSE;
 				break;
 			default:
-				/* The bitstream selects the format. Only 8 bit planar 4:2:0 and 4:4:4 can be
-				 * converted, anything else (e.g. monochrome, which has no chroma planes) must
-				 * not be passed on. */
+				/* The bitstream selects the format. Only 8 bit 4:2:0 (planar, or NV12 as
+				 * hardware frames are transferred) and 4:4:4 can be converted, anything else
+				 * (e.g. monochrome, which has no chroma planes) must not be passed on. */
 				WLog_Print(h264->log, WLOG_ERROR, "Unsupported decoder pixel format %d",
 				           sys->videoFrame->format);
 				goto fail;
@@ -803,10 +860,10 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 
 		pYUVData[0] = sys->videoFrame->data[0];
 		pYUVData[1] = sys->videoFrame->data[1];
-		pYUVData[2] = sys->videoFrame->data[2];
+		pYUVData[2] = h264->nv12 ? nullptr : sys->videoFrame->data[2];
 		iStride[0] = (UINT32)MAX(0, sys->videoFrame->linesize[0]);
 		iStride[1] = (UINT32)MAX(0, sys->videoFrame->linesize[1]);
-		iStride[2] = (UINT32)MAX(0, sys->videoFrame->linesize[2]);
+		iStride[2] = h264->nv12 ? 0 : (UINT32)MAX(0, sys->videoFrame->linesize[2]);
 
 		h264->YUVWidth = WINPR_ASSERTING_INT_CAST(UINT32, sys->videoFrame->width);
 		h264->YUVHeight = WINPR_ASSERTING_INT_CAST(UINT32, sys->videoFrame->height);

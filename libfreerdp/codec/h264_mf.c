@@ -233,7 +233,8 @@ static HRESULT mf_find_output_type(H264_CONTEXT_MF* sys, const GUID* guid,
 	return hr;
 }
 
-/* The H264 decoder offers IYUV, HEVC decoders (HEVC Video Extensions) usually only NV12 */
+/* NV12 first: it is what the decoders produce natively (HEVC Video Extensions offer nothing
+ * else), IYUV costs the H.264 decoder a conversion. h264.c converts NV12 directly. */
 WINPR_ATTR_NODISCARD
 static HRESULT mf_select_output_type(H264_CONTEXT_MF* sys)
 {
@@ -245,13 +246,10 @@ static HRESULT mf_select_output_type(H264_CONTEXT_MF* sys)
 		sys->outputType = nullptr;
 	}
 
-	HRESULT hr = mf_find_output_type(sys, &sMFVideoFormat_IYUV, &sys->outputType);
-	sys->nv12 = FALSE;
+	HRESULT hr = mf_find_output_type(sys, &sMFVideoFormat_NV12, &sys->outputType);
+	sys->nv12 = SUCCEEDED(hr);
 	if (FAILED(hr))
-	{
-		hr = mf_find_output_type(sys, &sMFVideoFormat_NV12, &sys->outputType);
-		sys->nv12 = SUCCEEDED(hr);
-	}
+		hr = mf_find_output_type(sys, &sMFVideoFormat_IYUV, &sys->outputType);
 	if (FAILED(hr))
 		return hr;
 
@@ -401,8 +399,8 @@ static BOOL mf_holds_picture(const BYTE* data, size_t length, BOOL hevc)
 	return FALSE;
 }
 
-/* The decoder announced a new output format: select an output type for it and size the planes.
- * It still holds the picture, for the next ProcessOutput. */
+/* The decoder announced a new output format: select an output type for it. It still holds the
+ * picture, for the next ProcessOutput; mf_copy_picture sizes the planes. */
 WINPR_ATTR_NODISCARD
 static HRESULT mf_stream_change(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 {
@@ -455,9 +453,6 @@ static HRESULT mf_stream_change(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 	sys->bottomUp = (istride < 0);
 	if (sys->bottomUp)
 		sys->stride = istride * -1;
-
-	if (!avc420_ensure_buffer(h264, sys->stride, sys->frameWidth, sys->frameHeight))
-		return E_OUTOFMEMORY;
 	return S_OK;
 }
 
@@ -505,6 +500,15 @@ static BOOL mf_copy_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 		goto fail;
 	}
 
+	/* FreeRDP's planes in the output type's layout and size. Checked for every picture, not only
+	 * on a stream change: a failed reallocation is retried with the next picture. A no-op when
+	 * they already match. */
+	if (!h264_ensure_decode_buffer(h264, sys->stride, sys->frameWidth, sys->frameHeight, sys->nv12))
+	{
+		(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
+		goto fail;
+	}
+
 	/* Copy data from decoder buffer to our YUV buffer.
 	 * strides differ (the YUV buffer is always larger) so copy only data available from the
 	 * decoder buffer but increment the YUV buffer with the YUV buffer strides.
@@ -517,22 +521,16 @@ static BOOL mf_copy_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 	}
 	for (UINT32 x = 0; x < sys->frameHeight / 2; x++)
 	{
-		const UINT32 dstUOffset = (UINT32)iStride[1] * x;
-		const UINT32 dstVOffset = (UINT32)iStride[2] * x;
-
 		if (sys->nv12)
 		{
-			const BYTE* uv = &buffer[getSrcOffset(sys, x, 1)];
-			BYTE* u = &pYUVData[1][dstUOffset];
-			BYTE* v = &pYUVData[2][dstVOffset];
-			for (UINT32 y = 0; y < sys->stride / 2ull; y++)
-			{
-				u[y] = uv[2ull * y];
-				v[y] = uv[2ull * y + 1ull];
-			}
+			/* one interleaved U/V row, as wide as a Y row, kept as it is */
+			const UINT32 dstOffset = (UINT32)iStride[1] * x;
+			CopyMemory(&pYUVData[1][dstOffset], &buffer[getSrcOffset(sys, x, 1)], sys->stride);
 		}
 		else
 		{
+			const UINT32 dstUOffset = (UINT32)iStride[1] * x;
+			const UINT32 dstVOffset = (UINT32)iStride[2] * x;
 			const size_t srcUOffset = getSrcOffset(sys, x, 1);
 			const size_t srcVOffset = getSrcOffset(sys, x, 2);
 			CopyMemory(&pYUVData[1][dstUOffset], &buffer[srcUOffset], sys->stride / 2ull);
@@ -550,6 +548,7 @@ static BOOL mf_copy_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 
 	h264->YUVWidth = sys->frameWidth;
 	h264->YUVHeight = sys->frameHeight;
+	h264->nv12 = sys->nv12;
 	rc = TRUE;
 fail:
 	if (outputBuffer)
@@ -1971,7 +1970,8 @@ static BOOL mf_init(H264_CONTEXT* h264)
 		}
 	}
 
-	/* the decoder writes and the encoder reads I420, not the NV12 YUV buffers of HW_ACCEL */
+	/* the encoder reads I420, not the NV12 YUV buffers of HW_ACCEL (the decoder allocates its
+	 * planes in its own output layout, h264_ensure_decode_buffer) */
 	h264->hwAccel = FALSE; /* not supported */
 	return TRUE;
 error:
