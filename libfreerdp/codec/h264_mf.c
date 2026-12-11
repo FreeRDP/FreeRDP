@@ -377,6 +377,162 @@ static size_t mf_hevc_aud_length(const BYTE* data, size_t length)
 	return sc + 3;
 }
 
+/* The decoder announced a new output format: select an output type for it and size the planes.
+ * It still holds the picture, for the next ProcessOutput. */
+WINPR_ATTR_NODISCARD
+static HRESULT mf_stream_change(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	UINT64 frameSize = 0;
+
+	HRESULT hr = mf_select_output_type(sys);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "mf_select_output_type failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	hr = mf_create_output_sample(h264, sys);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "mf_create_output_sample failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	hr = sys->outputType->lpVtbl->GetUINT64(sys->outputType, &sMF_MT_FRAME_SIZE, &frameSize);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetUINT64(MF_MT_FRAME_SIZE) failure: 0x%08" PRIX32 "",
+		           hr);
+		return hr;
+	}
+
+	sys->frameWidth = (UINT32)(frameSize >> 32);
+	sys->frameHeight = (UINT32)frameSize;
+	hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE, &sys->stride);
+
+	if (FAILED(hr) && sys->nv12)
+	{
+		/* NV12 is a planar 8 bit format, the stride defaults to the width */
+		sys->stride = sys->frameWidth;
+		hr = S_OK;
+	}
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR,
+		           "GetUINT32(MF_MT_DEFAULT_STRIDE) failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	const INT32 istride = (INT32)sys->stride;
+	sys->bottomUp = (istride < 0);
+	if (sys->bottomUp)
+		sys->stride = istride * -1;
+
+	if (!avc420_ensure_buffer(h264, sys->stride, sys->frameWidth, sys->frameHeight))
+		return E_OUTOFMEMORY;
+	return S_OK;
+}
+
+/* Copies the picture in the output sample into h264's planes. */
+WINPR_ATTR_NODISCARD
+static BOOL mf_copy_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	BOOL rc = FALSE;
+	BYTE* buffer = nullptr;
+	DWORD bufferCount = 0;
+	DWORD cbMaxLength = 0;
+	DWORD cbCurrentLength = 0;
+	IMFMediaBuffer* outputBuffer = nullptr;
+	UINT32* iStride = h264->iStride;
+	BYTE** pYUVData = h264->pYUVData;
+
+	HRESULT hr = sys->outputSample->lpVtbl->GetBufferCount(sys->outputSample, &bufferCount);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetBufferCount failure: 0x%08" PRIX32 "", hr);
+		goto fail;
+	}
+
+	hr = sys->outputSample->lpVtbl->GetBufferByIndex(sys->outputSample, 0, &outputBuffer);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetBufferByIndex failure: 0x%08" PRIX32 "", hr);
+		goto fail;
+	}
+
+	hr = outputBuffer->lpVtbl->Lock(outputBuffer, &buffer, &cbMaxLength, &cbCurrentLength);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "Lock failure: 0x%08" PRIX32 "", hr);
+		goto fail;
+	}
+
+	if ((sys->stride == 0) || (cbCurrentLength / 3u / sys->stride < sys->frameHeight / 2u))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "output buffer too small: %" PRIu32 "", cbCurrentLength);
+		(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
+		goto fail;
+	}
+
+	/* Copy data from decoder buffer to our YUV buffer.
+	 * strides differ (the YUV buffer is always larger) so copy only data available from the
+	 * decoder buffer but increment the YUV buffer with the YUV buffer strides.
+	 */
+	for (UINT32 x = 0; x < sys->frameHeight; x++)
+	{
+		const size_t srcOffset = getSrcOffset(sys, x, 0);
+		const UINT32 dstOffset = (UINT32)iStride[0] * x;
+		CopyMemory(&pYUVData[0][dstOffset], &buffer[srcOffset], sys->stride);
+	}
+	for (UINT32 x = 0; x < sys->frameHeight / 2; x++)
+	{
+		const UINT32 dstUOffset = (UINT32)iStride[1] * x;
+		const UINT32 dstVOffset = (UINT32)iStride[2] * x;
+
+		if (sys->nv12)
+		{
+			const BYTE* uv = &buffer[getSrcOffset(sys, x, 1)];
+			BYTE* u = &pYUVData[1][dstUOffset];
+			BYTE* v = &pYUVData[2][dstVOffset];
+			for (UINT32 y = 0; y < sys->stride / 2ull; y++)
+			{
+				u[y] = uv[2ull * y];
+				v[y] = uv[2ull * y + 1ull];
+			}
+		}
+		else
+		{
+			const size_t srcUOffset = getSrcOffset(sys, x, 1);
+			const size_t srcVOffset = getSrcOffset(sys, x, 2);
+			CopyMemory(&pYUVData[1][dstUOffset], &buffer[srcUOffset], sys->stride / 2ull);
+			CopyMemory(&pYUVData[2][dstVOffset], &buffer[srcVOffset], sys->stride / 2ull);
+		}
+	}
+
+	hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
+		goto fail;
+	}
+
+	h264->YUVWidth = sys->frameWidth;
+	h264->YUVHeight = sys->frameHeight;
+	rc = TRUE;
+fail:
+	if (outputBuffer)
+		outputBuffer->lpVtbl->Release(outputBuffer);
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RESTRICT pSrcData,
                          UINT32 SrcSize)
@@ -387,15 +543,12 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 	DWORD cbCurrentLength = 0;
 	IMFSample* inputSample = nullptr;
 	IMFMediaBuffer* inputBuffer = nullptr;
-	IMFMediaBuffer* outputBuffer = nullptr;
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(pSrcData);
 
 	H264_CONTEXT_MF* sys = (H264_CONTEXT_MF*)h264->pSystemData;
 	WINPR_ASSERT(sys);
-	UINT32* iStride = h264->iStride;
-	BYTE** pYUVData = h264->pYUVData;
 
 	/* The HEVC decoder only finishes a picture when the next access unit starts, which would
 	 * show every frame one update late. RDP sends one complete frame per surface command:
@@ -494,59 +647,8 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 
 	if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
 	{
-		UINT64 frameSize = 0;
-
-		hr = mf_select_output_type(sys);
-
+		hr = mf_stream_change(h264, sys);
 		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "mf_select_output_type failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = mf_create_output_sample(h264, sys);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "mf_create_output_sample failure: 0x%08" PRIX32 "",
-			           hr);
-			goto error;
-		}
-
-		hr = sys->outputType->lpVtbl->GetUINT64(sys->outputType, &sMF_MT_FRAME_SIZE, &frameSize);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR,
-			           "GetUINT64(MF_MT_FRAME_SIZE) failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		sys->frameWidth = (UINT32)(frameSize >> 32);
-		sys->frameHeight = (UINT32)frameSize;
-		hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE,
-		                                        &sys->stride);
-
-		if (FAILED(hr) && sys->nv12)
-		{
-			/* NV12 is a planar 8 bit format, the stride defaults to the width */
-			sys->stride = sys->frameWidth;
-			hr = S_OK;
-		}
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR,
-			           "GetUINT32(MF_MT_DEFAULT_STRIDE) failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		const INT32 istride = (INT32)sys->stride;
-		sys->bottomUp = (istride < 0);
-		if (sys->bottomUp)
-			sys->stride = istride * -1;
-
-		if (!avc420_ensure_buffer(h264, sys->stride, sys->frameWidth, sys->frameHeight))
 			goto error;
 
 		/* the decoder still holds the frame, fetch it with the new output type */
@@ -560,95 +662,10 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		WLog_Print(h264->log, WLOG_ERROR, "ProcessOutput failure: 0x%08" PRIX32 "", hr);
 		goto error;
 	}
-	else
-	{
-		BYTE* buffer = nullptr;
-		DWORD bufferCount = 0;
-		DWORD cbMaxLength = 0;
-		DWORD cbCurrentLength = 0;
-		hr = sys->outputSample->lpVtbl->GetBufferCount(sys->outputSample, &bufferCount);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "GetBufferCount failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = sys->outputSample->lpVtbl->GetBufferByIndex(sys->outputSample, 0, &outputBuffer);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "GetBufferByIndex failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = outputBuffer->lpVtbl->Lock(outputBuffer, &buffer, &cbMaxLength, &cbCurrentLength);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "Lock failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		if ((sys->stride == 0) || (cbCurrentLength / 3u / sys->stride < sys->frameHeight / 2u))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "output buffer too small: %" PRIu32 "",
-			           cbCurrentLength);
-			(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
-			goto error;
-		}
-
-		/* Copy data from decoder buffer to our YUV buffer.
-		 * strides differ (the YUV buffer is always larger) so copy only data available from the
-		 * decoder buffer but increment the YUV buffer with the YUV buffer strides.
-		 */
-		for (UINT32 x = 0; x < sys->frameHeight; x++)
-		{
-			const size_t srcOffset = getSrcOffset(sys, x, 0);
-			const UINT32 dstOffset = (UINT32)iStride[0] * x;
-			CopyMemory(&pYUVData[0][dstOffset], &buffer[srcOffset], sys->stride);
-		}
-		for (UINT32 x = 0; x < sys->frameHeight / 2; x++)
-		{
-			const UINT32 dstUOffset = (UINT32)iStride[1] * x;
-			const UINT32 dstVOffset = (UINT32)iStride[2] * x;
-
-			if (sys->nv12)
-			{
-				const BYTE* uv = &buffer[getSrcOffset(sys, x, 1)];
-				BYTE* u = &pYUVData[1][dstUOffset];
-				BYTE* v = &pYUVData[2][dstVOffset];
-				for (UINT32 y = 0; y < sys->stride / 2ull; y++)
-				{
-					u[y] = uv[2ull * y];
-					v[y] = uv[2ull * y + 1ull];
-				}
-			}
-			else
-			{
-				const size_t srcUOffset = getSrcOffset(sys, x, 1);
-				const size_t srcVOffset = getSrcOffset(sys, x, 2);
-				CopyMemory(&pYUVData[1][dstUOffset], &buffer[srcUOffset], sys->stride / 2ull);
-				CopyMemory(&pYUVData[2][dstVOffset], &buffer[srcVOffset], sys->stride / 2ull);
-			}
-		}
-
-		hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		h264->YUVWidth = sys->frameWidth;
-		h264->YUVHeight = sys->frameHeight;
+	else if (mf_copy_picture(h264, sys))
 		rc = 1;
-	}
 
 error:
-	if (outputBuffer)
-		outputBuffer->lpVtbl->Release(outputBuffer);
 	if (inputSample)
 		inputSample->lpVtbl->Release(inputSample);
 	if (inputBuffer)
