@@ -4911,6 +4911,19 @@ static BOOL parse_gateway_options(rdpSettings* settings, const COMMAND_LINE_ARGU
 				allowHttpOpts = FALSE;
 			}
 
+			if (option_equals(argval, "udp"))
+			{
+				if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayUdpTransport, TRUE))
+					goto fail;
+				validOption = TRUE;
+			}
+			else if (option_equals(argval, "no-udp"))
+			{
+				if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayUdpTransport, FALSE))
+					goto fail;
+				validOption = TRUE;
+			}
+
 			if (allowHttpOpts)
 			{
 				if (option_equals(argval, "no-websockets"))
