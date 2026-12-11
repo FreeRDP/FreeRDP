@@ -619,6 +619,404 @@ BOOL detect_changes(BOOL firstFrameDone, UINT32 QP, const RECTANGLE_16* regionRe
 	return TRUE;
 }
 
+/* [MS-RDPEGFX] needs every picture back from the client's decoder as soon as it is decoded: an
+ * AVC444 frame is two pictures of one stream, combined right away, and the client shows an AVC420
+ * picture as it arrives. Without a VUI bitstream_restriction a decoder has to assume frame
+ * reordering up to the DPB size of the stream's level (H.264 E.2.1, C.4.5.3) and holds that many
+ * pictures before it outputs one (5 at 3840x2160, level 5.1); mstsc then shows old pictures, and
+ * main and auxiliary views of different frames. VideoToolbox writes no VUI, other encoders may
+ * omit the restriction too, B frames or not. Declare that no picture is reordered in every SPS
+ * an encoder hands out; the encoders here code no B frames (baseline profile, no reordering). */
+typedef struct
+{
+	const uint8_t* data;
+	size_t size; /* bytes */
+	size_t pos;  /* bits */
+	int error;
+} H264_SPS_READER;
+
+typedef struct
+{
+	uint8_t* data;
+	size_t size; /* bytes allocated */
+	size_t pos;  /* bits */
+} H264_SPS_WRITER;
+
+static uint32_t h264_sps_rd_u(H264_SPS_READER* r, unsigned n)
+{
+	uint32_t v = 0;
+	for (unsigned i = 0; i < n; i++)
+	{
+		if (r->pos >= r->size * 8)
+		{
+			r->error = 1;
+			return 0;
+		}
+		v = (v << 1) | ((r->data[r->pos / 8] >> (7 - (r->pos % 8))) & 1);
+		r->pos++;
+	}
+	return v;
+}
+
+static uint32_t h264_sps_rd_ue(H264_SPS_READER* r)
+{
+	unsigned zeros = 0;
+	while (!r->error && (h264_sps_rd_u(r, 1) == 0))
+	{
+		if (++zeros > 31)
+		{
+			r->error = 1;
+			return 0;
+		}
+	}
+	if (r->error)
+		return 0;
+	return (uint32_t)(((1ull << zeros) - 1) + h264_sps_rd_u(r, zeros));
+}
+
+static int32_t h264_sps_rd_se(H264_SPS_READER* r)
+{
+	const uint32_t k = h264_sps_rd_ue(r);
+	return (k & 1) ? (int32_t)((k + 1) / 2) : -(int32_t)(k / 2);
+}
+
+static void h264_sps_wr_u(H264_SPS_WRITER* w, uint32_t v, unsigned n)
+{
+	for (unsigned i = n; i > 0; i--, w->pos++)
+	{
+		if ((v >> (i - 1)) & 1)
+			w->data[w->pos / 8] |= (uint8_t)(0x80 >> (w->pos % 8));
+	}
+}
+
+static void h264_sps_wr_ue(H264_SPS_WRITER* w, uint32_t v)
+{
+	const uint64_t x = (uint64_t)v + 1;
+	unsigned bits = 0;
+	while ((x >> bits) > 1)
+		bits++;
+	h264_sps_wr_u(w, 0, bits);
+	h264_sps_wr_u(w, (uint32_t)x, bits + 1);
+}
+
+static void h264_sps_skip_hrd(H264_SPS_READER* r)
+{
+	const uint32_t count = h264_sps_rd_ue(r) + 1; /* cpb_cnt_minus1 */
+	if (count > 32)
+	{
+		r->error = 1;
+		return;
+	}
+	h264_sps_rd_u(r, 8); /* bit_rate_scale, cpb_size_scale */
+	for (uint32_t i = 0; i < count; i++)
+	{
+		h264_sps_rd_ue(r);   /* bit_rate_value_minus1 */
+		h264_sps_rd_ue(r);   /* cpb_size_value_minus1 */
+		h264_sps_rd_u(r, 1); /* cbr_flag */
+	}
+	h264_sps_rd_u(r, 20); /* four 5 bit delay/length fields */
+}
+
+WINPR_ATTR_NODISCARD
+/* nal: one SPS NAL unit, header byte included, no start code.
+ * Returns a new NAL unit in *out (free() it), or 0 with *out = nullptr when the SPS already
+ * declares bitstream_restriction (send it as it is), or -1 on a parse error. */
+static int h264_sps_no_reorder(const uint8_t* nal, size_t size, uint8_t** out, size_t* outSize)
+{
+	*out = nullptr;
+	*outSize = 0;
+	if ((size < 4) || ((nal[0] & 0x1F) != 7))
+		return -1;
+
+	/* RBSP: drop emulation prevention bytes */
+	uint8_t* rbsp = malloc(size);
+	if (!rbsp)
+		return -1;
+	size_t rbspSize = 0;
+	unsigned zeros = 0;
+	for (size_t i = 1; i < size; i++)
+	{
+		if ((zeros >= 2) && (nal[i] == 3))
+		{
+			zeros = 0;
+			continue;
+		}
+		zeros = (nal[i] == 0) ? zeros + 1 : 0;
+		rbsp[rbspSize++] = nal[i];
+	}
+
+	H264_SPS_READER r = { rbsp, rbspSize, 0, 0 };
+	const uint32_t profile = h264_sps_rd_u(&r, 8);
+	h264_sps_rd_u(&r, 16); /* constraint flags, level_idc */
+	h264_sps_rd_ue(&r);    /* seq_parameter_set_id */
+	switch (profile)
+	{
+		case 100:
+		case 110:
+		case 122:
+		case 244:
+		case 44:
+		case 83:
+		case 86:
+		case 118:
+		case 128:
+		case 138:
+		case 139:
+		case 134:
+		case 135:
+		{
+			const uint32_t chroma = h264_sps_rd_ue(&r);
+			if (chroma == 3)
+				h264_sps_rd_u(&r, 1); /* separate_colour_plane_flag */
+			h264_sps_rd_ue(&r);       /* bit_depth_luma_minus8 */
+			h264_sps_rd_ue(&r);       /* bit_depth_chroma_minus8 */
+			h264_sps_rd_u(&r, 1);     /* qpprime_y_zero_transform_bypass_flag */
+			if (h264_sps_rd_u(&r, 1)) /* seq_scaling_matrix_present_flag */
+			{
+				for (unsigned i = 0; i < ((chroma != 3) ? 8u : 12u); i++)
+				{
+					if (!h264_sps_rd_u(&r, 1))
+						continue;
+					int last = 8;
+					int next = 8;
+					for (unsigned j = 0; j < ((i < 6) ? 16u : 64u); j++)
+					{
+						if (next != 0)
+							next = (last + h264_sps_rd_se(&r) + 256) % 256;
+						last = (next == 0) ? last : next;
+					}
+				}
+			}
+			break;
+		}
+		default:
+			break;
+	}
+	h264_sps_rd_ue(&r); /* log2_max_frame_num_minus4 */
+	const uint32_t pocType = h264_sps_rd_ue(&r);
+	if (pocType == 0)
+		h264_sps_rd_ue(&r); /* log2_max_pic_order_cnt_lsb_minus4 */
+	else if (pocType == 1)
+	{
+		h264_sps_rd_u(&r, 1);
+		h264_sps_rd_se(&r);
+		h264_sps_rd_se(&r);
+		const uint32_t n = h264_sps_rd_ue(&r);
+		for (uint32_t i = 0; (i < n) && !r.error; i++)
+			h264_sps_rd_se(&r);
+	}
+	const uint32_t refFrames = h264_sps_rd_ue(&r); /* max_num_ref_frames */
+	h264_sps_rd_u(&r, 1);                          /* gaps_in_frame_num_value_allowed_flag */
+	h264_sps_rd_ue(&r);                            /* pic_width_in_mbs_minus1 */
+	h264_sps_rd_ue(&r);                            /* pic_height_in_map_units_minus1 */
+	if (!h264_sps_rd_u(&r, 1))                     /* frame_mbs_only_flag */
+		h264_sps_rd_u(&r, 1);                      /* mb_adaptive_frame_field_flag */
+	h264_sps_rd_u(&r, 1);                          /* direct_8x8_inference_flag */
+	if (h264_sps_rd_u(&r, 1))                      /* frame_cropping_flag */
+	{
+		for (unsigned i = 0; i < 4; i++)
+			h264_sps_rd_ue(&r);
+	}
+
+	/* keep is the number of bits copied unchanged; the flag after them becomes 1 */
+	size_t keep = r.pos;
+	const int hasVui = (int)h264_sps_rd_u(&r, 1);
+	if (hasVui)
+	{
+		if (h264_sps_rd_u(&r, 1) &&
+		    (h264_sps_rd_u(&r, 8) == 255)) /* aspect_ratio_info, Extended_SAR */
+			h264_sps_rd_u(&r, 32);
+		if (h264_sps_rd_u(&r, 1)) /* overscan_info_present_flag */
+			h264_sps_rd_u(&r, 1);
+		if (h264_sps_rd_u(&r, 1)) /* video_signal_type_present_flag */
+		{
+			h264_sps_rd_u(&r, 4);
+			if (h264_sps_rd_u(&r, 1)) /* colour_description_present_flag */
+				h264_sps_rd_u(&r, 24);
+		}
+		if (h264_sps_rd_u(&r, 1)) /* chroma_loc_info_present_flag */
+		{
+			h264_sps_rd_ue(&r);
+			h264_sps_rd_ue(&r);
+		}
+		if (h264_sps_rd_u(&r, 1)) /* timing_info_present_flag */
+		{
+			h264_sps_rd_u(&r, 32);
+			h264_sps_rd_u(&r, 32);
+			h264_sps_rd_u(&r, 1);
+		}
+		const uint32_t nalHrd = h264_sps_rd_u(&r, 1);
+		if (nalHrd)
+			h264_sps_skip_hrd(&r);
+		const uint32_t vclHrd = h264_sps_rd_u(&r, 1);
+		if (vclHrd)
+			h264_sps_skip_hrd(&r);
+		if (nalHrd || vclHrd)
+			h264_sps_rd_u(&r, 1); /* low_delay_hrd_flag */
+		h264_sps_rd_u(&r, 1);     /* pic_struct_present_flag */
+		keep = r.pos;
+		if (h264_sps_rd_u(&r, 1)) /* bitstream_restriction_flag: already declared */
+		{
+			free(rbsp);
+			return r.error ? -1 : 0;
+		}
+	}
+	if (r.error)
+	{
+		free(rbsp);
+		return -1;
+	}
+
+	/* the new RBSP is at most a few bytes longer: the VUI below is under 8 bytes */
+	H264_SPS_WRITER w = { calloc(1, rbspSize + 16), rbspSize + 16, 0 };
+	if (!w.data)
+	{
+		free(rbsp);
+		return -1;
+	}
+	for (size_t i = 0; i < keep; i++)
+		h264_sps_wr_u(&w, (rbsp[i / 8] >> (7 - (i % 8))) & 1, 1);
+	free(rbsp);
+	if (!hasVui)
+	{
+		h264_sps_wr_u(&w, 1, 1); /* vui_parameters_present_flag */
+		h264_sps_wr_u(&w, 0, 8); /* aspect ratio .. pic_struct: none present */
+	}
+	h264_sps_wr_u(&w, 1, 1); /* bitstream_restriction_flag */
+	h264_sps_wr_u(&w, 1, 1); /* motion_vectors_over_pic_boundaries_flag */
+	h264_sps_wr_ue(&w, 2);   /* max_bytes_per_pic_denom (the inferred default) */
+	h264_sps_wr_ue(&w, 1);   /* max_bits_per_mb_denom (the inferred default) */
+	h264_sps_wr_ue(&w, 15);  /* log2_max_mv_length_horizontal (the inferred default) */
+	h264_sps_wr_ue(&w, 15);  /* log2_max_mv_length_vertical (the inferred default) */
+	h264_sps_wr_ue(&w, 0);   /* max_num_reorder_frames */
+	h264_sps_wr_ue(&w, (refFrames > 0) ? refFrames : 1); /* max_dec_frame_buffering */
+	h264_sps_wr_u(&w, 1, 1); /* rbsp_stop_one_bit, then zero bits to the byte boundary */
+	const size_t newRbsp = (w.pos + 7) / 8;
+
+	/* NAL unit: header, RBSP with emulation prevention bytes put back */
+	uint8_t* dst = malloc(1 + newRbsp * 3 / 2 + 1);
+	if (!dst)
+	{
+		free(w.data);
+		return -1;
+	}
+	size_t n = 0;
+	dst[n++] = nal[0];
+	zeros = 0;
+	for (size_t i = 0; i < newRbsp; i++)
+	{
+		if ((zeros >= 2) && (w.data[i] <= 3))
+		{
+			dst[n++] = 3;
+			zeros = 0;
+		}
+		zeros = (w.data[i] == 0) ? zeros + 1 : 0;
+		dst[n++] = w.data[i];
+	}
+	free(w.data);
+	*out = dst;
+	*outSize = n;
+	return 1;
+}
+
+/* Every SPS in the Annex B frame gets the bitstream_restriction (h264_sps_no_reorder), into
+ * h264->spsData; the frame stays where it is when none needs it */
+WINPR_ATTR_NODISCARD
+static BOOL h264_declare_no_reorder(H264_CONTEXT* h264, BYTE** ppDstData, UINT32* pDstSize)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(ppDstData);
+	WINPR_ASSERT(pDstSize);
+
+	const BYTE* data = *ppDstData;
+	const size_t size = *pDstSize;
+	if (!data || (size == 0))
+		return TRUE;
+
+	BYTE* out = nullptr;
+	size_t outSize = 0;
+	size_t copied = 0; /* bytes of data in out (or, while out is nullptr, unchanged) */
+	size_t offset = 0;
+	while (offset + 3 <= size)
+	{
+		if ((data[offset] != 0) || (data[offset + 1] != 0) || (data[offset + 2] != 1))
+		{
+			offset++;
+			continue;
+		}
+		const size_t start = offset + 3;
+		size_t end = start;
+		while ((end + 3 <= size) &&
+		       ((data[end] != 0) || (data[end + 1] != 0) || (data[end + 2] != 1)))
+			end++;
+		if (end + 3 > size)
+			end = size;
+		offset = end;
+		/* zero bytes before the next start code belong to it (or are trailing_zero_8bits) */
+		size_t last = end;
+		while ((last > start) && (data[last - 1] == 0))
+			last--;
+		if ((last == start) || ((data[start] & 0x1F) != 7))
+			continue;
+
+		BYTE* sps = nullptr;
+		size_t spsSize = 0;
+		const int rc = h264_sps_no_reorder(&data[start], last - start, &sps, &spsSize);
+		if (rc < 0)
+			WLog_Print(h264->log, WLOG_WARN, "H264 encoder: SPS not understood, sent as it is");
+		if (rc <= 0)
+			continue;
+
+		/* the new SPS is a few bytes longer; room for the frame and all of them */
+		const size_t need = outSize + (start - copied) + spsSize + (size - last);
+		if (need > h264->spsDataSize)
+		{
+			BYTE* tmp = realloc(h264->spsData, need + 64);
+			if (!tmp)
+			{
+				free(sps);
+				return FALSE;
+			}
+			h264->spsData = tmp;
+			h264->spsDataSize = need + 64;
+		}
+		out = h264->spsData;
+		memcpy(&out[outSize], &data[copied], start - copied);
+		outSize += start - copied;
+		memcpy(&out[outSize], sps, spsSize);
+		outSize += spsSize;
+		free(sps);
+		copied = last;
+	}
+	if (!out)
+		return TRUE;
+
+	memcpy(&out[outSize], &data[copied], size - copied);
+	outSize += size - copied;
+	if (outSize > UINT32_MAX)
+		return FALSE;
+	*ppDstData = out;
+	*pDstSize = (UINT32)outSize;
+	return TRUE;
+}
+
+/* the subsystem's Compress; an H.264 frame it returns declares that no picture is reordered */
+WINPR_ATTR_NODISCARD
+static INT32 h264_subsystem_compress(H264_CONTEXT* h264, const BYTE** pcYUVData,
+                                     const UINT32* iStride, BYTE** ppDstData, UINT32* pDstSize)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(h264->subsystem);
+	WINPR_ASSERT(h264->subsystem->Compress);
+
+	const INT32 rc = h264->subsystem->Compress(h264, pcYUVData, iStride, ppDstData, pDstSize);
+	if ((rc <= 0) || h264->hevc || h264->hevc444)
+		return rc;
+	if (!h264_declare_no_reorder(h264, ppDstData, pDstSize))
+		return -1;
+	return rc;
+}
+
 INT32 h264_get_yuv_buffer(H264_CONTEXT* h264, UINT32 nSrcStride, UINT32 nSrcWidth,
                           UINT32 nSrcHeight, BYTE* YUVData[3], UINT32 stride[3])
 {
@@ -644,7 +1042,7 @@ INT32 h264_compress(H264_CONTEXT* h264, BYTE** ppDstData, UINT32* pDstSize)
 
 	const BYTE* pcYUVData[3] = { h264->pYUVData[0], h264->pYUVData[1], h264->pYUVData[2] };
 
-	return h264->subsystem->Compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
+	return h264_subsystem_compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
 }
 
 /* The region to encode, rounded out to the 16 pixel macroblock grid inside the frame.
@@ -750,7 +1148,7 @@ INT32 avc420_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	for (size_t x = 0; x < 3; x++)
 		pcYUVData[x] = pYUVData[x];
 
-	rc = h264->subsystem->Compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
+	rc = h264_subsystem_compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
 	if ((rc == 0) && h264->compressDropped)
 	{
 		/* A rate-control drop must not advance the input-reference buffers: the
@@ -870,7 +1268,7 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	{
 		const BYTE* pcYUV444Data[3] = { pYUV444Data[0], pYUV444Data[1], pYUV444Data[2] };
 
-		if (h264->subsystem->Compress(h264, pcYUV444Data, h264->iStride, &coded, &codedSize) < 0)
+		if (h264_subsystem_compress(h264, pcYUV444Data, h264->iStride, &coded, &codedSize) < 0)
 		{
 			h264->compressDropDisabled = FALSE;
 			goto fail;
@@ -885,7 +1283,7 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	{
 		const BYTE* pcYUVData[3] = { pYUVData[0], pYUVData[1], pYUVData[2] };
 
-		if (h264->subsystem->Compress(h264, pcYUVData, h264->iStride, &coded, &codedSize) < 0)
+		if (h264_subsystem_compress(h264, pcYUVData, h264->iStride, &coded, &codedSize) < 0)
 		{
 			h264->compressDropDisabled = FALSE;
 			goto fail;
@@ -1234,6 +1632,9 @@ static void h264_buffers_free(H264_CONTEXT* h264)
 	}
 	winpr_aligned_free(h264->lumaData);
 	h264->lumaData = nullptr;
+	free(h264->spsData);
+	h264->spsData = nullptr;
+	h264->spsDataSize = 0;
 }
 
 BOOL h264_context_reset(H264_CONTEXT* h264, UINT32 width, UINT32 height)

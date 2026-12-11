@@ -88,6 +88,8 @@ extern "C"
 		BOOL firstChromaFrameDone;
 
 		void* lumaData;
+		BYTE* spsData;      /**< an encoded frame whose SPS got the bitstream_restriction */
+		size_t spsDataSize; /**< allocated size of spsData */
 		wLog* log;
 
 		UINT32 YUVWidth;
