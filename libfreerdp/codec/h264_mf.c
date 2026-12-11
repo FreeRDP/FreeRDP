@@ -1608,10 +1608,16 @@ static void mf_uninit(H264_CONTEXT* h264)
 				CoUninitialize();
 		}
 
-		for (size_t x = 0; x < sizeof(h264->pYUVData) / sizeof(h264->pYUVData[0]); x++)
+		/* both, as yuv_ensure_buffer allocates both: h264_buffers_free only frees them for an
+		 * encoder, and only after this */
+		for (size_t x = 0; x < ARRAYSIZE(h264->pYUVData); x++)
+		{
 			winpr_aligned_free(h264->pYUVData[x]);
+			winpr_aligned_free(h264->pOldYUVData[x]);
+		}
 
 		memset(h264->pYUVData, 0, sizeof(h264->pYUVData));
+		memset(h264->pOldYUVData, 0, sizeof(h264->pOldYUVData));
 		memset(h264->iStride, 0, sizeof(h264->iStride));
 
 		free(sys->encData);
