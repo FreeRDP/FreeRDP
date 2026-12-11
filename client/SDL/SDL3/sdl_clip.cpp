@@ -224,17 +224,14 @@ static bool operator==(const CLIPRDR_FORMAT& lhs, const CLIPRDR_FORMAT& rhs)
 }
 
 sdlClip::sdlClip(SdlContext* sdl)
-    : _sdl(sdl), _file(cliprdr_file_context_new(this)), _log(WLog_Get(TAG)),
-      _system(ClipboardCreate()), _event(CreateEventA(nullptr, TRUE, FALSE, nullptr)),
-      _uuid(sdl::utils::generate_uuid_v4())
+    : _sdl(sdl), _log(WLog_Get(TAG)), _system(ClipboardCreate()),
+      _event(CreateEventA(nullptr, TRUE, FALSE, nullptr)), _uuid(sdl::utils::generate_uuid_v4())
 {
 	WINPR_ASSERT(sdl);
 
 	std::stringstream ss;
 	ss << s_mime_freerdp_update << "-" << _uuid;
 	_mime_uuid = ss.str();
-
-	std::ignore = cliprdr_file_context_set_locally_available(_file, TRUE);
 }
 
 sdlClip::~sdlClip()
@@ -256,6 +253,15 @@ bool sdlClip::init(CliprdrClientContext* clip)
 	WINPR_ASSERT(clip);
 	ClipboardLockGuard systemlock(_system);
 	std::scoped_lock lock(_lock);
+	/* Not in the constructor: with FUSE this mounts a file system. Kept after uninit(), as offers
+	 * on the local clipboard can still refer to it. */
+	if (!_file)
+	{
+		_file = cliprdr_file_context_new(this);
+		if (!_file)
+			return false;
+		std::ignore = cliprdr_file_context_set_locally_available(_file, TRUE);
+	}
 	_ctx = clip;
 	clip->custom = this;
 	_ctx->MonitorReady = sdlClip::MonitorReady;
