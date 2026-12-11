@@ -1027,9 +1027,10 @@ static BOOL input_skip(const rdpInput* input, WINPR_FORMAT_ARG const char* fmt, 
 
 	const BOOL suspended = freerdp_settings_get_bool(context->settings, FreeRDP_SuspendInput);
 	const BOOL connected = freerdp_is_active_state(context);
+	const BOOL skip = suspended || !connected;
 	const DWORD loglevel = WLOG_DEBUG;
 
-	if (WLog_IsLevelActive(in->log, loglevel))
+	if (skip && WLog_IsLevelActive(in->log, loglevel))
 	{
 		char buffer[128] = WINPR_C_ARRAY_INIT;
 
@@ -1038,11 +1039,11 @@ static BOOL input_skip(const rdpInput* input, WINPR_FORMAT_ARG const char* fmt, 
 		(void)vsnprintf(buffer, sizeof(buffer), fmt, args);
 		va_end(args);
 
-		WLog_Print(in->log, loglevel, "[connected=%s, suspended=%s] %s", boolstr(connected),
-		           boolstr(suspended), buffer);
+		WLog_Print(in->log, loglevel, "[connected=%s, suspended=%s] skipping %s",
+		           boolstr(connected), boolstr(suspended), buffer);
 	}
 
-	return suspended || !connected;
+	return skip;
 }
 
 BOOL freerdp_input_send_synchronize_event(rdpInput* input, UINT32 flags)
