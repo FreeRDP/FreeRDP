@@ -2459,7 +2459,23 @@ int rdp_check_fds(rdpRdp* rdp)
 			return 1;
 	}
 
-	status = transport_check_fds(transport);
+	/* After the host shut the main channel down, the gateway closes the connection and the
+	 * session goes on over the multitransport tunnel alone (conctrl.c). */
+	if (transport_is_released(transport))
+		status = 0;
+	else
+	{
+		status = transport_check_fds(transport);
+		if ((status < 0) && conctrl_main_channel_shut_down(rdp->conctrl) &&
+		    multitransport_tunnel_ready(rdp->multitransport))
+		{
+			WLog_Print(rdp->log, WLOG_INFO,
+			           "the main connection closed after the host shut the main channel down, "
+			           "the session goes on over UDP");
+			transport_release(transport);
+			status = 0;
+		}
+	}
 
 	if (status == 1)
 	{
@@ -3478,10 +3494,15 @@ void rdp_log_build_warnings(rdpRdp* rdp)
 
 size_t rdp_get_event_handles(rdpRdp* rdp, HANDLE* handles, uint32_t count)
 {
-	size_t nCount = transport_get_event_handles(rdp->transport, handles, count);
+	size_t nCount = 0;
 
-	if (nCount == 0)
-		return 0;
+	/* a closed main connection has nothing to wait for, see rdp_check_fds */
+	if (!transport_is_released(rdp->transport))
+	{
+		nCount = transport_get_event_handles(rdp->transport, handles, count);
+		if (nCount == 0)
+			return 0;
+	}
 
 	/* room for the abort, timer, multitransport and deferred work events */
 	if ((nCount > count) || (count - nCount < 4))

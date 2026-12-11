@@ -999,6 +999,18 @@ FreeRDP_MultitransportTunnelState freerdp_multitransport_get_tunnel_state(rdpCon
 	return state;
 }
 
+BOOL multitransport_tunnel_ready(rdpMultitransport* multi)
+{
+	if (!multi)
+		return FALSE;
+
+	EnterCriticalSection(&multi->lock);
+	const BOOL ready =
+	    multi->reliable && (multi->reliableState == FREERDP_MULTITRANSPORT_TUNNEL_READY);
+	LeaveCriticalSection(&multi->lock);
+	return ready;
+}
+
 BOOL freerdp_multitransport_send_dvc(rdpContext* context, UINT32 tunnelType, const BYTE* data,
                                      size_t length)
 {

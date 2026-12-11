@@ -687,6 +687,11 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 		return FALSE;
 	}
 
+	/* the core handles "conctrl" itself, also when a dynamic channel carries it */
+	if (fromBridge && conctrl_handles_channel(instance->context->rdp->conctrl, channelId))
+		return conctrl_recv_data(instance->context->rdp->conctrl, data.pcb, dataSize, flags,
+		                         totalSize);
+
 	EnterCriticalSection(&channels->channelsLock);
 	rdpMcsChannel* channel = nullptr;
 	for (UINT32 index = 0; index < mcs->channelCount; index++)
@@ -767,6 +772,65 @@ BOOL freerdp_channels_data_bridge(freerdp* instance, UINT16 channelId, const BYT
 {
 	return freerdp_channels_data_internal(instance, channelId, data, dataSize, flags, totalSize,
 	                                      TRUE);
+}
+#endif
+
+#if defined(WITH_RDPEUDP)
+BOOL freerdp_channels_send_bridged(rdpChannels* channels, const char* name, const BYTE* data,
+                                   size_t length, BOOL* sent)
+{
+	WINPR_ASSERT(sent);
+	*sent = FALSE;
+	if (!channels || !name || !data || (length > UINT32_MAX))
+		return FALSE;
+
+	EnterCriticalSection(&channels->channelsLock);
+	CHANNEL_OPEN_DATA* pChannelOpenData =
+	    freerdp_channels_find_channel_open_data_by_name(channels, name);
+	LeaveCriticalSection(&channels->channelsLock);
+	if (!pChannelOpenData)
+		return FALSE;
+
+	const CHANNEL_OPEN_EVENT item = { .Data = WINPR_CAST_CONST_PTR_AWAY(data, void*),
+		                              .DataLength = (UINT32)length,
+		                              .UserData = nullptr,
+		                              .pChannelOpenData = pChannelOpenData };
+	BOOL ret = FALSE;
+	if (!channel_bridge_send(pChannelOpenData, &item, &ret))
+		return FALSE;
+	*sent = TRUE;
+	return ret;
+}
+
+BOOL freerdp_channels_is_bridged(rdpChannels* channels, const char* name)
+{
+	if (!channels || !name)
+		return FALSE;
+
+	BOOL rc = FALSE;
+	EnterCriticalSection(&channels->channelsLock);
+	CHANNEL_OPEN_DATA* pChannelOpenData =
+	    freerdp_channels_find_channel_open_data_by_name(channels, name);
+	if (pChannelOpenData)
+		rc = pChannelOpenData->bridge != nullptr;
+	LeaveCriticalSection(&channels->channelsLock);
+	return rc;
+}
+#else
+BOOL freerdp_channels_send_bridged(WINPR_ATTR_UNUSED rdpChannels* channels,
+                                   WINPR_ATTR_UNUSED const char* name,
+                                   WINPR_ATTR_UNUSED const BYTE* data,
+                                   WINPR_ATTR_UNUSED size_t length, BOOL* sent)
+{
+	WINPR_ASSERT(sent);
+	*sent = FALSE;
+	return FALSE;
+}
+
+BOOL freerdp_channels_is_bridged(WINPR_ATTR_UNUSED rdpChannels* channels,
+                                 WINPR_ATTR_UNUSED const char* name)
+{
+	return FALSE;
 }
 #endif
 

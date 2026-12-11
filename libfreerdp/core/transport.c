@@ -97,6 +97,9 @@ struct rdp_transport
 	HANDLE ioEvent;
 	BOOL useIoEvent;
 	BOOL earlyUserAuth;
+	/* The server shut the main channel down and the connection is closed: the session goes on
+	 * over a multitransport tunnel, see transport_release. */
+	BOOL released;
 };
 
 typedef struct
@@ -648,6 +651,7 @@ BOOL transport_connect(rdpTransport* transport, const char* hostname, UINT16 por
 	}
 
 	BOOL rpcFallback = !settings->GatewayHttpTransport;
+	transport->released = FALSE;
 
 	if (transport->GatewayEnabled)
 	{
@@ -1264,6 +1268,14 @@ int transport_write(rdpTransport* transport, wStream* s)
 	if (!transport)
 		return -1;
 
+	if (transport->released)
+	{
+		WLog_Print(transport->log, WLOG_DEBUG,
+		           "the main connection is closed, %" PRIuz " bytes not sent",
+		           s ? Stream_GetPosition(s) : 0);
+		return 0;
+	}
+
 	return IFCALLRESULT(-1, transport->io.WritePdu, transport, s);
 }
 
@@ -1861,6 +1873,27 @@ BOOL transport_has_gateway_redirect(const rdpTransport* transport)
 {
 	return transport && transport->gatewayRedirectPending &&
 	       gateway_redirect_matches(transport->gateway, transport->context->settings);
+}
+
+void transport_release(rdpTransport* transport)
+{
+	WINPR_ASSERT(transport);
+	if (transport->released)
+		return;
+
+	(void)transport_disconnect(transport);
+	transport->released = TRUE;
+	transport->haveMoreBytesToRead = FALSE;
+	(void)ResetEvent(transport->rereadEvent);
+
+	rdpContext* context = transport_get_context(transport);
+	if (freerdp_get_last_error(context) == FREERDP_ERROR_CONNECT_TRANSPORT_FAILED)
+		freerdp_set_last_error_log(context, FREERDP_ERROR_SUCCESS);
+}
+
+BOOL transport_is_released(const rdpTransport* transport)
+{
+	return transport && transport->released;
 }
 
 BOOL transport_disconnect(rdpTransport* transport)
