@@ -734,6 +734,12 @@ int main(int argc, char* argv[])
 	 * which then wins, so the result is ignored. */
 	std::ignore = SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "1");
 
+#if SDL_VERSION_ATLEAST(3, 5, 0)
+	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode) &&
+	    !SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_ALLOW_LIBDECOR, "0"))
+		return -1;
+#endif
+
 #if defined(_WIN32)
 	/* Without vsync D3D11 drops a frame while one is still queued (DXGI_PRESENT_DO_NOT_WAIT). */
 	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode) &&

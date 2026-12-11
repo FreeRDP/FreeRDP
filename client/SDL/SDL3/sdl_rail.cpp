@@ -284,6 +284,9 @@ void SdlRail::handleMaximized(SDL_WindowID id)
 	{
 		WLog_DBG(TAG, "local maximize ignored id=0x%08" PRIx32 " (tiling compositor)",
 		         static_cast<UINT32>(appWindow->id()));
+		/* The band goes with the state. */
+		if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
+			WLog_WARN(TAG, "sdl_push_user_event failed");
 		return;
 	}
 	/* Move first: the server maximizes on its window's monitor. */
@@ -449,6 +452,13 @@ SDL_Point SdlRail::inputLayoutPosition(SdlRailWindow* appWindow)
 		}
 	}
 	return origin;
+}
+
+SDL_FPoint SdlRail::hitPosition(SDL_WindowID id, const SDL_FPoint& pos)
+{
+	std::unique_lock lock(_windowsLock);
+	auto* appWindow = getWindowBySdlId(id);
+	return appWindow ? appWindow->hitPosition(pos) : pos;
 }
 
 void SdlRail::inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows,
@@ -1539,6 +1549,7 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 	auto* w = getWindowBySdlId(id);
 	if (!w || !w->window() || w->isDeleted())
 		return;
+	w->syncBorderInsets();
 	/* A new pixel density under a size we set: apply that size again. */
 	std::ignore = w->localSize();
 	if (w->takeDensityChange())

@@ -40,7 +40,8 @@ static RailPlatformCaps detectRailPlatformCaps()
 		caps.supportsTransparentWindows = true;
 		caps.supportsRestack = false;
 		caps.supportsMaximizedState = !sdl::utils::isTilingCompositor();
-		caps.band = RailBandMechanism::None;
+		caps.band = sdl_wayland_has_border_insets() ? RailBandMechanism::BorderInsets
+		                                            : RailBandMechanism::None;
 		caps.drag = RailDragModel::CompositorResize;
 	}
 	else if (sdl::utils::isX11Driver())
@@ -187,6 +188,16 @@ bool railPlatformSetBand(SDL_Window* window, const SDL_Rect& insets)
 	{
 		case RailPlatformKind::X11:
 			return sdl_x11_set_frame_extents(window, insets.x, insets.w, insets.y, insets.h);
+		case RailPlatformKind::Wayland:
+		{
+			/* SDL takes the insets in points. */
+			const float pd = SDL_GetWindowPixelDensity(window);
+			const float density = (pd > 0.0f) ? pd : 1.0f;
+			const auto points = [density](int pixels)
+			{ return static_cast<int>(std::lroundf(static_cast<float>(pixels) / density)); };
+			return sdl_wayland_set_border_insets(window, points(insets.x), points(insets.w),
+			                                     points(insets.y), points(insets.h));
+		}
 		case RailPlatformKind::Win32: /* nothing to declare, the OS owns the frame */
 		default:
 			return false;

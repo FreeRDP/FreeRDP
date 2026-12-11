@@ -152,6 +152,8 @@ class SdlRailWindow
 	[[nodiscard]] bool isFrame() const;
 	/* Local window insets for resize bands. */
 	[[nodiscard]] SDL_Rect insets() const;
+	/** A position over the band outside the server's resize margin, moved onto that margin. */
+	[[nodiscard]] SDL_FPoint hitPosition(const SDL_FPoint& pos) const;
 	/* Server rect inflated by insets() = the local SDL window's on-screen geometry. */
 	[[nodiscard]] SDL_Rect outerRect() const;
 	/* Server coordinate for window-local (0,0), aligned with blit anchor. */
@@ -226,6 +228,8 @@ class SdlRailWindow
 	}
 	/* Insets have not yet been updated for the current maximized state. */
 	[[nodiscard]] bool insetsStale() const;
+	/** SDL changes its insets with the window state: follow before the size is read. */
+	void syncBorderInsets();
 	/* Local or live-WM maximized (railMaximized may lag the SDL flag during a snap). */
 	[[nodiscard]] bool effectivelyMaximized() const;
 	/* Transition in flight (local intent vs server state). WM resizes only trusted outside. */
@@ -273,7 +277,9 @@ class SdlRailWindow
 	}
 	[[nodiscard]] bool isFullDisplaySize() const; /* caller holds _gfxLock */
 	/* Band eligibility margins. */
-	[[nodiscard]] SDL_Rect bandMargins() const;
+	[[nodiscard]] SDL_Rect bandMargins(bool restored = false) const;
+	[[nodiscard]] SDL_Rect borderBand(const SDL_Rect& margins) const;
+	void pushBorderInsets();
 	[[nodiscard]] SDL_Rect bandInsets() const;      /* caller holds _gfxLock */
 	[[nodiscard]] SDL_Point blitOffset() const;     /* caller holds _gfxLock */
 	[[nodiscard]] SDL_Rect targetOuterRect() const; /* caller holds _gfxLock */
@@ -362,6 +368,8 @@ class SdlRailWindow
 	uint64_t _localRestoreUntil = 0;
 	bool _restoreRetried = false;
 	bool _restoreRetry = false;
+	SDL_Rect _borderInsets = { 0, 0, 0, 0 }; /* Wayland insets given to SDL */
+	bool _insetsNeedResize = false; /* Pending Wayland resize to commit updated border insets */
 	/* Content origin offset inside current GFX surface. */
 	SDL_Point _gfxVisOrigin = { 0, 0 };
 	SDL_Rect _extentsApplied = { 0, 0, 0, 0 }; /* X11 extents sent to the WM */
