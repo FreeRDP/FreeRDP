@@ -135,13 +135,36 @@ static inline void neon_YuvToRgbPixel(BYTE* pRGB, uint8x8x2_t Y, int16x8x2_t D, 
 	                aPos);
 }
 
-static inline int16x8x2_t loadUV(const BYTE* WINPR_RESTRICT pV, size_t x)
+static inline int16x8x2_t expandUV(uint8x8_t Vraw)
 {
-	const uint8x8_t Vraw = vld1_u8(&pV[x / 2]);
 	const int16x8_t V = vreinterpretq_s16_u16(vmovl_u8(Vraw));
 	const int16x8_t c128 = vdupq_n_s16(128);
 	const int16x8_t E = vsubq_s16(V, c128);
 	return vzipq_s16(E, E);
+}
+
+static inline int16x8x2_t loadUV(const BYTE* WINPR_RESTRICT pV, size_t x)
+{
+	return expandUV(vld1_u8(&pV[x / 2]));
+}
+
+/* The chroma of the 16 pixels starting at x. cs is the distance between two chroma
+ * samples of one plane: 1 for YUV420, 2 for NV12, where pU is the interleaved plane
+ * (pV == pU + 1, not read) and vld2 splits its 8 U/V pairs. */
+static inline void loadUV420(const BYTE* WINPR_RESTRICT pU, const BYTE* WINPR_RESTRICT pV, size_t x,
+                             const size_t cs, int16x8x2_t* D, int16x8x2_t* E)
+{
+	if (cs == 2)
+	{
+		const uint8x8x2_t uv = vld2_u8(&pU[x]);
+		*D = expandUV(uv.val[0]);
+		*E = expandUV(uv.val[1]);
+	}
+	else
+	{
+		*D = loadUV(pU, x);
+		*E = loadUV(pV, x);
+	}
 }
 
 static inline void neon_write_pixel(BYTE* pRGB, BYTE Y, BYTE U, BYTE V, const uint8_t rPos,
@@ -156,12 +179,11 @@ static inline void neon_write_pixel(BYTE* pRGB, BYTE Y, BYTE U, BYTE V, const ui
 	pRGB[bPos] = b;
 }
 
-static inline void neon_YUV420ToX_DOUBLE_ROW(const BYTE* WINPR_RESTRICT pY[2],
-                                             const BYTE* WINPR_RESTRICT pU,
-                                             const BYTE* WINPR_RESTRICT pV,
-                                             BYTE* WINPR_RESTRICT pRGB[2], size_t width,
-                                             const uint8_t rPos, const uint8_t gPos,
-                                             const uint8_t bPos, const uint8_t aPos)
+static inline void
+neon_YUV420ToX_DOUBLE_ROW(const BYTE* WINPR_RESTRICT pY[2], const BYTE* WINPR_RESTRICT pU,
+                          const BYTE* WINPR_RESTRICT pV, BYTE* WINPR_RESTRICT pRGB[2], size_t width,
+                          const uint8_t rPos, const uint8_t gPos, const uint8_t bPos,
+                          const uint8_t aPos, const size_t cs)
 {
 	UINT32 x = 0;
 
@@ -169,8 +191,9 @@ static inline void neon_YUV420ToX_DOUBLE_ROW(const BYTE* WINPR_RESTRICT pY[2],
 	{
 		const uint8x16_t Y0raw = vld1q_u8(&pY[0][x]);
 		const uint8x8x2_t Y0 = { { vget_low_u8(Y0raw), vget_high_u8(Y0raw) } };
-		const int16x8x2_t D = loadUV(pU, x);
-		const int16x8x2_t E = loadUV(pV, x);
+		int16x8x2_t D = { { vdupq_n_s16(0), vdupq_n_s16(0) } };
+		int16x8x2_t E = { { vdupq_n_s16(0), vdupq_n_s16(0) } };
+		loadUV420(pU, pV, x, cs, &D, &E);
 		neon_YuvToRgbPixel(&pRGB[0][4ULL * x], Y0, D, E, rPos, gPos, bPos, aPos);
 
 		const uint8x16_t Y1raw = vld1q_u8(&pY[1][x]);
@@ -180,8 +203,8 @@ static inline void neon_YUV420ToX_DOUBLE_ROW(const BYTE* WINPR_RESTRICT pY[2],
 
 	for (; x < width - width % 2; x += 2)
 	{
-		const BYTE U = pU[x / 2];
-		const BYTE V = pV[x / 2];
+		const BYTE U = pU[(x / 2) * cs];
+		const BYTE V = pV[(x / 2) * cs];
 
 		neon_write_pixel(&pRGB[0][4 * x], pY[0][x], U, V, rPos, gPos, bPos, aPos);
 		neon_write_pixel(&pRGB[0][4 * (1ULL + x)], pY[0][1ULL + x], U, V, rPos, gPos, bPos, aPos);
@@ -191,20 +214,19 @@ static inline void neon_YUV420ToX_DOUBLE_ROW(const BYTE* WINPR_RESTRICT pY[2],
 
 	for (; x < width; x++)
 	{
-		const BYTE U = pU[x / 2];
-		const BYTE V = pV[x / 2];
+		const BYTE U = pU[(x / 2) * cs];
+		const BYTE V = pV[(x / 2) * cs];
 
 		neon_write_pixel(&pRGB[0][4 * x], pY[0][x], U, V, rPos, gPos, bPos, aPos);
 		neon_write_pixel(&pRGB[1][4 * x], pY[1][x], U, V, rPos, gPos, bPos, aPos);
 	}
 }
 
-static inline void neon_YUV420ToX_SINGLE_ROW(const BYTE* WINPR_RESTRICT pY,
-                                             const BYTE* WINPR_RESTRICT pU,
-                                             const BYTE* WINPR_RESTRICT pV,
-                                             BYTE* WINPR_RESTRICT pRGB, size_t width,
-                                             const uint8_t rPos, const uint8_t gPos,
-                                             const uint8_t bPos, const uint8_t aPos)
+static inline void
+neon_YUV420ToX_SINGLE_ROW(const BYTE* WINPR_RESTRICT pY, const BYTE* WINPR_RESTRICT pU,
+                          const BYTE* WINPR_RESTRICT pV, BYTE* WINPR_RESTRICT pRGB, size_t width,
+                          const uint8_t rPos, const uint8_t gPos, const uint8_t bPos,
+                          const uint8_t aPos, const size_t cs)
 {
 	UINT32 x = 0;
 
@@ -212,23 +234,24 @@ static inline void neon_YUV420ToX_SINGLE_ROW(const BYTE* WINPR_RESTRICT pY,
 	{
 		const uint8x16_t Y0raw = vld1q_u8(&pY[x]);
 		const uint8x8x2_t Y0 = { { vget_low_u8(Y0raw), vget_high_u8(Y0raw) } };
-		const int16x8x2_t D = loadUV(pU, x);
-		const int16x8x2_t E = loadUV(pV, x);
+		int16x8x2_t D = { { vdupq_n_s16(0), vdupq_n_s16(0) } };
+		int16x8x2_t E = { { vdupq_n_s16(0), vdupq_n_s16(0) } };
+		loadUV420(pU, pV, x, cs, &D, &E);
 		neon_YuvToRgbPixel(&pRGB[4ULL * x], Y0, D, E, rPos, gPos, bPos, aPos);
 	}
 
 	for (; x < width - width % 2; x += 2)
 	{
-		const BYTE U = pU[x / 2];
-		const BYTE V = pV[x / 2];
+		const BYTE U = pU[(x / 2) * cs];
+		const BYTE V = pV[(x / 2) * cs];
 
 		neon_write_pixel(&pRGB[4 * x], pY[x], U, V, rPos, gPos, bPos, aPos);
 		neon_write_pixel(&pRGB[4 * (1ULL + x)], pY[1ULL + x], U, V, rPos, gPos, bPos, aPos);
 	}
 	for (; x < width; x++)
 	{
-		const BYTE U = pU[x / 2];
-		const BYTE V = pV[x / 2];
+		const BYTE U = pU[(x / 2) * cs];
+		const BYTE V = pV[(x / 2) * cs];
 
 		neon_write_pixel(&pRGB[4 * x], pY[x], U, V, rPos, gPos, bPos, aPos);
 	}
@@ -237,7 +260,8 @@ static inline void neon_YUV420ToX_SINGLE_ROW(const BYTE* WINPR_RESTRICT pY,
 static inline pstatus_t neon_YUV420ToX(const BYTE* WINPR_RESTRICT pSrc[3], const UINT32 srcStep[3],
                                        BYTE* WINPR_RESTRICT pDst, UINT32 dstStep,
                                        const prim_size_t* WINPR_RESTRICT roi, const uint8_t rPos,
-                                       const uint8_t gPos, const uint8_t bPos, const uint8_t aPos)
+                                       const uint8_t gPos, const uint8_t bPos, const uint8_t aPos,
+                                       const size_t cs)
 {
 	const UINT32 nWidth = roi->width;
 	const UINT32 nHeight = roi->height;
@@ -251,7 +275,7 @@ static inline pstatus_t neon_YUV420ToX(const BYTE* WINPR_RESTRICT pSrc[3], const
 		const uint8_t* pV = pSrc[2] + (y / 2) * srcStep[2];
 		uint8_t* pRGB[2] = { pDst + y * dstStep, pDst + (1ULL + y) * dstStep };
 
-		neon_YUV420ToX_DOUBLE_ROW(pY, pU, pV, pRGB, nWidth, rPos, gPos, bPos, aPos);
+		neon_YUV420ToX_DOUBLE_ROW(pY, pU, pV, pRGB, nWidth, rPos, gPos, bPos, aPos, cs);
 	}
 	for (; y < nHeight; y++)
 	{
@@ -260,7 +284,7 @@ static inline pstatus_t neon_YUV420ToX(const BYTE* WINPR_RESTRICT pSrc[3], const
 		const uint8_t* pV = pSrc[2] + (y / 2) * srcStep[2];
 		uint8_t* pRGB = pDst + y * dstStep;
 
-		neon_YUV420ToX_SINGLE_ROW(pY, pU, pV, pRGB, nWidth, rPos, gPos, bPos, aPos);
+		neon_YUV420ToX_SINGLE_ROW(pY, pU, pV, pRGB, nWidth, rPos, gPos, bPos, aPos, cs);
 	}
 	return PRIMITIVES_SUCCESS;
 }
@@ -274,22 +298,53 @@ static pstatus_t neon_YUV420ToRGB_8u_P3AC4R(const BYTE* WINPR_RESTRICT pSrc[3],
 	{
 		case PIXEL_FORMAT_BGRA32:
 		case PIXEL_FORMAT_BGRX32:
-			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 2, 1, 0, 3);
+			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 2, 1, 0, 3, 1);
 
 		case PIXEL_FORMAT_RGBA32:
 		case PIXEL_FORMAT_RGBX32:
-			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 0, 1, 2, 3);
+			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 0, 1, 2, 3, 1);
 
 		case PIXEL_FORMAT_ARGB32:
 		case PIXEL_FORMAT_XRGB32:
-			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 1, 2, 3, 0);
+			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 1, 2, 3, 0, 1);
 
 		case PIXEL_FORMAT_ABGR32:
 		case PIXEL_FORMAT_XBGR32:
-			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 3, 2, 1, 0);
+			return neon_YUV420ToX(pSrc, srcStep, pDst, dstStep, roi, 3, 2, 1, 0, 1);
 
 		default:
 			return generic->YUV420ToRGB_8u_P3AC4R(pSrc, srcStep, pDst, dstStep, DstFormat, roi);
+	}
+}
+
+static pstatus_t neon_NV12ToRGB_8u_P2AC4R(const BYTE* WINPR_RESTRICT pSrc[2],
+                                          const UINT32 srcStep[2], BYTE* WINPR_RESTRICT pDst,
+                                          UINT32 dstStep, UINT32 DstFormat,
+                                          const prim_size_t* WINPR_RESTRICT roi)
+{
+	const BYTE* pPlanes[3] = { pSrc[0], pSrc[1], pSrc[1] + 1 };
+	const UINT32 steps[3] = { srcStep[0], srcStep[1], srcStep[1] };
+
+	switch (DstFormat)
+	{
+		case PIXEL_FORMAT_BGRA32:
+		case PIXEL_FORMAT_BGRX32:
+			return neon_YUV420ToX(pPlanes, steps, pDst, dstStep, roi, 2, 1, 0, 3, 2);
+
+		case PIXEL_FORMAT_RGBA32:
+		case PIXEL_FORMAT_RGBX32:
+			return neon_YUV420ToX(pPlanes, steps, pDst, dstStep, roi, 0, 1, 2, 3, 2);
+
+		case PIXEL_FORMAT_ARGB32:
+		case PIXEL_FORMAT_XRGB32:
+			return neon_YUV420ToX(pPlanes, steps, pDst, dstStep, roi, 1, 2, 3, 0, 2);
+
+		case PIXEL_FORMAT_ABGR32:
+		case PIXEL_FORMAT_XBGR32:
+			return neon_YUV420ToX(pPlanes, steps, pDst, dstStep, roi, 3, 2, 1, 0, 2);
+
+		default:
+			return generic->NV12ToRGB_8u_P2AC4R(pSrc, srcStep, pDst, dstStep, DstFormat, roi);
 	}
 }
 
@@ -992,9 +1047,28 @@ static pstatus_t neon_RGBToAVC444YUVv2(const BYTE* WINPR_RESTRICT pSrc, UINT32 s
 	}
 }
 
-static pstatus_t neon_LumaToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const UINT32 srcStep[3],
-                                   BYTE* WINPR_RESTRICT pDstRaw[3], const UINT32 dstStep[3],
-                                   const RECTANGLE_16* WINPR_RESTRICT roi)
+/* Chroma samples x..x+15 of the U and of the V plane. For NV12 (cs == 2) pU is the
+ * interleaved plane, vld2q splits its 32 bytes, and pV (== pU + 1) is not read. */
+static inline void neon_load_uv16(const BYTE* WINPR_RESTRICT pU, const BYTE* WINPR_RESTRICT pV,
+                                  size_t x, const size_t cs, uint8x16_t* u, uint8x16_t* v)
+{
+	if (cs == 2)
+	{
+		const uint8x16x2_t uv = vld2q_u8(&pU[2 * x]);
+		*u = uv.val[0];
+		*v = uv.val[1];
+	}
+	else
+	{
+		*u = vld1q_u8(&pU[x]);
+		*v = vld1q_u8(&pV[x]);
+	}
+}
+
+static inline pstatus_t neon_LumaToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
+                                          const UINT32 srcStep[3], BYTE* WINPR_RESTRICT pDstRaw[3],
+                                          const UINT32 dstStep[3],
+                                          const RECTANGLE_16* WINPR_RESTRICT roi, const size_t cs)
 {
 	const UINT32 nWidth = roi->right - roi->left;
 	const UINT32 nHeight = roi->bottom - roi->top;
@@ -1002,8 +1076,8 @@ static pstatus_t neon_LumaToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const 
 	const UINT32 halfHeight = (nHeight + 1) / 2;
 	const UINT32 evenY = 0;
 	const BYTE* pSrc[3] = { pSrcRaw[0] + roi->top * srcStep[0] + roi->left,
-		                    pSrcRaw[1] + roi->top / 2 * srcStep[1] + roi->left / 2,
-		                    pSrcRaw[2] + roi->top / 2 * srcStep[2] + roi->left / 2 };
+		                    pSrcRaw[1] + roi->top / 2 * srcStep[1] + roi->left / 2 * cs,
+		                    pSrcRaw[2] + roi->top / 2 * srcStep[2] + roi->left / 2 * cs };
 	BYTE* pDst[3] = { pDstRaw[0] + roi->top * dstStep[0] + roi->left,
 		              pDstRaw[1] + roi->top * dstStep[1] + roi->left,
 		              pDstRaw[2] + roi->top * dstStep[2] + roi->left };
@@ -1032,25 +1106,24 @@ static pstatus_t neon_LumaToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const 
 		UINT32 x = 0;
 		for (; x + 16 < halfWidth; x += 16)
 		{
+			uint8x16_t u = vdupq_n_u8(0);
+			uint8x16_t v = vdupq_n_u8(0);
+			neon_load_uv16(Um, Vm, x, cs, &u, &v);
 			{
-				const uint8x16_t u = vld1q_u8(Um);
 				uint8x16x2_t u2x;
 				u2x.val[0] = u;
 				u2x.val[1] = u;
 				vst2q_u8(pU, u2x);
 				vst2q_u8(pU1, u2x);
-				Um += 16;
 				pU += 32;
 				pU1 += 32;
 			}
 			{
-				const uint8x16_t v = vld1q_u8(Vm);
 				uint8x16x2_t v2x;
 				v2x.val[0] = v;
 				v2x.val[1] = v;
 				vst2q_u8(pV, v2x);
 				vst2q_u8(pV1, v2x);
-				Vm += 16;
 				pV += 32;
 				pV1 += 32;
 			}
@@ -1058,8 +1131,8 @@ static pstatus_t neon_LumaToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const 
 
 		for (; x < halfWidth; x++)
 		{
-			const BYTE u = *Um++;
-			const BYTE v = *Vm++;
+			const BYTE u = Um[x * cs];
+			const BYTE v = Vm[x * cs];
 			*pU++ = u;
 			*pU++ = u;
 			*pU1++ = u;
@@ -1074,10 +1147,10 @@ static pstatus_t neon_LumaToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const 
 	return PRIMITIVES_SUCCESS;
 }
 
-static pstatus_t neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
-                                       const UINT32 srcStep[3], BYTE* WINPR_RESTRICT pDstRaw[3],
-                                       const UINT32 dstStep[3],
-                                       const RECTANGLE_16* WINPR_RESTRICT roi)
+static inline pstatus_t
+neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const UINT32 srcStep[3],
+                      BYTE* WINPR_RESTRICT pDstRaw[3], const UINT32 dstStep[3],
+                      const RECTANGLE_16* WINPR_RESTRICT roi, const size_t cs)
 {
 	const UINT32 mod = 16;
 	UINT32 uY = 0;
@@ -1094,8 +1167,8 @@ static pstatus_t neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
 	const UINT32 padHeight = nHeight + 16 - nHeight % 16;
 	const UINT32 halfPad = halfWidth % 16;
 	const BYTE* pSrc[3] = { pSrcRaw[0] + roi->top * srcStep[0] + roi->left,
-		                    pSrcRaw[1] + roi->top / 2 * srcStep[1] + roi->left / 2,
-		                    pSrcRaw[2] + roi->top / 2 * srcStep[2] + roi->left / 2 };
+		                    pSrcRaw[1] + roi->top / 2 * srcStep[1] + roi->left / 2 * cs,
+		                    pSrcRaw[2] + roi->top / 2 * srcStep[2] + roi->left / 2 * cs };
 	BYTE* pDst[3] = { pDstRaw[0] + roi->top * dstStep[0] + roi->left,
 		              pDstRaw[1] + roi->top * dstStep[1] + roi->left,
 		              pDstRaw[2] + roi->top * dstStep[2] + roi->left };
@@ -1142,14 +1215,17 @@ static pstatus_t neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
 		UINT32 x = 0;
 		for (; x < halfWidth - halfPad; x += 16)
 		{
+			uint8x16_t uSamples = vdupq_n_u8(0);
+			uint8x16_t vSamples = vdupq_n_u8(0);
+			neon_load_uv16(Ua, Va, x, cs, &uSamples, &vSamples);
 			{
 				uint8x16x2_t u = vld2q_u8(&pU[2 * x]);
-				u.val[1] = vld1q_u8(&Ua[x]);
+				u.val[1] = uSamples;
 				vst2q_u8(&pU[2 * x], u);
 			}
 			{
 				uint8x16x2_t v = vld2q_u8(&pV[2 * x]);
-				v.val[1] = vld1q_u8(&Va[x]);
+				v.val[1] = vSamples;
 				vst2q_u8(&pV[2 * x], v);
 			}
 		}
@@ -1157,18 +1233,20 @@ static pstatus_t neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
 		for (; x < halfWidth; x++)
 		{
 			const UINT32 val2x1 = (x * 2 + oddX);
-			pU[val2x1] = Ua[x];
-			pV[val2x1] = Va[x];
+			pU[val2x1] = Ua[x * cs];
+			pV[val2x1] = Va[x * cs];
 		}
 	}
 
 	return PRIMITIVES_SUCCESS;
 }
 
-static pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3], const UINT32 srcStep[3],
-                                       UINT32 nTotalWidth, UINT32 nTotalHeight,
-                                       BYTE* WINPR_RESTRICT pDst[3], const UINT32 dstStep[3],
-                                       const RECTANGLE_16* WINPR_RESTRICT roi)
+static inline pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3],
+                                              const UINT32 srcStep[3], UINT32 nTotalWidth,
+                                              UINT32 nTotalHeight, BYTE* WINPR_RESTRICT pDst[3],
+                                              const UINT32 dstStep[3],
+                                              const RECTANGLE_16* WINPR_RESTRICT roi,
+                                              const size_t cs)
 {
 	const UINT32 nWidth = roi->right - roi->left;
 	const UINT32 nHeight = roi->bottom - roi->top;
@@ -1213,10 +1291,10 @@ static pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3], const
 	/* B6 - B9 */
 	for (UINT32 y = 0; y < halfHeight; y++)
 	{
-		const BYTE* pUaU = pSrc[1] + srcStep[1] * (y + roi->top / 2) + roi->left / 4;
-		const BYTE* pUaV = pUaU + nTotalWidth / 4;
-		const BYTE* pVaU = pSrc[2] + srcStep[2] * (y + roi->top / 2) + roi->left / 4;
-		const BYTE* pVaV = pVaU + nTotalWidth / 4;
+		const BYTE* pUaU = pSrc[1] + srcStep[1] * (y + roi->top / 2) + roi->left / 4 * cs;
+		const BYTE* pUaV = pUaU + nTotalWidth / 4 * cs;
+		const BYTE* pVaU = pSrc[2] + srcStep[2] * (y + roi->top / 2) + roi->left / 4 * cs;
+		const BYTE* pVaV = pVaU + nTotalWidth / 4 * cs;
 		BYTE* pU = pDst[1] + dstStep[1] * (2 * y + 1 + roi->top) + roi->left;
 		BYTE* pV = pDst[2] + dstStep[2] * (2 * y + 1 + roi->top) + roi->left;
 
@@ -1225,24 +1303,22 @@ static pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3], const
 		{
 			{
 				uint8x16x4_t u = vld4q_u8(&pU[4 * x]);
-				u.val[0] = vld1q_u8(&pUaU[x]);
-				u.val[2] = vld1q_u8(&pVaU[x]);
+				neon_load_uv16(pUaU, pVaU, x, cs, &u.val[0], &u.val[2]);
 				vst4q_u8(&pU[4 * x], u);
 			}
 			{
 				uint8x16x4_t v = vld4q_u8(&pV[4 * x]);
-				v.val[0] = vld1q_u8(&pUaV[x]);
-				v.val[2] = vld1q_u8(&pVaV[x]);
+				neon_load_uv16(pUaV, pVaV, x, cs, &v.val[0], &v.val[2]);
 				vst4q_u8(&pV[4 * x], v);
 			}
 		}
 
 		for (; x < quaterWidth; x++)
 		{
-			pU[4 * x + 0] = pUaU[x];
-			pV[4 * x + 0] = pUaV[x];
-			pU[4 * x + 2] = pVaU[x];
-			pV[4 * x + 2] = pVaV[x];
+			pU[4 * x + 0] = pUaU[x * cs];
+			pV[4 * x + 0] = pUaV[x * cs];
+			pU[4 * x + 2] = pVaU[x * cs];
+			pV[4 * x + 2] = pVaV[x * cs];
 		}
 	}
 
@@ -1267,13 +1343,48 @@ static pstatus_t neon_YUV420CombineToYUV444(avc444_frame_type type,
 	switch (type)
 	{
 		case AVC444_LUMA:
-			return neon_LumaToYUV444(pSrc, srcStep, pDst, dstStep, roi);
+			return neon_LumaToYUV444(pSrc, srcStep, pDst, dstStep, roi, 1);
 
 		case AVC444_CHROMAv1:
-			return neon_ChromaV1ToYUV444(pSrc, srcStep, pDst, dstStep, roi);
+			return neon_ChromaV1ToYUV444(pSrc, srcStep, pDst, dstStep, roi, 1);
 
 		case AVC444_CHROMAv2:
-			return neon_ChromaV2ToYUV444(pSrc, srcStep, nWidth, nHeight, pDst, dstStep, roi);
+			return neon_ChromaV2ToYUV444(pSrc, srcStep, nWidth, nHeight, pDst, dstStep, roi, 1);
+
+		default:
+			return -1;
+	}
+}
+
+static pstatus_t neon_NV12CombineToYUV444(avc444_frame_type type,
+                                          const BYTE* WINPR_RESTRICT pSrcNV12[2],
+                                          const UINT32 srcStepNV12[2], UINT32 nWidth,
+                                          UINT32 nHeight, BYTE* WINPR_RESTRICT pDst[3],
+                                          const UINT32 dstStep[3],
+                                          const RECTANGLE_16* WINPR_RESTRICT roi)
+{
+	if (!pSrcNV12 || !pSrcNV12[0] || !pSrcNV12[1])
+		return -1;
+
+	if (!pDst || !pDst[0] || !pDst[1] || !pDst[2])
+		return -1;
+
+	if (!roi)
+		return -1;
+
+	const BYTE* pSrc[3] = { pSrcNV12[0], pSrcNV12[1], pSrcNV12[1] + 1 };
+	const UINT32 srcStep[3] = { srcStepNV12[0], srcStepNV12[1], srcStepNV12[1] };
+
+	switch (type)
+	{
+		case AVC444_LUMA:
+			return neon_LumaToYUV444(pSrc, srcStep, pDst, dstStep, roi, 2);
+
+		case AVC444_CHROMAv1:
+			return neon_ChromaV1ToYUV444(pSrc, srcStep, pDst, dstStep, roi, 2);
+
+		case AVC444_CHROMAv2:
+			return neon_ChromaV2ToYUV444(pSrc, srcStep, nWidth, nHeight, pDst, dstStep, roi, 2);
 
 		default:
 			return -1;
@@ -1421,6 +1532,8 @@ void primitives_init_YUV_neon_int(primitives_t* WINPR_RESTRICT prims)
 	prims->I444ToRGB_8u = neon_I444ToRGB_8u;
 	prims->RGBToI444_8u = neon_RGBToI444_8u;
 	prims->YUV420CombineToYUV444 = neon_YUV420CombineToYUV444;
+	prims->NV12ToRGB_8u_P2AC4R = neon_NV12ToRGB_8u_P2AC4R;
+	prims->NV12CombineToYUV444 = neon_NV12CombineToYUV444;
 #else
 	WLog_VRB(PRIM_TAG, "undefined WITH_SIMD or neon intrinsics not available");
 	WINPR_UNUSED(prims);

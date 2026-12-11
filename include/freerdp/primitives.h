@@ -208,6 +208,21 @@ typedef pstatus_t (*fn_RGBToAVC444YUV_t)(const BYTE* WINPR_RESTRICT pSrc, UINT32
 	                                     BYTE* WINPR_RESTRICT pAuxDst[3],
 	                                     const UINT32 dstAuxStep[3],
 	                                     const prim_size_t* WINPR_RESTRICT roi);
+/** NV12 is the 4:2:0 layout hardware decoders emit: a full resolution Y plane
+ *  (pSrc[0]) and ONE half resolution plane of interleaved U/V byte pairs, U first
+ *  (pSrc[1]). It carries the same samples as YUV420 (I420), so every NV12
+ *  primitive produces exactly what its YUV420 counterpart produces for the same
+ *  image. */
+typedef pstatus_t (*fn_NV12ToRGB_8u_P2AC4R_t)(const BYTE* WINPR_RESTRICT pSrc[2],
+	                                          const UINT32 srcStep[2], BYTE* WINPR_RESTRICT pDst,
+	                                          UINT32 dstStep, UINT32 DstFormat,
+	                                          const prim_size_t* WINPR_RESTRICT roi);
+typedef pstatus_t (*fn_NV12CombineToYUV444_t)(avc444_frame_type type,
+	                                          const BYTE* WINPR_RESTRICT pSrc[2],
+	                                          const UINT32 srcStep[2], UINT32 nWidth,
+	                                          UINT32 nHeight, BYTE* WINPR_RESTRICT pDst[3],
+	                                          const UINT32 dstStep[3],
+	                                          const RECTANGLE_16* WINPR_RESTRICT roi);
 typedef pstatus_t (*fn_andC_32u_t)(const UINT32* WINPR_RESTRICT pSrc, UINT32 val,
 	                               UINT32* WINPR_RESTRICT pDst, INT32 len);
 typedef pstatus_t (*fn_orC_32u_t)(const UINT32* WINPR_RESTRICT pSrc, UINT32 val,
@@ -308,6 +323,15 @@ typedef struct
 	 *  @version since 3.33.0
 	 */
 	WINPR_ATTR_NODISCARD fn_YUV444ToRGB_8u_P3AC4R_t I444ToRGB_8u;
+	/** \brief Convert an NV12 picture (Y plane, then one plane of interleaved U/V pairs, as
+	 *  hardware decoders output it) to RGB, as YUV420ToRGB_8u_P3AC4R does for I420.
+	 *  @since version 3.35.0
+	 */
+	WINPR_ATTR_NODISCARD fn_NV12ToRGB_8u_P2AC4R_t NV12ToRGB_8u_P2AC4R;
+	/** \brief YUV420CombineToYUV444 for AVC444 main and auxiliary views decoded as NV12.
+	 *  @since version 3.35.0
+	 */
+	WINPR_ATTR_NODISCARD fn_NV12CombineToYUV444_t NV12CombineToYUV444;
 } primitives_t;
 
 typedef enum
