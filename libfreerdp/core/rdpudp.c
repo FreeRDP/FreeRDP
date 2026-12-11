@@ -2704,9 +2704,11 @@ static BOOL send_syn(rdpUdp* udp)
 {
 	WINPR_ASSERT(udp);
 	/* [MS-RDPEUDP] 3.1.5.1.1: zero padded to the MTU, which validates the path MTU */
+	const UINT16 mtu =
+	    ((udp->mtu >= RDPUDP_MIN_MTU) && (udp->mtu <= RDPUDP_MTU)) ? udp->mtu : RDPUDP_MTU;
 	BYTE syn[RDPUDP_MTU] = WINPR_C_ARRAY_INIT;
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
-	wStream* s = Stream_StaticInit(&sbuffer, syn, sizeof(syn));
+	wStream* s = Stream_StaticInit(&sbuffer, syn, mtu);
 	if (!s)
 		return FALSE;
 	const UINT16 version = udp->offerV3 ? RDPUDP_PROTOCOL_VERSION_3 : RDPUDP_PROTOCOL_VERSION_2;
@@ -2718,8 +2720,8 @@ static BOOL send_syn(rdpUdp* udp)
 
 	/* RDPUDP_SYNDATA_PAYLOAD */
 	Stream_Write_UINT32_BE(s, udp->initialSequence);
-	Stream_Write_UINT16_BE(s, RDPUDP_MTU); /* uUpStreamMtu */
-	Stream_Write_UINT16_BE(s, RDPUDP_MTU); /* uDownStreamMtu */
+	Stream_Write_UINT16_BE(s, mtu); /* uUpStreamMtu */
+	Stream_Write_UINT16_BE(s, mtu); /* uDownStreamMtu */
 
 	/* RDPUDP_SYNDATAEX_PAYLOAD */
 	Stream_Write_UINT16_BE(s, RDPUDP_VERSION_INFO_VALID);
@@ -2729,9 +2731,10 @@ static BOOL send_syn(rdpUdp* udp)
 
 	udp->synSent = now_ms(udp);
 	udp->synAttempts++;
-	WLog_Print(udp->log, WLOG_DEBUG, "sending SYN #%" PRIu32 " offering version 0x%04" PRIx16,
-	           udp->synAttempts, version);
-	return rdpudp_send_raw(udp, syn, sizeof(syn));
+	WLog_Print(udp->log, WLOG_DEBUG,
+	           "sending SYN #%" PRIu32 " offering version 0x%04" PRIx16 ", MTU %" PRIu16,
+	           udp->synAttempts, version, mtu);
+	return rdpudp_send_raw(udp, syn, mtu);
 }
 
 WINPR_ATTR_NODISCARD
@@ -2794,8 +2797,12 @@ static BOOL process_syn_ack(rdpUdp* udp, const BYTE* data, size_t length)
 			break;
 	}
 
-	if ((upMtu < RDPUDP_MIN_MTU) || (upMtu > RDPUDP_MTU))
+	const UINT16 maxMtu =
+	    ((udp->mtu >= RDPUDP_MIN_MTU) && (udp->mtu <= RDPUDP_MTU)) ? udp->mtu : RDPUDP_MTU;
+	if (upMtu < RDPUDP_MIN_MTU)
 		upMtu = RDPUDP_MIN_MTU;
+	else if (upMtu > maxMtu)
+		upMtu = maxMtu;
 
 	udp->mtu = upMtu;
 	udp->version = version;
@@ -3114,6 +3121,9 @@ rdpUdp* rdpudp_new(wLog* log, const BYTE* cookieHash, rdpUdpReceiveFn receive, v
 
 	if (winpr_RAND(&udp->initialSequence, sizeof(udp->initialSequence)) < 0)
 		goto fail;
+	/* Avoid UINT32_MAX (-1), which [MS-TSGU] AASYNDATA uses as an unset ISN sentinel. */
+	if (udp->initialSequence == UINT32_MAX)
+		udp->initialSequence = 1;
 
 	return udp;
 fail:
@@ -3189,6 +3199,71 @@ BOOL rdpudp_connect(rdpUdp* udp, const struct sockaddr* addr, size_t addrlen)
 	udp->state = RDPUDP_STATE_SYN_SENT;
 	udp->lastReceived = now_ms(udp);
 	return send_syn(udp);
+}
+
+BOOL rdpudp_connect_custom(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom, UINT16 maxMtu)
+{
+	WINPR_ASSERT(udp);
+	WINPR_ASSERT(send);
+
+	if (udp->state != RDPUDP_STATE_CLOSED)
+		return FALSE;
+
+	UINT16 mtu = (maxMtu == 0 || maxMtu > RDPUDP_MTU) ? RDPUDP_MTU : maxMtu;
+	if (mtu < RDPUDP_MIN_MTU)
+		mtu = RDPUDP_MIN_MTU;
+
+	udp->ownsSocket = FALSE;
+	udp->sendFn = send;
+	udp->sendCustom = sendCustom;
+	udp->mtu = mtu;
+	udp->state = RDPUDP_STATE_SYN_SENT;
+	udp->lastReceived = now_ms(udp);
+	return send_syn(udp);
+}
+
+BOOL rdpudp_attach_established(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom,
+                               UINT32 peerInitialSequence, UINT16 maxMtu)
+{
+	WINPR_ASSERT(udp);
+	WINPR_ASSERT(send);
+
+	if (udp->state != RDPUDP_STATE_CLOSED)
+		return FALSE;
+
+	UINT16 mtu = (maxMtu == 0 || maxMtu > RDPUDP_MTU) ? RDPUDP_MTU : maxMtu;
+	if (mtu < RDPUDP_MIN_MTU)
+		mtu = RDPUDP_MIN_MTU;
+
+	udp->ownsSocket = FALSE;
+	udp->sendFn = send;
+	udp->sendCustom = sendCustom;
+	udp->mtu = mtu;
+	udp->version = RDPUDP_PROTOCOL_VERSION_1;
+	udp->peerWindow = RDPUDP_RECEIVE_WINDOW;
+	udp->peerInitialSequence = peerInitialSequence;
+	udp->recvNext = seq32_add(peerInitialSequence, 1);
+	udp->recvHighest = peerInitialSequence;
+	udp->ackVectorStart = seq32_add(peerInitialSequence, 1);
+	udp->nextSource = seq32_add(udp->initialSequence, 1);
+	udp->nextCoded = seq32_add(udp->initialSequence, 1);
+	udp->sendBase = seq32_add(udp->initialSequence, 1);
+	udp->lastReceived = now_ms(udp);
+	udp->lastDelivery = udp->lastReceived;
+	udp->ackPending = TRUE;
+	udp->state = RDPUDP_STATE_ESTABLISHED;
+
+	WLog_Print(udp->log, WLOG_INFO,
+	           "RDP-UDP connected via RD Gateway, protocol version 0x%04" PRIx16 ", MTU %" PRIu16
+	           " (sendISN=0x%08" PRIx32 ", recvISN=0x%08" PRIx32 ")",
+	           udp->version, mtu, udp->initialSequence, peerInitialSequence);
+	return rdpudp_send_ack(udp);
+}
+
+UINT32 rdpudp_get_initial_sequence(const rdpUdp* udp)
+{
+	WINPR_ASSERT(udp);
+	return udp->initialSequence;
 }
 
 /* [MS-RDPEUDP] 3.1.5.1.3: The SYN+ACK is a SYN that acknowledges the client's
@@ -3353,7 +3428,7 @@ BOOL rdpudp_receive(rdpUdp* udp, BYTE* data, size_t length)
 	WINPR_ASSERT(udp);
 	WINPR_ASSERT(data); /* process_datagram requires a buffer even for empty datagrams */
 
-	if (udp->state != RDPUDP_STATE_ESTABLISHED)
+	if ((udp->state != RDPUDP_STATE_ESTABLISHED) && (udp->state != RDPUDP_STATE_SYN_SENT))
 		return FALSE;
 	if (!process_datagram(udp, data, length))
 	{
@@ -3362,13 +3437,18 @@ BOOL rdpudp_receive(rdpUdp* udp, BYTE* data, size_t length)
 	}
 	if (udp->state == RDPUDP_STATE_FAILED)
 		return FALSE;
-	if (!v3_ack_if_due(udp))
-		return FALSE;
-	if (!ack_when_due(udp))
-		return FALSE;
+	if (udp->state == RDPUDP_STATE_ESTABLISHED)
+	{
+		if (!v3_ack_if_due(udp))
+			return FALSE;
+		if (!ack_when_due(udp))
+			return FALSE;
+	}
 	if (!run_timers(udp))
 		return FALSE;
-	return flush_send_queue(udp);
+	if (udp->state == RDPUDP_STATE_ESTABLISHED)
+		return flush_send_queue(udp);
+	return TRUE;
 }
 
 SOCKET rdpudp_get_socket(const rdpUdp* udp)
