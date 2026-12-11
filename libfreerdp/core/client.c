@@ -94,13 +94,14 @@ static void channel_clear_bridge(CHANNEL_OPEN_DATA* pChannelOpenData)
 	WINPR_ASSERT(pChannelOpenData);
 	WINPR_ASSERT(pChannelOpenData->channels);
 
-	EnterCriticalSection(&pChannelOpenData->dataLock);
+	/* the order everywhere else: channelsLock, then dataLock */
 	EnterCriticalSection(&pChannelOpenData->channels->channelsLock);
+	EnterCriticalSection(&pChannelOpenData->dataLock);
 	struct rdp_channel_bridge* old = pChannelOpenData->bridge;
 	pChannelOpenData->bridge = nullptr;
 	pChannelOpenData->tunneled = FALSE;
-	LeaveCriticalSection(&pChannelOpenData->channels->channelsLock);
 	LeaveCriticalSection(&pChannelOpenData->dataLock);
+	LeaveCriticalSection(&pChannelOpenData->channels->channelsLock);
 	channel_bridge_unref(old);
 }
 
@@ -689,8 +690,8 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 
 	/* the core handles "conctrl" itself, also when a dynamic channel carries it */
 	if (fromBridge && conctrl_handles_channel(instance->context->rdp->conctrl, channelId))
-		return conctrl_recv_data(instance->context->rdp->conctrl, data.pcb, dataSize, flags,
-		                         totalSize);
+		return conctrl_recv_bridged(instance->context->rdp->conctrl, data.pcb, dataSize, flags,
+		                            totalSize);
 
 	EnterCriticalSection(&channels->channelsLock);
 	rdpMcsChannel* channel = nullptr;

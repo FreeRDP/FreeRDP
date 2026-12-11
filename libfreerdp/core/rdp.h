@@ -382,7 +382,7 @@ FREERDP_LOCAL size_t rdp_get_event_handles(rdpRdp* rdp, HANDLE* handles, uint32_
 typedef BOOL (*rdp_deferred_fn)(rdpRdp* rdp, BYTE type, wStream* s);
 
 /* Hands s (taken over, also on failure) to fn on the connection's thread: the next
- * rdp_check_fds() runs it. Any thread. */
+ * rdp_check_fds() runs it. Any thread. The buffer is wiped before it is freed. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdp_defer(rdpRdp* rdp, rdp_deferred_fn fn, BYTE type, wStream* s);
 

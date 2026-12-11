@@ -69,18 +69,25 @@ FREERDP_LOCAL BOOL conctrl_start(rdpConctrl* conctrl);
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_handles_channel(const rdpConctrl* conctrl, UINT16 channelId);
 
-/* Handles one "conctrl" channel PDU. Once conctrl_start() has run, the core keeps the channel
- * for the whole session: the static channel add-in is connected too late for the exchange.
- * s is positioned after the MCS header, length is what rdp_read_header() returned. */
+/* Handles one "conctrl" channel PDU from the static channel, on the connection's thread. Once
+ * conctrl_start() has run, the core keeps the channel for the whole session: the static channel
+ * add-in is connected too late for the exchange. s is positioned after the MCS header, length is
+ * what rdp_read_header() returned. A PDU that cannot be read is logged and skipped; FALSE only if
+ * the data cannot be decrypted or memory runs out. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length);
 
-/* One chunk of a "conctrl" message, with the Channel PDU Header's flags and total length: from
- * conctrl_recv(), or from the dynamic channel that carries "conctrl" ([MS-RDPEDYC] 3.1.5.4).
- * Any thread. */
+/* One chunk of a "conctrl" message from the dynamic channel that carries "conctrl"
+ * ([MS-RDPEDYC] 3.1.5.4), with the Channel PDU Header's flags and total length. drdynvc's thread:
+ * a complete message is handled on the connection's thread (rdp_defer). FALSE only if memory
+ * runs out. */
 WINPR_ATTR_NODISCARD
-FREERDP_LOCAL BOOL conctrl_recv_data(rdpConctrl* conctrl, const BYTE* data, size_t length,
-                                     UINT32 flags, size_t totalLength);
+FREERDP_LOCAL BOOL conctrl_recv_bridged(rdpConctrl* conctrl, const BYTE* data, size_t length,
+                                        UINT32 flags, size_t totalLength);
+
+/* TRUE while a dynamic channel carries "conctrl" ([MS-RDPEDYC] 3.1.5.4). */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL conctrl_bridged(const rdpConctrl* conctrl);
 
 /* TRUE once we agreed to the host's request to shut the main channel down (0x03): the gateway
  * then closes the TCP connection, and the session goes on over UDP. */

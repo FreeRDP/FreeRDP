@@ -114,6 +114,14 @@ FREERDP_LOCAL void transport_stage_gateway_redirect(rdpTransport* transport, rdp
 /** Whether the next transport_connect will reuse a staged gateway. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL transport_has_gateway_redirect(const rdpTransport* transport);
+/* The server is about to close the connection (the answer to the "conctrl" channel's 0x03):
+ * a read that finds it closed then logs at debug level and sets no error, and rdp_check_fds()
+ * decides whether the session goes on. transport_connect() clears it. */
+FREERDP_LOCAL void transport_set_close_expected(rdpTransport* transport, BOOL expected);
+
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL transport_is_close_expected(const rdpTransport* transport);
+
 /* The server shut the main channel down (the "conctrl" channel's 0x03/0x04 exchange) and then
  * closed the connection: the session goes on over a multitransport tunnel. Closes the
  * connection; from then on nothing is read from it, and writes are dropped. A new connection

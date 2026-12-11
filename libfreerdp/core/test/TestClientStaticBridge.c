@@ -125,6 +125,19 @@ int TestClientStaticBridge(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* a
 	    (state.deliveries != 3))
 		goto out;
 
+	/* A bridge that is still up when the connection ends is freed with it. */
+	if (!freerdp_channels_set_static_bridge(context->instance, "test", test_bridge_send,
+	                                        test_bridge_free, &state) ||
+	    !freerdp_channels_is_bridged(channels, "test"))
+		goto out;
+	channels->connected = TRUE;
+	(void)freerdp_channels_disconnect(channels, context->instance);
+	if ((state.bridgeFrees != 2) || freerdp_channels_is_bridged(channels, "test") ||
+	    !freerdp_channels_data(context->instance, TEST_CHANNEL_ID, data, sizeof(data),
+	                           CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST, sizeof(data)) ||
+	    (state.deliveries != 4))
+		goto out;
+
 	rc = 0;
 out:
 	freerdp_client_context_free(context);
