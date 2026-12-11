@@ -85,6 +85,24 @@ static bool rdpewa_fido_uv_failed(int result)
 	return (result == FIDO_ERR_UV_BLOCKED) || (result == FIDO_ERR_UV_INVALID);
 }
 
+/**
+ * Decide whether to use the authenticator's built-in user verification (e.g. a fingerprint
+ * sensor) instead of asking for the PIN.
+ *
+ * Windows does not put "uv" in the CTAP options it forwards, so the request alone would make us
+ * fall back to a PIN prompt for every PIN-protected key. When a PIN would be asked for anyway
+ * (needPin) and the request did not explicitly disable user verification, prefer built-in UV;
+ * the caller still falls back to the PIN if built-in UV fails or is blocked.
+ */
+static bool rdpewa_fido_prefer_uv(fido_dev_t* dev, bool uv, bool uvSet, bool needPin)
+{
+	if (!fido_dev_has_uv(dev))
+		return false;
+	if (uv)
+		return true;
+	return !uvSet && needPin && fido_dev_has_pin(dev);
+}
+
 WINPR_ATTR_MALLOC(Stream_Free, 1)
 static wStream* rdpewa_fido_error_response(int r, const RDPEWA_DEVICE_INFO* devInfo)
 {
@@ -328,6 +346,7 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 	fido_cred_t* cred = nullptr;
 	wStream* ret = nullptr;
 	bool uv = false;
+	bool uvSet = false;
 
 	WINPR_ASSERT(ctapData);
 
@@ -542,6 +561,7 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 						else if (okl == 2 && memcmp(ok, "uv", 2) == 0)
 						{
 							uv = cbor_get_bool(oPairs[j].value);
+							uvSet = true;
 							fido_cred_set_uv(cred, uv ? FIDO_OPT_TRUE : FIDO_OPT_FALSE);
 						}
 					}
@@ -613,7 +633,12 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 
 	{
 		char* pin = nullptr;
-		const bool useUv = uv && fido_dev_has_uv(dev);
+		const bool useUv = rdpewa_fido_prefer_uv(dev, uv, uvSet, true);
+		if (useUv && !uv)
+		{
+			WLog_DBG(TAG, "using built-in user verification instead of the PIN");
+			fido_cred_set_uv(cred, FIDO_OPT_TRUE);
+		}
 		if (fido_dev_has_pin(dev) && !useUv && !rdpewa_fido_get_pin(context, &pin))
 		{
 			ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
@@ -778,6 +803,7 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 	fido_assert_t* assert = nullptr;
 	wStream* ret = nullptr;
 	bool uv = false;
+	bool uvSet = false;
 	bool up = true;
 
 	WINPR_ASSERT(ctapData);
@@ -883,6 +909,7 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 						else if (okl == 2 && memcmp(ok, "uv", 2) == 0)
 						{
 							uv = cbor_get_bool(oPairs[j].value);
+							uvSet = true;
 							fido_assert_set_uv(assert, uv ? FIDO_OPT_TRUE : FIDO_OPT_FALSE);
 						}
 					}
@@ -953,7 +980,12 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 
 	{
 		char* pin = nullptr;
-		const bool useUv = uv && fido_dev_has_uv(dev);
+		const bool useUv = rdpewa_fido_prefer_uv(dev, uv, uvSet, up);
+		if (useUv && !uv)
+		{
+			WLog_DBG(TAG, "using built-in user verification instead of the PIN");
+			fido_assert_set_uv(assert, FIDO_OPT_TRUE);
+		}
 		/* A request without user presence is a silent probe, such as the browser checking the
 		 * exclude list before a registration: the key answers it without a PIN. */
 		if (up && fido_dev_has_pin(dev) && !useUv && !rdpewa_fido_get_pin(context, &pin))
