@@ -1040,6 +1040,179 @@ static BOOL colordiff(UINT32 format, UINT32 a, UINT32 b)
 	return !(!diff(aa, ba) || !diff(ar, br) || !diff(ag, bg) || !diff(ab, bb));
 }
 
+static PROGRESSIVE_SURFACE_CONTEXT* test_get_surface(PROGRESSIVE_CONTEXT* progressive,
+                                                     UINT16 surfaceId)
+{
+	/* same key as progressive_get_surface_data */
+	void* key = (void*)(((ULONG_PTR)surfaceId) + 1);
+	return HashTable_GetItemValue(progressive->SurfaceContexts, key);
+}
+
+static BOOL test_check_tile_cache_size(const PROGRESSIVE_SURFACE_CONTEXT* surface, UINT32 gridSize,
+                                       size_t tilesSize, size_t pass)
+{
+	if (surface->gridSize != gridSize)
+	{
+		printf("pass %" PRIuz ": tile cache grew, gridSize %" PRIu32 " -> %" PRIu32 "\n", pass,
+		       gridSize, surface->gridSize);
+		return FALSE;
+	}
+	if (surface->tilesSize != tilesSize)
+	{
+		printf("pass %" PRIuz ": tile cache grew, tilesSize %" PRIuz " -> %" PRIuz "\n", pass,
+		       tilesSize, surface->tilesSize);
+		return FALSE;
+	}
+	if (surface->numUpdatedTiles > gridSize)
+	{
+		printf("pass %" PRIuz ": numUpdatedTiles %" PRIu32 " exceeds gridSize %" PRIu32 "\n", pass,
+		       surface->numUpdatedTiles, gridSize);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL test_check_updated_tiles(const PROGRESSIVE_SURFACE_CONTEXT* surface, size_t pass)
+{
+	/* every tile must be listed at most once and be marked dirty while listed */
+	for (UINT32 i = 0; i < surface->numUpdatedTiles; i++)
+	{
+		const UINT32 index = surface->updatedTileIndices[i];
+		if (index >= surface->tilesSize)
+		{
+			printf("pass %" PRIuz ": updated tile index %" PRIu32 " out of range\n", pass, index);
+			return FALSE;
+		}
+		if (!surface->tiles[index]->dirty)
+		{
+			printf("pass %" PRIuz ": listed tile %" PRIu32 " is not marked dirty\n", pass, index);
+			return FALSE;
+		}
+		for (UINT32 j = i + 1; j < surface->numUpdatedTiles; j++)
+		{
+			if (surface->updatedTileIndices[j] == index)
+			{
+				printf("pass %" PRIuz ": tile %" PRIu32 " listed twice\n", pass, index);
+				return FALSE;
+			}
+		}
+	}
+	return TRUE;
+}
+
+/**
+ * Decode the same progressive update repeatedly within a single RDPGFX frame (constant frameId).
+ * Every update touches the same tiles, so the list of updated tiles must not grow beyond the
+ * tile grid and the tile cache must never be reallocated.
+ * A new frameId must reset the list to the tiles of the latest update only.
+ */
+static BOOL test_tile_cache_bounds(void)
+{
+	BOOL res = FALSE;
+	const UINT32 width = 256;
+	const UINT32 height = 128;
+	const UINT32 stride = width * 4;
+	const UINT32 format = PIXEL_FORMAT_BGRX32;
+	const UINT32 expectedTiles = (width / 64) * (height / 64);
+	const UINT16 surfaceId = 23;
+	const size_t passes = 64;
+
+	BYTE* srcData = calloc(height, stride);
+	BYTE* dstData = calloc(height, stride);
+	BYTE* encoded = nullptr;
+	UINT32 encodedSize = 0;
+	PROGRESSIVE_CONTEXT* enc = progressive_context_new(TRUE);
+	PROGRESSIVE_CONTEXT* dec = progressive_context_new(FALSE);
+
+	if (!srcData || !dstData || !enc || !dec)
+		goto fail;
+
+	for (UINT32 y = 0; y < height; y++)
+	{
+		for (UINT32 x = 0; x < width; x++)
+		{
+			const UINT32 color = FreeRDPGetColor(format, (BYTE)x, (BYTE)y, (BYTE)(x ^ y), 0xFF);
+			if (!FreeRDPWriteColor(&srcData[y * stride + x * 4], format, color))
+				goto fail;
+		}
+	}
+
+	if (progressive_compress(enc, srcData, stride * height, format, width, height, stride, nullptr,
+	                         &encoded, &encodedSize) < 0)
+		goto fail;
+
+	if (progressive_create_surface_context(dec, surfaceId, width, height) < 0)
+		goto fail;
+
+	PROGRESSIVE_SURFACE_CONTEXT* surface = test_get_surface(dec, surfaceId);
+	if (!surface)
+		goto fail;
+
+	const UINT32 gridSize = surface->gridSize;
+	const size_t tilesSize = surface->tilesSize;
+
+	/* same frame: the update is repeated, tiles must be listed only once */
+	for (size_t pass = 0; pass < passes; pass++)
+	{
+		if (progressive_decompress(dec, encoded, encodedSize, dstData, format, stride, 0, 0,
+		                           nullptr, surfaceId, 1) < 0)
+		{
+			printf("pass %" PRIuz ": progressive_decompress failed\n", pass);
+			goto fail;
+		}
+		if (!test_check_tile_cache_size(surface, gridSize, tilesSize, pass))
+			goto fail;
+		if (surface->numUpdatedTiles != expectedTiles)
+		{
+			printf("pass %" PRIuz ": expected %" PRIu32 " updated tiles, got %" PRIu32 "\n", pass,
+			       expectedTiles, surface->numUpdatedTiles);
+			goto fail;
+		}
+	}
+	if (!test_check_updated_tiles(surface, passes))
+		goto fail;
+
+	/* new frame: list must be reset and only contain the tiles of this update */
+	if (progressive_decompress(dec, encoded, encodedSize, dstData, format, stride, 0, 0, nullptr,
+	                           surfaceId, 2) < 0)
+		goto fail;
+	if (!test_check_tile_cache_size(surface, gridSize, tilesSize, passes))
+		goto fail;
+	if (!test_check_updated_tiles(surface, passes))
+		goto fail;
+	if (surface->numUpdatedTiles != expectedTiles)
+	{
+		printf("new frame: expected %" PRIu32 " updated tiles, got %" PRIu32 "\n", expectedTiles,
+		       surface->numUpdatedTiles);
+		goto fail;
+	}
+
+	/* the repeated decodes must still produce the source image */
+	for (UINT32 y = 0; y < height; y++)
+	{
+		for (UINT32 x = 0; x < width; x++)
+		{
+			const DWORD a = FreeRDPReadColor(&srcData[y * stride + x * 4], format);
+			const DWORD b = FreeRDPReadColor(&dstData[y * stride + x * 4], format);
+			if (!colordiff(format, a, b))
+			{
+				printf("[%" PRIu32 ":%" PRIu32 "] %08" PRIX32 " != %08" PRIX32 "\n", x, y, a, b);
+				goto fail;
+			}
+		}
+	}
+
+	res = TRUE;
+fail:
+	if (!res)
+		printf("%s failed\n", __func__);
+	progressive_context_free(enc);
+	progressive_context_free(dec);
+	free(srcData);
+	free(dstData);
+	return res;
+}
+
 static BOOL test_encode_decode(const char* path)
 {
 	BOOL res = FALSE;
@@ -1482,6 +1655,9 @@ int TestFreeRDPCodecProgressive(int argc, char* argv[])
 	SYSTEMTIME systemTime;
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+
+	if (!test_tile_cache_bounds())
+		return -1;
 
 	GetSystemTime(&systemTime);
 	(void)sprintf_s(name, sizeof(name),

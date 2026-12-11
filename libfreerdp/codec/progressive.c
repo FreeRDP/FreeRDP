@@ -2373,6 +2373,31 @@ static inline SSIZE_T progressive_parse_block(PROGRESSIVE_CONTEXT* WINPR_RESTRIC
 	return rc;
 }
 
+/**
+ * [MS-RDPEGFX] 2.2.4.2.1.5: RFX_PROGRESSIVE_REGION entries of the same frame can share tiles,
+ * where the frame is bracketed by RDPGFX_START_FRAME_PDU / RDPGFX_END_FRAME_PDU and may span
+ * multiple RDPGFX_WIRE_TO_SURFACE_PDU_2. The list of updated tiles therefore lives for one
+ * RDPGFX frame. A tile is marked dirty while it is on the list, so it is listed only once.
+ */
+static void
+progressive_surface_clear_updated_tiles(PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT surface)
+{
+	WINPR_ASSERT(surface);
+
+	for (UINT32 i = 0; i < surface->numUpdatedTiles; i++)
+	{
+		WINPR_ASSERT(surface->updatedTileIndices);
+		const UINT32 index = surface->updatedTileIndices[i];
+
+		WINPR_ASSERT(index < surface->tilesSize);
+		RFX_PROGRESSIVE_TILE* tile = surface->tiles[index];
+		if (tile)
+			tile->dirty = FALSE;
+	}
+
+	surface->numUpdatedTiles = 0;
+}
+
 WINPR_ATTR_NODISCARD
 static inline BOOL update_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
                                 PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT surface,
@@ -2473,7 +2498,6 @@ static inline BOOL update_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
 				goto loop_end;
 		}
 
-		tile->dirty = FALSE;
 		success = TRUE;
 
 	loop_end:
@@ -2513,7 +2537,7 @@ INT32 progressive_decompress(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
 	if (surface->frameId != frameId)
 	{
 		surface->frameId = frameId;
-		surface->numUpdatedTiles = 0;
+		progressive_surface_clear_updated_tiles(surface);
 	}
 
 	wStream ss = WINPR_C_ARRAY_INIT;
