@@ -48,6 +48,7 @@
 #include <freerdp/channels/remdesk.h>
 #include <freerdp/channels/rdpsnd.h>
 #include <freerdp/channels/disp.h>
+#include <freerdp/channels/rdpemsc.h>
 #include <freerdp/crypto/crypto.h>
 #include <freerdp/locale/keyboard.h>
 #include <freerdp/utils/passphrase.h>
@@ -6772,6 +6773,10 @@ BOOL freerdp_client_load_addins(rdpChannels* channels, rdpSettings* settings)
 #endif
 #ifdef CHANNEL_RDPEWA_CLIENT
 		{ FreeRDP_RedirectWebAuthN, RDPEWA_CHANNEL_NAME, nullptr },
+#endif
+#ifdef CHANNEL_RDPEMSC_CLIENT
+		/* the pointer on a dynamic channel, which can then move to a multitransport tunnel */
+		{ FreeRDP_SupportMultitransportUdp, RDPEMSC_CHANNEL_NAME, nullptr },
 #endif
 	};
 

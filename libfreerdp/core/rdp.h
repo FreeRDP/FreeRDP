@@ -24,6 +24,7 @@
 #include <winpr/json.h>
 #include <winpr/stream.h>
 #include <winpr/crypto.h>
+#include <winpr/collections.h>
 
 #include <freerdp/config.h>
 #include <freerdp/api.h>
@@ -166,6 +167,10 @@ struct rdp_rdp
 	rdpAutoDetect* autodetect;
 	rdpHeartbeat* heartbeat;
 	rdpMultitransport* multitransport;
+	/* a dynamic channel ([MS-RDPEMSC]) carries the pointer, see freerdp_pointer_set_channel */
+	volatile LONG pointerChannel;
+	/* work that channel threads hand to the connection's thread, see rdp_defer */
+	wQueue* deferred;
 	WINPR_RC4_CTX* rc4_decrypt_key;
 	UINT32 decrypt_use_count;
 	UINT32 decrypt_checksum_use_count;
@@ -369,5 +374,17 @@ FREERDP_LOCAL void rdp_log_build_warnings(rdpRdp* rdp);
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL size_t rdp_get_event_handles(rdpRdp* rdp, HANDLE* handles, uint32_t count);
+
+/* Handles data that a channel thread received on the connection's thread. Called with the data
+ * from rdp_defer(); type is the caller's own. A failure is logged, the session goes on. */
+typedef BOOL (*rdp_deferred_fn)(rdpRdp* rdp, BYTE type, wStream* s);
+
+/* Hands s (taken over, also on failure) to fn on the connection's thread: the next
+ * rdp_check_fds() runs it. Any thread. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdp_defer(rdpRdp* rdp, rdp_deferred_fn fn, BYTE type, wStream* s);
+
+/* Runs what rdp_defer() queued, in order. The connection's thread. */
+FREERDP_LOCAL void rdp_run_deferred(rdpRdp* rdp);
 
 #endif /* FREERDP_LIB_CORE_RDP_H */

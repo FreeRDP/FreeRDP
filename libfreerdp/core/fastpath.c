@@ -345,6 +345,69 @@ static BOOL fastpath_recv_update_common(rdpUpdate* update, wStream* s)
 }
 
 WINPR_ATTR_NODISCARD
+static int fastpath_recv_update(rdpFastPath* fastpath, BYTE updateCode, wStream* s);
+
+/* The update, handed over to the connection's thread: the main channel's pointer updates are
+ * handled there too, so the two never meet in the pointer cache. */
+WINPR_ATTR_NODISCARD
+static BOOL fastpath_pointer_deferred(rdpRdp* rdp, BYTE updateType, wStream* s)
+{
+	WINPR_ASSERT(rdp);
+	WINPR_ASSERT(s);
+	/* fastpath_recv_update takes the data up to the position */
+	return fastpath_recv_update(rdp->fastpath, updateType, s) >= 0;
+}
+
+/* [MS-RDPEMSC] 2.2.2.3: the Mouse Cursor channel's updates use the fast-path update codes and
+ * bodies ([MS-RDPBCGR] 2.2.9.1.2.1.5 to 2.2.9.1.2.1.11). They come on a channel thread and are
+ * handled on the connection's thread. */
+BOOL freerdp_pointer_update_from_channel(rdpContext* context, BYTE updateType, const BYTE* data,
+                                         size_t length)
+{
+	if (!context || !context->rdp || !context->update || (!data && (length > 0)))
+		return FALSE;
+
+	switch (updateType)
+	{
+		case FASTPATH_UPDATETYPE_PTR_NULL:
+		case FASTPATH_UPDATETYPE_PTR_DEFAULT:
+		case FASTPATH_UPDATETYPE_PTR_POSITION:
+		case FASTPATH_UPDATETYPE_CACHED:
+		case FASTPATH_UPDATETYPE_POINTER:
+		case FASTPATH_UPDATETYPE_LARGE_POINTER:
+			break;
+		default:
+			WLog_WARN(FTAG, "pointer update type 0x%02" PRIx8 " on a channel, ignored", updateType);
+			return TRUE;
+	}
+
+	/* never empty: Stream_New takes no size of 0 */
+	wStream* s = Stream_New(nullptr, (length > 0) ? length : 1);
+	if (!s)
+		return FALSE;
+	if (length > 0)
+		Stream_Write(s, data, length);
+	return rdp_defer(context->rdp, fastpath_pointer_deferred, updateType, s);
+}
+
+void freerdp_pointer_set_channel(rdpContext* context, BOOL active)
+{
+	if (!context || !context->rdp)
+		return;
+	const LONG old = InterlockedExchange(&context->rdp->pointerChannel, active ? 1 : 0);
+	if ((old != 0) != (active != 0))
+		WLog_INFO(FTAG, "pointer updates now come %s",
+		          active ? "on a dynamic channel" : "on the main channel");
+}
+
+BOOL freerdp_pointer_has_channel(rdpContext* context)
+{
+	if (!context || !context->rdp)
+		return FALSE;
+	return InterlockedCompareExchange(&context->rdp->pointerChannel, 0, 0) != 0;
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL fastpath_recv_update_synchronize(WINPR_ATTR_UNUSED rdpFastPath* fastpath, wStream* s)
 {
 	/* server 2008 can send invalid synchronize packet with missing padding,

@@ -36,7 +36,10 @@ static int runInstance(int argc, char* argv[], freerdp** inst, DWORD timeout)
 	context->instance->VerifyChangedCertificateEx = nullptr;
 
 	if (!freerdp_settings_set_bool(context->settings, FreeRDP_DeactivateClientDecoding, TRUE))
-		return FALSE;
+	{
+		rc = 0;
+		goto finish;
+	}
 
 	if (freerdp_client_settings_parse_command_line(context->settings, argc, argv, FALSE) < 0)
 		goto finish;

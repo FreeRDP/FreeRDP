@@ -31,6 +31,7 @@ if(BUILD_TESTING_INTERNAL)
     TestRemoteShadow.c
     TestTcp.c
     TestWebsocket.c
+    TestDvcPointer.c
   )
   if(WITH_RDPEUDP)
     list(APPEND TESTS TestRdpUdp.c TestClientStaticBridge.c)
