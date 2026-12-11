@@ -22,7 +22,7 @@
 /* Largest FILECONTENTS_RANGE reply the server builds for one request.
  * Matches WIN32_STREAM_CHUNK_MAX, the largest read the FreeRDP Windows
  * client stream issues (client/common/client_cliprdr_file_win32.c). */
-#define WIN_SHADOW_CLIP_RANGE_MAX (16u * 1024u * 1024u)
+#define WIN_SHADOW_CLIP_RANGE_MAX (16ull * 1024ull * 1024ull)
 
 /* The length of a FILECONTENTS_RANGE reply for a file announced with
  * fileSize bytes. cbRequested comes from the peer, so the reply never
