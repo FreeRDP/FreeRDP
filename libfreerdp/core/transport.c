@@ -97,6 +97,9 @@ struct rdp_transport
 	HANDLE ioEvent;
 	BOOL useIoEvent;
 	BOOL earlyUserAuth;
+	/* The server shut the main channel down and the connection is closed: the session goes on
+	 * over a multitransport tunnel, see transport_release. */
+	volatile LONG released; /* see transport_release, Interlocked */
 };
 
 typedef struct
@@ -648,6 +651,10 @@ BOOL transport_connect(rdpTransport* transport, const char* hostname, UINT16 por
 	}
 
 	BOOL rpcFallback = !settings->GatewayHttpTransport;
+	{
+		const LONG wasReleased = InterlockedExchange(&transport->released, 0);
+		WINPR_UNUSED(wasReleased);
+	}
 
 	if (transport->GatewayEnabled)
 	{
@@ -1264,6 +1271,14 @@ int transport_write(rdpTransport* transport, wStream* s)
 	if (!transport)
 		return -1;
 
+	if (transport_is_released(transport))
+	{
+		WLog_Print(transport->log, WLOG_DEBUG,
+		           "the main connection is closed, %" PRIuz " bytes not sent",
+		           s ? Stream_GetPosition(s) : 0);
+		return 0;
+	}
+
 	return IFCALLRESULT(-1, transport->io.WritePdu, transport, s);
 }
 
@@ -1289,6 +1304,13 @@ static int transport_default_write(rdpTransport* transport, wStream* s)
 	    freerdp_settings_get_uint32(context->settings, FreeRDP_TcpAckTimeout);
 
 	EnterCriticalSection(&(transport->WriteLock));
+	if (transport_is_released(transport))
+	{
+		/* let go while this write waited for the lock, see transport_release */
+		LeaveCriticalSection(&(transport->WriteLock));
+		status = 0;
+		goto fail;
+	}
 	if (!transport->frontBio)
 		goto out_cleanup;
 
@@ -1861,6 +1883,34 @@ BOOL transport_has_gateway_redirect(const rdpTransport* transport)
 {
 	return transport && transport->gatewayRedirectPending &&
 	       gateway_redirect_matches(transport->gateway, transport->context->settings);
+}
+
+void transport_release(rdpTransport* transport)
+{
+	WINPR_ASSERT(transport);
+	/* Set before the disconnect, under the write lock: a write waiting for the lock then drops
+	 * its data instead of finding the connection gone and reporting a transport failure. */
+	EnterCriticalSection(&(transport->WriteLock));
+	const LONG wasReleased = InterlockedExchange(&transport->released, 1);
+	LeaveCriticalSection(&(transport->WriteLock));
+	if (wasReleased)
+		return;
+
+	(void)transport_disconnect(transport);
+	transport->haveMoreBytesToRead = FALSE;
+	(void)ResetEvent(transport->rereadEvent);
+
+	rdpContext* context = transport_get_context(transport);
+	if (freerdp_get_last_error(context) == FREERDP_ERROR_CONNECT_TRANSPORT_FAILED)
+		freerdp_set_last_error_log(context, FREERDP_ERROR_SUCCESS);
+}
+
+BOOL transport_is_released(const rdpTransport* transport)
+{
+	if (!transport)
+		return FALSE;
+	return InterlockedCompareExchange(
+	           WINPR_CAST_CONST_PTR_AWAY(&transport->released, volatile LONG*), 0, 0) != 0;
 }
 
 BOOL transport_disconnect(rdpTransport* transport)

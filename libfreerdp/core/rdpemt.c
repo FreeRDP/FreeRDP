@@ -65,6 +65,11 @@
 /* Time allowed from the first SYN until the server accepts the tunnel. */
 #define RDPEMT_SETUP_TIMEOUT_MS 20000
 
+/* The same over ICE, from the request on. An Azure Virtual Desktop host can take its time with
+ * the Tunnel Create Response: 45 s for Windows App once, more than 18 s for FreeRDP. Until the
+ * tunnel is up the session carries on over TCP, so waiting costs nothing. */
+#define RDPEMT_ICE_SETUP_TIMEOUT_MS 60000
+
 /* Server: timeout for client to prove cookie after offer. Short timeout prevents resource
  * exhaustion (flow, thread, memory) from pending tunnels. */
 #define RDPEMT_SERVER_SETUP_TIMEOUT_MS 7000
@@ -126,6 +131,10 @@ struct rdp_emt
 	char* tlsCiphers;
 
 	rdpUdp* udp;
+	/* Client: the path comes from ICE (see rdpemt_start_ice()) instead of a socket of udp */
+	rdpIce* ice;
+	BOOL iceStarted;
+	BOOL candidatesSent;
 	SSL_CTX* ctx;
 	SSL* ssl;
 	BIO* rbio;
@@ -727,8 +736,9 @@ static BOOL emt_process_pdus(rdpEmt* emt)
 				if (!emt->ready)
 				{
 					WLog_Print(emt->log, WLOG_INFO,
-					           "UDP multitransport tunnel ready (RDP-UDP version 0x%04" PRIx16 ")",
-					           rdpudp_get_version(emt->udp));
+					           "UDP multitransport tunnel ready (RDP-UDP version 0x%04" PRIx16
+					           "), %" PRIu64 " ms after the start",
+					           rdpudp_get_version(emt->udp), GetTickCount64() - emt->started);
 					emt->ready = TRUE;
 					emt->callback(emt->custom, emt, RDPEMT_EVENT_READY, nullptr, 0);
 				}
@@ -1142,7 +1152,86 @@ static BOOL emt_setup_timed_out(const rdpEmt* emt)
 	WINPR_ASSERT(emt);
 	if (emt->server)
 		return rdpudp_get_time(emt->udp) - emt->started > RDPEMT_SERVER_SETUP_TIMEOUT_MS;
-	return GetTickCount64() - emt->started > RDPEMT_SETUP_TIMEOUT_MS;
+	return GetTickCount64() - emt->started >
+	       (emt->ice ? RDPEMT_ICE_SETUP_TIMEOUT_MS : RDPEMT_SETUP_TIMEOUT_MS);
+}
+
+/* ICE hands up the datagrams that came on the nominated pair. */
+WINPR_ATTR_NODISCARD
+static BOOL emt_ice_deliver(void* custom, BYTE* data, size_t length)
+{
+	rdpEmt* emt = custom;
+	WINPR_ASSERT(emt);
+	if (rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED)
+		return TRUE; /* nothing sent yet, nothing expected */
+	return rdpudp_receive(emt->udp, data, length);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL emt_ice_send(void* custom, const BYTE* data, size_t length)
+{
+	rdpEmt* emt = custom;
+	WINPR_ASSERT(emt);
+	return ice_send(emt->ice, data, length);
+}
+
+/* Client with ICE: runs the agent, hands our candidates up once gathered, and starts RDP-UDP
+ * once the host has nominated a pair. waiting is set while there is no pair yet. */
+WINPR_ATTR_NODISCARD
+static BOOL emt_poll_ice(rdpEmt* emt, BOOL* waiting)
+{
+	WINPR_ASSERT(emt);
+	WINPR_ASSERT(emt->ice);
+	WINPR_ASSERT(waiting);
+
+	if (!emt->iceStarted)
+	{
+		emt->iceStarted = TRUE;
+		if (!ice_start(emt->ice))
+		{
+			emt_fail(emt, "ICE could not start");
+			return FALSE;
+		}
+	}
+
+	if (!ice_check(emt->ice, emt_ice_deliver, emt))
+	{
+		emt_fail(emt, (rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED) ? "ICE failed"
+		                                                                  : "the ICE path failed");
+		return FALSE;
+	}
+
+	if (!emt->candidatesSent)
+	{
+		size_t length = 0;
+		const char* description = ice_get_local_description(emt->ice, &length);
+		if (description)
+		{
+			emt->candidatesSent = TRUE;
+			emt->callback(emt->custom, emt, RDPEMT_EVENT_CANDIDATES, (const BYTE*)description,
+			              length);
+		}
+	}
+
+	if (rdpudp_get_state(emt->udp) != RDPUDP_STATE_CLOSED)
+		return TRUE;
+	if (!ice_is_nominated(emt->ice))
+	{
+		*waiting = TRUE;
+		if (emt_setup_timed_out(emt))
+		{
+			emt_fail(emt, "no ICE pair in time");
+			return FALSE;
+		}
+		return TRUE;
+	}
+	WLog_Print(emt->log, WLOG_INFO, "sending the RDP-UDP SYN on the ICE pair");
+	if (!rdpudp_connect_external(emt->udp, emt_ice_send, emt))
+	{
+		emt_fail(emt, "unable to send the SYN");
+		return FALSE;
+	}
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1157,6 +1246,15 @@ static BOOL emt_poll(rdpEmt* emt)
 	if (emt->server && !emt_server_process_datagrams(emt))
 		return FALSE;
 #endif
+
+	if (emt->ice)
+	{
+		BOOL waiting = FALSE;
+		if (!emt_poll_ice(emt, &waiting))
+			return FALSE;
+		if (waiting)
+			return TRUE;
+	}
 
 	if (emt->server && (rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED))
 	{
@@ -1186,7 +1284,8 @@ static BOOL emt_poll(rdpEmt* emt)
 
 	if (!emt->ready && emt_setup_timed_out(emt))
 	{
-		emt_fail(emt, "timed out");
+		emt_fail(emt, emt->tlsStarted ? "timed out waiting for the Tunnel Create Response"
+		                              : "timed out");
 		return FALSE;
 	}
 
@@ -1211,6 +1310,13 @@ static BOOL emt_poll(rdpEmt* emt)
  * from an interrupted wait, only makes the timers run sooner. */
 static void emt_wait_readable(SOCKET sockfd, UINT32 timeout)
 {
+	/* no socket yet, or any more: nothing to wait for but the timers */
+	if (sockfd == INVALID_SOCKET)
+	{
+		Sleep((timeout < 100) ? timeout : 100);
+		return;
+	}
+
 #if !defined(_WIN32) && defined(WINPR_HAVE_POLL_H)
 	/* unlike an fd_set, poll takes any descriptor number */
 	struct pollfd pollset = WINPR_C_ARRAY_INIT;
@@ -1254,11 +1360,33 @@ static DWORD WINAPI emt_thread(LPVOID arg)
 	rdpEmt* emt = arg;
 	WINPR_ASSERT(emt);
 
+	/* ICE resolves the TURN servers' names when it starts: done here, without the lock that
+	 * the connection's thread takes to send. Nothing else uses the agent before it is up. */
+	if (emt->ice && !emt->iceStarted)
+	{
+		emt->iceStarted = TRUE;
+		if (!ice_start(emt->ice))
+		{
+			EnterCriticalSection(&emt->lock);
+			emt_fail(emt, "ICE could not start");
+			LeaveCriticalSection(&emt->lock);
+			ExitThread(0);
+			return 0;
+		}
+	}
+
 	while (!emt_stopping(emt))
 	{
 		EnterCriticalSection(&emt->lock);
-		const UINT32 timeout = rdpudp_get_timeout(emt->udp);
-		const SOCKET sockfd = rdpudp_get_socket(emt->udp);
+		UINT32 timeout = rdpudp_get_timeout(emt->udp);
+		SOCKET sockfd = rdpudp_get_socket(emt->udp);
+		if (emt->ice)
+		{
+			const UINT32 iceTimeout = ice_get_timeout(emt->ice);
+			if ((rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED) || (iceTimeout < timeout))
+				timeout = iceTimeout;
+			sockfd = ice_get_socket(emt->ice);
+		}
 		LeaveCriticalSection(&emt->lock);
 
 #if defined(WITH_RDPEUDP_SERVER)
@@ -1529,6 +1657,18 @@ BOOL rdpemt_start(rdpEmt* emt, const struct sockaddr* addr, size_t addrlen)
 	return emt->thread != nullptr;
 }
 
+BOOL rdpemt_start_ice(rdpEmt* emt, rdpIce* ice)
+{
+	WINPR_ASSERT(emt);
+	WINPR_ASSERT(ice);
+	WINPR_ASSERT(!emt->server);
+
+	emt->ice = ice;
+	emt->started = GetTickCount64();
+	emt->thread = CreateThread(nullptr, 0, emt_thread, emt, 0, nullptr);
+	return emt->thread != nullptr;
+}
+
 void rdpemt_free(rdpEmt* emt)
 {
 	if (!emt)
@@ -1561,6 +1701,7 @@ void rdpemt_free(rdpEmt* emt)
 		Queue_Free(emt->sendQueue);
 	}
 
+	ice_free(emt->ice); /* after the thread, which drives it */
 	SSL_free(emt->ssl); /* frees both BIOs */
 	SSL_CTX_free(emt->ctx);
 	X509_free(emt->cert);

@@ -37,11 +37,14 @@
 #include "utils.h"
 #include "mcs.h"
 #include "redirection.h"
+#include "conctrl.h"
 
 #include <freerdp/codec/bulk.h>
 #include <freerdp/crypto/per.h>
 #include <freerdp/log.h>
 #include <freerdp/buildflags.h>
+#include <freerdp/input.h>
+#include <freerdp/pointer.h>
 
 #define RDP_TAG FREERDP_TAG("core.rdp")
 
@@ -485,6 +488,38 @@ fail:
 	return nullptr;
 }
 
+BOOL rdp_recv_disconnect_ultimatum(rdpRdp* rdp, int reason)
+{
+	WINPR_ASSERT(rdp);
+	rdpContext* context = rdp->context;
+	WINPR_ASSERT(context);
+	context->disconnectUltimatum = reason;
+
+	if (rdp->errorInfo == ERRINFO_SUCCESS)
+	{
+		/**
+		 * Some servers like Windows Server 2008 R2 do not send the error info pdu
+		 * when the user logs off like they should. Map DisconnectProviderUltimatum
+		 * to a ERRINFO_LOGOFF_BY_USER when the errinfo code is ERRINFO_SUCCESS.
+		 */
+		UINT32 errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
+		if (reason == Disconnect_Ultimatum_provider_initiated)
+			errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
+		else if (reason == Disconnect_Ultimatum_user_requested)
+			errorInfo = ERRINFO_LOGOFF_BY_USER;
+
+		if (!rdp_set_error_info(rdp, errorInfo))
+			return FALSE;
+	}
+
+	WLog_Print(rdp->log, WLOG_DEBUG, "DisconnectProviderUltimatum: reason: %d", reason);
+	utils_abort_connect(rdp);
+	TerminateEventArgs e = WINPR_C_ARRAY_INIT;
+	EventArgsInit(&e, "freerdp");
+	e.code = 0;
+	return PubSub_OnTerminate(rdp->pubSub, context, &e) >= 0;
+}
+
 BOOL rdp_set_error_info(rdpRdp* rdp, UINT32 errorInfo)
 {
 	BOOL rc = TRUE;
@@ -622,37 +657,9 @@ BOOL rdp_read_header(rdpRdp* rdp, wStream* s, UINT16* length, UINT16* channelId)
 	if (MCSPDU == DomainMCSPDU_DisconnectProviderUltimatum)
 	{
 		int reason = 0;
-		TerminateEventArgs e = WINPR_C_ARRAY_INIT;
-
 		if (!mcs_recv_disconnect_provider_ultimatum(rdp->mcs, s, &reason))
 			return FALSE;
-
-		rdpContext* context = rdp->context;
-		WINPR_ASSERT(context);
-		context->disconnectUltimatum = reason;
-
-		if (rdp->errorInfo == ERRINFO_SUCCESS)
-		{
-			/**
-			 * Some servers like Windows Server 2008 R2 do not send the error info pdu
-			 * when the user logs off like they should. Map DisconnectProviderUltimatum
-			 * to a ERRINFO_LOGOFF_BY_USER when the errinfo code is ERRINFO_SUCCESS.
-			 */
-			UINT32 errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
-			if (reason == Disconnect_Ultimatum_provider_initiated)
-				errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
-			else if (reason == Disconnect_Ultimatum_user_requested)
-				errorInfo = ERRINFO_LOGOFF_BY_USER;
-
-			if (!rdp_set_error_info(rdp, errorInfo))
-				return FALSE;
-		}
-
-		WLog_Print(rdp->log, WLOG_DEBUG, "DisconnectProviderUltimatum: reason: %d", reason);
-		utils_abort_connect(rdp);
-		EventArgsInit(&e, "freerdp");
-		e.code = 0;
-		return PubSub_OnTerminate(rdp->pubSub, context, &e) >= 0;
+		return rdp_recv_disconnect_ultimatum(rdp, reason);
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(rdp->log, s, 5))
@@ -2041,6 +2048,22 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 	WINPR_ASSERT(rdp);
 	WINPR_ASSERT(s);
 
+	/* "conctrl" PDUs come in any state once the caps are sent, see conctrl.c */
+	{
+		UINT16 peekId = 0;
+		if (conctrl_peek_channel_id(s, &peekId) && conctrl_handles_channel(rdp->conctrl, peekId))
+		{
+			UINT16 length = 0;
+			UINT16 channelId = 0;
+			if (!rdp_read_header(rdp, s, &length, &channelId))
+				return STATE_RUN_FAILED;
+			rdp->inPackets++;
+			if (!conctrl_recv(rdp->conctrl, s, length))
+				return STATE_RUN_FAILED;
+			return STATE_RUN_SUCCESS;
+		}
+	}
+
 	switch (rdp_get_state(rdp))
 	{
 		case CONNECTION_STATE_NEGO:
@@ -2414,6 +2437,46 @@ BOOL rdp_send_error_info(rdpRdp* rdp)
 	return status;
 }
 
+/* With the main connection gone, the session needs these dynamic channels; nullptr if they are
+ * all there. A host that closes one would otherwise leave the keyboard, the mouse or the pointer
+ * dead without a word. */
+WINPR_ATTR_NODISCARD
+static const char* rdp_udp_only_channel_lost(rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	if (!freerdp_input_has_channel(rdp->context))
+		return "Core Input";
+	if (!freerdp_pointer_has_channel(rdp->context))
+		return "Mouse Cursor";
+	if (!conctrl_bridged(rdp->conctrl))
+		return "conctrl";
+	return nullptr;
+}
+
+/* The tunnel broke down. The host's reason for ending the session (0x0b on conctrl, an idle
+ * limit for one) may have come on the tunnel just before, and still be on its way through the
+ * dynamic channel thread: give it a moment, so that the client does not reconnect to a session
+ * that was ended on purpose. */
+static void rdp_wait_for_error_info(rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	if ((rdp->errorInfo != 0) || !conctrl_bridged(rdp->conctrl))
+		return;
+
+	const UINT64 start = GetTickCount64();
+	const UINT64 limit = 1000;
+	for (UINT64 now = start; (now - start) < limit; now = GetTickCount64())
+	{
+		rdp_run_deferred(rdp);
+		if (rdp->errorInfo != 0)
+			break;
+		(void)WaitForSingleObject(Queue_Event(rdp->deferred), (DWORD)(limit - (now - start)));
+	}
+	rdp_run_deferred(rdp);
+	WLog_Print(rdp->log, WLOG_DEBUG, "waited %" PRIu64 " ms for the host's reason: 0x%08" PRIx32,
+	           GetTickCount64() - start, rdp->errorInfo);
+}
+
 int rdp_check_fds(rdpRdp* rdp)
 {
 	int status = 0;
@@ -2423,7 +2486,7 @@ int rdp_check_fds(rdpRdp* rdp)
 	WINPR_ASSERT(rdp);
 	transport = rdp->transport;
 
-	/* what channel threads received for the connection's thread */
+	/* what channel threads received for the connection's thread, conctrl among it */
 	rdp_run_deferred(rdp);
 
 	tsg = transport_get_tsg(transport);
@@ -2443,7 +2506,35 @@ int rdp_check_fds(rdpRdp* rdp)
 			return 1;
 	}
 
-	status = transport_check_fds(transport);
+	/* After the host shut the main channel down, the gateway closes the connection and the
+	 * session goes on over the multitransport tunnel alone (conctrl.c). */
+	if (transport_is_released(transport))
+	{
+		const char* lost = rdp_udp_only_channel_lost(rdp);
+		if (lost)
+		{
+			WLog_Print(rdp->log, WLOG_ERROR,
+			           "the host closed the %s channel while the session runs on UDP alone, "
+			           "ending the connection",
+			           lost);
+			freerdp_set_last_error_if_not(rdp->context, FREERDP_ERROR_CONNECT_TRANSPORT_FAILED);
+			return -1;
+		}
+		status = 0;
+	}
+	else
+	{
+		status = transport_check_fds(transport);
+		if ((status < 0) && conctrl_main_channel_shut_down(rdp->conctrl) &&
+		    multitransport_tunnel_ready(rdp->multitransport))
+		{
+			WLog_Print(rdp->log, WLOG_INFO,
+			           "the main connection closed after the host shut the main channel down, "
+			           "the session goes on over UDP");
+			transport_release(transport);
+			status = 0;
+		}
+	}
 
 	if (status == 1)
 	{
@@ -2457,7 +2548,10 @@ int rdp_check_fds(rdpRdp* rdp)
 		status = freerdp_timer_poll(rdp->timer);
 
 	if ((status >= 0) && !multitransport_check(rdp->multitransport))
+	{
+		rdp_wait_for_error_info(rdp);
 		status = -1;
+	}
 
 	return status;
 }
@@ -2540,12 +2634,21 @@ typedef struct
 	wStream* s;
 } rdpDeferred;
 
+static void rdp_deferred_wipe(wStream* s)
+{
+	if (!s)
+		return;
+	/* conctrl data holds ICE passwords and the auto-reconnect cookie */
+	memset(Stream_Buffer(s), 0, Stream_Capacity(s));
+	Stream_Free(s, TRUE);
+}
+
 static void rdp_deferred_free(void* obj)
 {
 	rdpDeferred* d = obj;
 	if (!d)
 		return;
-	Stream_Free(d->s, TRUE);
+	rdp_deferred_wipe(d->s);
 	free(d);
 }
 
@@ -2558,7 +2661,7 @@ BOOL rdp_defer(rdpRdp* rdp, rdp_deferred_fn fn, BYTE type, wStream* s)
 	if (!d || !rdp->deferred)
 	{
 		free(d);
-		Stream_Free(s, TRUE);
+		rdp_deferred_wipe(s);
 		return FALSE;
 	}
 	d->fn = fn;
@@ -2690,6 +2793,11 @@ rdpRdp* rdp_new(rdpContext* context)
 	if (!rdp->multitransport)
 		goto fail;
 
+	rdp->conctrl = conctrl_new(rdp);
+
+	if (!rdp->conctrl)
+		goto fail;
+
 	rdp->deferred = Queue_New(TRUE, -1, -1);
 	if (!rdp->deferred)
 		goto fail;
@@ -2767,6 +2875,7 @@ BOOL rdp_reset(rdpRdp* rdp)
 
 	bulk_reset(rdp->bulk);
 	multitransport_reset(rdp->multitransport);
+	conctrl_reset(rdp->conctrl);
 	Queue_Clear(rdp->deferred);
 
 	rdp_reset_free(rdp);
@@ -2821,6 +2930,7 @@ void rdp_free(rdpRdp* rdp)
 		heartbeat_free(rdp->heartbeat);
 		multitransport_free(rdp->multitransport);
 		Queue_Free(rdp->deferred);
+		conctrl_free(rdp->conctrl);
 		freerdp_bulk_free(rdp->bulk);
 		free(rdp->io);
 		PubSub_Free(rdp->pubSub);
@@ -3455,10 +3565,15 @@ void rdp_log_build_warnings(rdpRdp* rdp)
 
 size_t rdp_get_event_handles(rdpRdp* rdp, HANDLE* handles, uint32_t count)
 {
-	size_t nCount = transport_get_event_handles(rdp->transport, handles, count);
+	size_t nCount = 0;
 
-	if (nCount == 0)
-		return 0;
+	/* a closed main connection has nothing to wait for, see rdp_check_fds */
+	if (!transport_is_released(rdp->transport))
+	{
+		nCount = transport_get_event_handles(rdp->transport, handles, count);
+		if (nCount == 0)
+			return 0;
+	}
 
 	/* room for the abort, timer, multitransport and deferred work events */
 	if ((nCount > count) || (count - nCount < 4))

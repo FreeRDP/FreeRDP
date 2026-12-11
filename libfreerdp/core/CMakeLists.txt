@@ -116,6 +116,8 @@ set(${MODULE_PREFIX}_SRCS
     multitransport.c
     multitransport.h
     multitransport_internal.h
+    conctrl.c
+    conctrl.h
     timezone.c
     timezone.h
     childsession.c
@@ -181,6 +183,10 @@ if(WITH_RDPEUDP)
     rdpemt.c
     rdpemt.h
     udplistener.h
+    stun.c
+    stun.h
+    ice.c
+    ice.h
   )
   if(WITH_RDPEUDP_SERVER)
     list(
