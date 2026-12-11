@@ -1445,6 +1445,13 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 				case SDL_EVENT_WINDOW_RESTORED:
 					_rail.handleRestored(ev.windowID);
 					return true;
+				case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+					/* The compositor applies the state with the next commit. */
+					_rail.invalidateWindow(ev.windowID);
+					return true;
+				case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+					_rail.handleLeaveFullscreen(ev.windowID);
+					return true;
 				case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 					/* Send SC_CLOSE, don't abort the session. */
 					_rail.handleClose(ev.windowID);

@@ -24,6 +24,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -119,6 +120,14 @@ class SdlRailWindow
 			return false;
 		_clampedFrom = from;
 		return true;
+	}
+	void noteFullscreenLeft()
+	{
+		_fullscreenLeft = true;
+	}
+	[[nodiscard]] bool takeFullscreenLeft()
+	{
+		return std::exchange(_fullscreenLeft, false);
 	}
 
 	/* Visible sub-rects (window-relative); only these are painted so windows on top don't bleed. */
@@ -391,6 +400,8 @@ class SdlRailWindow
 	SDL_Rect _wmRefusedOuter = { 0, 0, 0, 0 };
 	SDL_Rect _tileKept = { 0, 0, 0, 0 }; /* local size and server size last reported for a tile */
 	SDL_Rect _clampedFrom = { 0, 0, 0, 0 };
+	/* Left fullscreen: the maximized state may have changed. */
+	bool _fullscreenLeft = false;
 	bool _resizeAnchorRight = false;  /* anchor stale frame to the right edge (left-side resize) */
 	bool _resizeAnchorBottom = false; /* anchor stale frame to the bottom edge (top-side resize) */
 	/* Timeout deadline for anchored frames during resize completion. */
