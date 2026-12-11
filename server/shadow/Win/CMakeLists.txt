@@ -17,6 +17,7 @@ set(SRCS
     win_shadow.h
     win_shadow_cliprdr.c
     win_shadow_cliprdr.h
+    win_shadow_cliprdr_range.h
     win_wasapi.c
     win_wasapi.h
     win_wds.h
