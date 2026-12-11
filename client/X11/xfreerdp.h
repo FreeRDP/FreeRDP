@@ -300,24 +300,19 @@ struct xf_context
 	xfDispContext* xfDisp;
 
 	RailClientContext* rail;
+	xfRailContext* xfRail;
 	wHashTable* railWindows;
 	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
 	xfRailIconCache* railIconCache;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
 
-#if defined(WITH_VERBOSE_WINPR_ASSERT)
-	BOOL isRailWindowsLocked;
-	const char* whereFkt;
-	const char* whereFile;
-	size_t whereLine;
-#endif
-
 	BOOL xkbAvailable;
 	BOOL xrenderAvailable;
 
 	/* value to be sent over wire for each logical client mouse button */
 	button_map button_map[NUM_BUTTONS_MAPPED];
+	Time lastInputTime;
 	BYTE savedMaximizedState;
 	UINT32 locked;
 	BOOL wasRightCtrlAlreadyPressed;
