@@ -36,12 +36,16 @@
  *   0x17 MT request     (host -> client)  u32 type, u32 requestId, u16 protocol, u16 reserved,
  *                                          16-byte security cookie
  *   0x18 MT response    (client -> host)  u32 type, u32 requestId, u32 HRESULT
- *   0x03 / 0x04         (host request, client reply u32 0) after the switch to UDP; unknown
- *   0x07, 0x0b, 0x10, 0x12, 0x2a          seen from the host, not decoded
+ *   0x03 / 0x04         (host request u32 1, client reply u32 0) after the switch to UDP:
+ *                       shut the main channel down; the gateway then closes TCP
+ *   0x0b set error info, 0x10 logon info, 0x12 auto-reconnect cookie (host -> client)
+ *   0x07, 0x2a          seen from the host, not decoded
  *
  * The host sends its candidates and the request during the connection sequence, before
  * static channel add-ins are connected, so the core handles the channel from the Client Info
- * PDU on (libfreerdp/core/conctrl.c) and this add-in gets no data while the core has it. Its
+ * PDU on (libfreerdp/core/conctrl.c) and this add-in gets no data while the core has it, also
+ * not once a dynamic channel carries "conctrl" (libfreerdp/core/client.c hands that to the core
+ * too). Its
  * job is to put the channel into the connection (/vc:conctrl); it also sends the caps again
  * once connected, as the Android client does. The handlers below log what they receive, with
  * the ICE username and password masked, and decline a multitransport request, so the

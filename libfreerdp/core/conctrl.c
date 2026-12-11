@@ -33,6 +33,15 @@
  * (0x15, which comes first) and the gateway's TURN servers (iceServersConfig, from arm.c). The
  * tunnel thread runs ICE (ice.c), our candidates go back as 0x15, and the response as 0x18 once
  * the tunnel is up or has failed.
+ *
+ * Right after the request the host opens dynamic channels for the main channel's work: Core
+ * Input ([MS-RDPECI]) for keyboard and mouse, Mouse Cursor ([MS-RDPEMSC]) for the pointer, and
+ * one named "conctrl" that carries this channel ([MS-RDPEDYC] 3.1.5.4). Soft-Sync moves them to
+ * the tunnel. About 10 s later the host asks to shut the main channel down (0x03). Answered
+ * (0x04), the gateway closes the TCP connection and the session runs on UDP alone, as with
+ * Windows App; rdp_check_fds() then lets the connection go (transport_release). It is answered
+ * only when everything the session needs runs on the tunnel, see conctrl_main_channel_blocker();
+ * otherwise, or with /vc:conctrl,keep-tcp, the request stays unanswered and TCP stays open.
  */
 
 #include <freerdp/config.h>
@@ -43,10 +52,14 @@
 
 #include <freerdp/log.h>
 #include <freerdp/svc.h>
+#include <freerdp/input.h>
+#include <freerdp/pointer.h>
+#include <freerdp/settings.h>
 
 #include "rdp.h"
 #include "mcs.h"
 #include "channels.h"
+#include "client.h"
 #include "connection.h"
 #include "multitransport.h"
 #include "conctrl.h"
@@ -60,6 +73,8 @@
 enum
 {
 	CONCTRL_PDU_CAPS_RESPONSE = 0x02,
+	CONCTRL_PDU_SHUTDOWN_MAIN_CHANNEL = 0x03,
+	CONCTRL_PDU_SHUTDOWN_MAIN_CHANNEL_RESPONSE = 0x04,
 	CONCTRL_PDU_HEARTBEAT = 0x06,
 	CONCTRL_PDU_SET_ERROR_INFO = 0x0b,
 	CONCTRL_PDU_LOGON_INFO = 0x10,
@@ -86,6 +101,11 @@ struct rdp_conctrl
 	char* iceServers; /* the gateway's iceServersConfig JSON, holds TURN credentials */
 	char* remote;     /* the host's last candidate JSON */
 	size_t remoteLength;
+
+	/* we answered the host's request to shut the main channel down */
+	BOOL mainChannelShutDown;
+	/* the PDUs come on the connection's thread (TCP) or on drdynvc's (the dynamic channel) */
+	CRITICAL_SECTION lock;
 };
 
 static void conctrl_free_secret(char** str, size_t length)
@@ -103,6 +123,11 @@ rdpConctrl* conctrl_new(rdpRdp* rdp)
 	rdpConctrl* conctrl = calloc(1, sizeof(rdpConctrl));
 	if (!conctrl)
 		return nullptr;
+	if (!InitializeCriticalSectionAndSpinCount(&conctrl->lock, 4000))
+	{
+		free(conctrl);
+		return nullptr;
+	}
 	conctrl->rdp = rdp;
 	return conctrl;
 }
@@ -111,14 +136,17 @@ void conctrl_reset(rdpConctrl* conctrl)
 {
 	if (!conctrl)
 		return;
+	EnterCriticalSection(&conctrl->lock);
 	Stream_Free(conctrl->data_in, TRUE);
 	conctrl->data_in = nullptr;
 	conctrl->totalLength = 0;
 	conctrl->channelId = 0;
 	conctrl->started = FALSE;
 	conctrl->heartbeats = 0;
+	conctrl->mainChannelShutDown = FALSE;
 	conctrl_free_secret(&conctrl->remote, conctrl->remoteLength);
 	conctrl->remoteLength = 0;
+	LeaveCriticalSection(&conctrl->lock);
 }
 
 void conctrl_free(rdpConctrl* conctrl)
@@ -128,6 +156,7 @@ void conctrl_free(rdpConctrl* conctrl)
 	conctrl_reset(conctrl);
 	if (conctrl->iceServers)
 		conctrl_free_secret(&conctrl->iceServers, strlen(conctrl->iceServers));
+	DeleteCriticalSection(&conctrl->lock);
 	free(conctrl);
 }
 
@@ -158,10 +187,19 @@ static UINT16 conctrl_find_channel(const rdpRdp* rdp)
 	return 0;
 }
 
+/* On the dynamic channel that carries "conctrl" once there is one ([MS-RDPEDYC] 3.1.5.4.2: the
+ * host then reads it there), else on the static channel. */
 WINPR_ATTR_NODISCARD
 static BOOL conctrl_send(rdpConctrl* conctrl, const BYTE* data, size_t length)
 {
 	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(conctrl->rdp);
+
+	BOOL sent = FALSE;
+	const BOOL rc = freerdp_channels_send_bridged(conctrl->rdp->context->channels,
+	                                              CONCTRL_CHANNEL_NAME, data, length, &sent);
+	if (sent)
+		return rc;
 	return freerdp_channel_send(conctrl->rdp, conctrl->channelId, data, length);
 }
 
@@ -398,6 +436,96 @@ static BOOL conctrl_recv_auto_reconnect_cookie(rdpConctrl* conctrl, wStream* s)
 	return TRUE;
 }
 
+/* Whether the keep-tcp option was given: /vc:conctrl,keep-tcp */
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_keep_tcp(rdpConctrl* conctrl)
+{
+	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(conctrl->rdp);
+
+	const ADDIN_ARGV* args =
+	    freerdp_static_channel_collection_find(conctrl->rdp->settings, CONCTRL_CHANNEL_NAME);
+	for (int i = 1; args && (i < args->argc); i++)
+	{
+		if (args->argv[i] && (_stricmp(args->argv[i], "keep-tcp") == 0))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* What would stop working without the main channel, or nullptr if nothing. */
+WINPR_ATTR_NODISCARD
+static const char* conctrl_main_channel_blocker(rdpConctrl* conctrl)
+{
+	WINPR_ASSERT(conctrl);
+	rdpRdp* rdp = conctrl->rdp;
+	WINPR_ASSERT(rdp);
+
+	if (conctrl_keep_tcp(conctrl))
+		return "kept by the keep-tcp option";
+	if (!multitransport_tunnel_ready(rdp->multitransport))
+		return "the UDP tunnel is not up";
+	if (!freerdp_channels_is_bridged(rdp->context->channels, CONCTRL_CHANNEL_NAME))
+		return "conctrl is not carried on a dynamic channel (needs /multitransport:udp-preferred)";
+	if (!freerdp_input_has_channel(rdp->context))
+		return "no Core Input channel, keyboard and mouse would stop";
+	if (!freerdp_pointer_has_channel(rdp->context))
+		return "no Mouse Cursor channel, the pointer would stop changing";
+	return nullptr;
+}
+
+/* The host asks to shut the main channel down: 03 00 00 00 01 00 00 00. Windows App answers
+ * 04 00 00 00 00 00 00 00 at once, and the gateway then closes the TCP connection. */
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_recv_shutdown_main_channel(rdpConctrl* conctrl, wStream* s)
+{
+	WINPR_ASSERT(conctrl);
+
+	UINT32 value = 0;
+	if (Stream_GetRemainingLength(s) >= 4)
+		value = Stream_Get_UINT32(s);
+
+	if (conctrl_main_channel_shut_down(conctrl))
+		return TRUE;
+
+	const char* blocker = conctrl_main_channel_blocker(conctrl);
+	if (blocker)
+	{
+		WLog_INFO(TAG,
+		          "the host asks to shut the main channel down (%" PRIu32 "), TCP stays open: %s",
+		          value, blocker);
+		return TRUE;
+	}
+
+	static const BYTE response[] = { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	/* set first: the gateway may close TCP before the send returns */
+	EnterCriticalSection(&conctrl->lock);
+	conctrl->mainChannelShutDown = TRUE;
+	LeaveCriticalSection(&conctrl->lock);
+	if (!conctrl_send(conctrl, response, sizeof(response)))
+	{
+		EnterCriticalSection(&conctrl->lock);
+		conctrl->mainChannelShutDown = FALSE;
+		LeaveCriticalSection(&conctrl->lock);
+		return FALSE;
+	}
+	WLog_INFO(TAG,
+	          "the host asks to shut the main channel down (%" PRIu32 "): agreed, "
+	          "the gateway closes TCP next",
+	          value);
+	return TRUE;
+}
+
+BOOL conctrl_main_channel_shut_down(rdpConctrl* conctrl)
+{
+	if (!conctrl)
+		return FALSE;
+	EnterCriticalSection(&conctrl->lock);
+	const BOOL rc = conctrl->mainChannelShutDown;
+	LeaveCriticalSection(&conctrl->lock);
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 {
@@ -413,6 +541,8 @@ static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 		case CONCTRL_PDU_CAPS_RESPONSE:
 			WLog_INFO(TAG, "caps response, %" PRIuz " bytes", length);
 			return TRUE;
+		case CONCTRL_PDU_SHUTDOWN_MAIN_CHANNEL:
+			return conctrl_recv_shutdown_main_channel(conctrl, s);
 		case CONCTRL_PDU_HEARTBEAT:
 			if ((conctrl->heartbeats++ % 60) == 0)
 				WLog_INFO(TAG, "heartbeat %" PRIu32, conctrl->heartbeats);
@@ -450,18 +580,35 @@ BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length)
 	const UINT32 flags = Stream_Get_UINT32(s);
 	const size_t chunkLength = Stream_GetRemainingLength(s);
 
+	const BOOL rc =
+	    conctrl_recv_data(conctrl, Stream_ConstPointer(s), chunkLength, flags, totalLength);
+	Stream_Seek(s, chunkLength);
+	return rc;
+}
+
+BOOL conctrl_recv_data(rdpConctrl* conctrl, const BYTE* data, size_t chunkLength, UINT32 flags,
+                       size_t totalLength)
+{
+	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(data || (chunkLength == 0));
+
+	BOOL rc = TRUE;
+	EnterCriticalSection(&conctrl->lock);
 	if (flags & CHANNEL_FLAG_FIRST)
 	{
 		Stream_Free(conctrl->data_in, TRUE);
 		conctrl->data_in = nullptr;
 		if (totalLength > CONCTRL_MAX_PDU)
 		{
-			WLog_WARN(TAG, "skipping a %" PRIu32 " byte PDU", totalLength);
-			return Stream_SafeSeek(s, chunkLength);
+			WLog_WARN(TAG, "skipping a %" PRIuz " byte PDU", totalLength);
+			goto out;
 		}
 		conctrl->data_in = Stream_New(nullptr, totalLength);
 		if (!conctrl->data_in)
-			return FALSE;
+		{
+			rc = FALSE;
+			goto out;
+		}
 		conctrl->totalLength = totalLength;
 	}
 
@@ -471,18 +618,24 @@ BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length)
 		WLog_WARN(TAG, "dropping an unexpected %" PRIuz " byte chunk", chunkLength);
 		Stream_Free(conctrl->data_in, TRUE);
 		conctrl->data_in = nullptr;
-		return Stream_SafeSeek(s, chunkLength);
+		goto out;
 	}
-	Stream_Write(in, Stream_ConstPointer(s), chunkLength);
-	Stream_Seek(s, chunkLength);
+	Stream_Write(in, data, chunkLength);
 
 	if (!(flags & CHANNEL_FLAG_LAST))
-		return TRUE;
+		goto out;
 
 	conctrl->data_in = nullptr;
+	LeaveCriticalSection(&conctrl->lock);
+
+	/* processed without the lock: a reply on the dynamic channel takes drdynvc's locks */
 	Stream_SealLength(in);
 	Stream_ResetPosition(in);
-	const BOOL rc = conctrl_process(conctrl, in);
+	rc = conctrl_process(conctrl, in);
 	Stream_Free(in, TRUE);
+	return rc;
+
+out:
+	LeaveCriticalSection(&conctrl->lock);
 	return rc;
 }

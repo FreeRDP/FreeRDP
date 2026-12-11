@@ -75,4 +75,16 @@ FREERDP_LOCAL BOOL conctrl_handles_channel(const rdpConctrl* conctrl, UINT16 cha
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length);
 
+/* One chunk of a "conctrl" message, with the Channel PDU Header's flags and total length: from
+ * conctrl_recv(), or from the dynamic channel that carries "conctrl" ([MS-RDPEDYC] 3.1.5.4).
+ * Any thread. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL conctrl_recv_data(rdpConctrl* conctrl, const BYTE* data, size_t length,
+                                     UINT32 flags, size_t totalLength);
+
+/* TRUE once we agreed to the host's request to shut the main channel down (0x03): the gateway
+ * then closes the TCP connection, and the session goes on over UDP. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL conctrl_main_channel_shut_down(rdpConctrl* conctrl);
+
 #endif /* FREERDP_LIB_CORE_CONCTRL_H */

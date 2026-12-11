@@ -34,7 +34,7 @@ if(BUILD_TESTING_INTERNAL)
     TestDvcPointer.c
   )
   if(WITH_RDPEUDP)
-    list(APPEND TESTS TestRdpUdp.c TestRdgUdp.c TestClientStaticBridge.c)
+    list(APPEND TESTS TestRdpUdp.c TestRdgUdp.c TestClientStaticBridge.c TestConctrlSession.c)
     if(WITH_LIBJUICE)
       list(APPEND TESTS TestIce.c)
     endif()

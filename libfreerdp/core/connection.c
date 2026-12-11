@@ -2223,8 +2223,11 @@ BOOL rdp_is_active_state(const rdpRdp* rdp)
 
 	/* A failed write closes the transport before the thread that reads notices and the reconnect
 	 * moves the state: from then on the session is no longer active. The state comes first: a
-	 * disconnect leaves the active state before rdp_reset() frees the transport. */
-	return !rdp->transport || (transport_get_layer(rdp->transport) != TRANSPORT_LAYER_CLOSED);
+	 * disconnect leaves the active state before rdp_reset() frees the transport.
+	 * A connection let go after the host shut the main channel down (transport_release) is not
+	 * a failure: the session goes on over the multitransport tunnel. */
+	return !rdp->transport || transport_is_released(rdp->transport) ||
+	       (transport_get_layer(rdp->transport) != TRANSPORT_LAYER_CLOSED);
 }
 
 BOOL rdp_server_transition_to_state(rdpRdp* rdp, CONNECTION_STATE state)
