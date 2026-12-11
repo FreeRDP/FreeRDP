@@ -26,6 +26,7 @@
 
 #include <freerdp/config.h>
 #include <freerdp/api.h>
+#include "gateway/gateway.h"
 #if defined(WITH_RDPEUDP)
 #include "udplistener.h"
 #endif
@@ -90,6 +91,10 @@ FREERDP_LOCAL rdpEmt* rdpemt_new(wLog* log, UINT32 requestId, const BYTE* cookie
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpemt_start(rdpEmt* emt, const struct sockaddr* addr, size_t addrlen);
+
+/** Client: starts the tunnel over an [MS-TSGU] RDGUDP side channel to the RD Gateway. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpemt_start_gateway(rdpEmt* emt, const rdpGatewayUdpInfo* gateway);
 
 #if defined(WITH_RDPEUDP_SERVER)
 /** @brief Server-side reliable tunnel for an Initiate Multitransport Request.
@@ -202,6 +207,13 @@ WINPR_ATTR_NODISCARD
 static inline BOOL rdpemt_start(WINPR_ATTR_UNUSED rdpEmt* emt,
                                 WINPR_ATTR_UNUSED const struct sockaddr* addr,
                                 WINPR_ATTR_UNUSED size_t addrlen)
+{
+	return FALSE;
+}
+
+WINPR_ATTR_NODISCARD
+static inline BOOL rdpemt_start_gateway(WINPR_ATTR_UNUSED rdpEmt* emt,
+                                        WINPR_ATTR_UNUSED const rdpGatewayUdpInfo* gateway)
 {
 	return FALSE;
 }

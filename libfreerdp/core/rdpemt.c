@@ -47,6 +47,7 @@
 
 #include "../crypto/certificate.h"
 #include "../crypto/privatekey.h"
+#include "gateway/rdgudp.h"
 #include "rdpudp.h"
 #include "udplistener.h"
 #include "rdpemt.h"
@@ -125,6 +126,7 @@ struct rdp_emt
 	UINT32 tlsSecLevel;
 	char* tlsCiphers;
 
+	rdpRdgUdp* rdgudp;
 	rdpUdp* udp;
 	SSL_CTX* ctx;
 	SSL* ssl;
@@ -1146,6 +1148,25 @@ static BOOL emt_setup_timed_out(const rdpEmt* emt)
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL emt_rdgudp_send(void* custom, const BYTE* data, size_t length)
+{
+	rdpEmt* emt = custom;
+	WINPR_ASSERT(emt);
+	WINPR_ASSERT(emt->rdgudp);
+	return rdgudp_send(emt->rdgudp, data, length);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL emt_rdgudp_receive(void* custom, BYTE* data, size_t length)
+{
+	rdpEmt* emt = custom;
+	WINPR_ASSERT(emt);
+	if (rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED)
+		return TRUE;
+	return rdpudp_receive(emt->udp, data, length);
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL emt_poll(rdpEmt* emt)
 {
 	WINPR_ASSERT(emt);
@@ -1166,6 +1187,39 @@ static BOOL emt_poll(rdpEmt* emt)
 			return FALSE;
 		}
 		return TRUE;
+	}
+
+	if (emt->rdgudp)
+	{
+		if (!rdgudp_check(emt->rdgudp))
+		{
+			emt_fail(emt, "the RD Gateway UDP connection failed");
+			return FALSE;
+		}
+		if (rdgudp_get_state(emt->rdgudp) != RDGUDP_STATE_CONNECTED)
+		{
+			if (!emt->ready && emt_setup_timed_out(emt))
+			{
+				emt_fail(emt, "timed out");
+				return FALSE;
+			}
+			return TRUE;
+		}
+		if (rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED)
+		{
+			UINT32 recvIsn = 0;
+			const BOOL attached =
+			    rdgudp_get_recv_isn(emt->rdgudp, &recvIsn)
+			        ? rdpudp_attach_established(emt->udp, emt_rdgudp_send, emt, recvIsn,
+			                                    rdgudp_get_max_payload(emt->rdgudp))
+			        : rdpudp_connect_custom(emt->udp, emt_rdgudp_send, emt,
+			                                rdgudp_get_max_payload(emt->rdgudp));
+			if (!attached)
+			{
+				emt_fail(emt, "failed to start RDP-UDP over RD Gateway");
+				return FALSE;
+			}
+		}
 	}
 
 	if (!rdpudp_check(emt->udp))
@@ -1257,8 +1311,24 @@ static DWORD WINAPI emt_thread(LPVOID arg)
 	while (!emt_stopping(emt))
 	{
 		EnterCriticalSection(&emt->lock);
-		const UINT32 timeout = rdpudp_get_timeout(emt->udp);
-		const SOCKET sockfd = rdpudp_get_socket(emt->udp);
+		UINT32 timeout = 50;
+		SOCKET sockfd = INVALID_SOCKET;
+		if (emt->rdgudp)
+		{
+			sockfd = rdgudp_get_socket(emt->rdgudp);
+			timeout = rdgudp_get_timeout(emt->rdgudp);
+			if (rdpudp_get_state(emt->udp) != RDPUDP_STATE_CLOSED)
+			{
+				const UINT32 udpTimeout = rdpudp_get_timeout(emt->udp);
+				if (udpTimeout < timeout)
+					timeout = udpTimeout;
+			}
+		}
+		else
+		{
+			timeout = rdpudp_get_timeout(emt->udp);
+			sockfd = rdpudp_get_socket(emt->udp);
+		}
 		LeaveCriticalSection(&emt->lock);
 
 #if defined(WITH_RDPEUDP_SERVER)
@@ -1529,6 +1599,27 @@ BOOL rdpemt_start(rdpEmt* emt, const struct sockaddr* addr, size_t addrlen)
 	return emt->thread != nullptr;
 }
 
+BOOL rdpemt_start_gateway(rdpEmt* emt, const rdpGatewayUdpInfo* gateway)
+{
+	WINPR_ASSERT(emt);
+	WINPR_ASSERT(gateway);
+
+	emt->started = GetTickCount64();
+	emt->rdgudp = rdgudp_new(emt->log, gateway, emt_rdgudp_receive, emt);
+	if (!emt->rdgudp)
+		return FALSE;
+	rdgudp_set_send_isn(emt->rdgudp, (INT32)rdpudp_get_initial_sequence(emt->udp));
+	if (!rdgudp_connect(emt->rdgudp))
+	{
+		rdgudp_free(emt->rdgudp);
+		emt->rdgudp = nullptr;
+		return FALSE;
+	}
+
+	emt->thread = CreateThread(nullptr, 0, emt_thread, emt, 0, nullptr);
+	return emt->thread != nullptr;
+}
+
 void rdpemt_free(rdpEmt* emt)
 {
 	if (!emt)
@@ -1566,6 +1657,7 @@ void rdpemt_free(rdpEmt* emt)
 	X509_free(emt->cert);
 	EVP_PKEY_free(emt->key);
 	rdpudp_free(emt->udp);
+	rdgudp_free(emt->rdgudp);
 	free(emt->hostname);
 	free(emt->publicKey);
 	free(emt->tlsCiphers);
