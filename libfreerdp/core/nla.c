@@ -812,6 +812,9 @@ static BOOL nla_server_recv_credentials(rdpNla* nla)
 {
 	WINPR_ASSERT(nla);
 
+	/* The key binding is done, authInfo is acceptable from now on */
+	nla_set_state(nla, NLA_STATE_AUTH_INFO);
+
 	if (nla_server_recv(nla) < 0)
 		return FALSE;
 
@@ -891,6 +894,13 @@ static int nla_server_authenticate(rdpNla* nla)
 
 		res = credssp_auth_authenticate(nla->auth);
 
+		/* pubKeyAuth needs the session key of a completed token exchange */
+		if ((res == 0) && (nla->pubKeyAuth.cbBuffer > 0))
+		{
+			WLog_ERR(TAG, "unexpected pubKeyAuth during the token exchange");
+			goto fail;
+		}
+
 		if (res == -1)
 		{
 			/* Special handling of these specific error codes as NTSTATUS_FROM_WIN32
@@ -921,6 +931,9 @@ static int nla_server_authenticate(rdpNla* nla)
 				break;
 			}
 
+			/* The last client token carries pubKeyAuth, do not send it back */
+			sspi_SecBufferFree(&nla->pubKeyAuth);
+
 			if (!nla_send(nla))
 			{
 				WLog_DBG(TAG, "nla_send(ACCESS_DENIED) did not succeed, ignoring");
@@ -934,6 +947,9 @@ static int nla_server_authenticate(rdpNla* nla)
 			/* Process final part of the nego token exchange */
 			if (credssp_auth_have_output_token(nla->auth))
 			{
+				/* pubKeyAuth is expected in reply to this token */
+				sspi_SecBufferFree(&nla->pubKeyAuth);
+
 				if (!nla_send(nla))
 					goto fail;
 
@@ -2273,6 +2289,11 @@ static int nla_decode_ts_request(rdpNla* nla, wStream* s)
 			case 2:
 				WLog_DBG(TAG, "   <<----- auth info");
 				/* authInfo [2] OCTET STRING */
+				if (nla->server && (nla_get_state(nla) != NLA_STATE_AUTH_INFO))
+				{
+					WLog_ERR(TAG, "unexpected authInfo before the key binding");
+					return -1;
+				}
 				if (WinPrAsn1DecReadOctetString(&dec2, &octet_string, FALSE) == 0)
 					return -1;
 				if (!nla_sec_buffer_alloc_from_data(&nla->authInfo, octet_string.data, 0,
@@ -2290,6 +2311,11 @@ static int nla_decode_ts_request(rdpNla* nla, wStream* s)
 				break;
 			case 4:
 				/* errorCode [4] INTEGER */
+				if (nla->server)
+				{
+					WLog_ERR(TAG, "unexpected errorCode, only servers send it");
+					return -1;
+				}
 				if (WinPrAsn1DecReadInteger(&dec2, &val) == 0)
 					return -1;
 				nla->errorCode = val;
