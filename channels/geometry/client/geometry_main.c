@@ -95,7 +95,7 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 		return ERROR_UNSUPPORTED_TYPE;
 	}
 
-	rgndata->nRectCount = Stream_Get_UINT32(s);
+	const UINT32 nRectCount = Stream_Get_UINT32(s);
 	Stream_Seek_UINT32(s); /* nRgnSize IGNORED */
 	{
 		const INT32 x = Stream_Get_INT32(s);
@@ -131,32 +131,34 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 	}
 	len -= 32;
 
-	if (len / (4 * 4) < rgndata->nRectCount)
+	if (len / (4 * 4) < nRectCount)
 	{
 		WLog_Print(logger, WLOG_ERROR, "not enough data for region rectangles");
 		return ERROR_INVALID_DATA;
 	}
 
-	if (rgndata->nRectCount > GEOMETRY_MAX_RECTS)
+	if (nRectCount > GEOMETRY_MAX_RECTS)
 	{
-		WLog_Print(logger, WLOG_ERROR, "too many region rectangles: %" PRIu32 " > %d",
-		           rgndata->nRectCount, GEOMETRY_MAX_RECTS);
+		WLog_Print(logger, WLOG_ERROR, "too many region rectangles: %" PRIu32 " > %d", nRectCount,
+		           GEOMETRY_MAX_RECTS);
 		return ERROR_INVALID_DATA;
 	}
 
-	if (rgndata->nRectCount)
+	/* nRectCount must never exceed the size of rects, also not after a failed parse */
+	rgndata->nRectCount = 0;
+	if (nRectCount)
 	{
-		RDP_RECT* tmp = realloc(rgndata->rects, rgndata->nRectCount * sizeof(RDP_RECT));
+		RDP_RECT* tmp = realloc(rgndata->rects, nRectCount * sizeof(RDP_RECT));
 
 		if (!tmp)
 		{
 			WLog_Print(logger, WLOG_ERROR, "unable to allocate memory for %" PRIu32 " RECTs",
-			           rgndata->nRectCount);
+			           nRectCount);
 			return CHANNEL_RC_NO_MEMORY;
 		}
 		rgndata->rects = tmp;
 
-		for (UINT32 i = 0; i < rgndata->nRectCount; i++)
+		for (UINT32 i = 0; i < nRectCount; i++)
 		{
 			RDP_RECT* rect = &rgndata->rects[i];
 
@@ -193,6 +195,7 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 		}
 	}
 
+	rgndata->nRectCount = nRectCount;
 	return CHANNEL_RC_OK;
 }
 
@@ -201,36 +204,10 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
  *
  * @return 0 on success, otherwise a Win32 error code
  */
-static UINT geometry_recv_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStream* s)
+static UINT geometry_recv_update(wLog* logger, GeometryClientContext* context, UINT64 id,
+                                 UINT32 updateType, wStream* s)
 {
 	UINT ret = CHANNEL_RC_OK;
-
-	WINPR_ASSERT(callback);
-	GEOMETRY_PLUGIN* geometry = (GEOMETRY_PLUGIN*)callback->plugin;
-	WINPR_ASSERT(geometry);
-
-	wLog* logger = geometry->base.log;
-	GeometryClientContext* context = (GeometryClientContext*)geometry->base.iface.pInterface;
-	WINPR_ASSERT(context);
-
-	if (!Stream_CheckAndLogRequiredLengthWLog(logger, s, 4))
-		return ERROR_INVALID_DATA;
-
-	const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
-
-	if (!Stream_CheckAndLogRequiredLengthWLog(logger, s, (length - 4)))
-	{
-		WLog_Print(logger, WLOG_ERROR, "invalid packet length");
-		return ERROR_INVALID_DATA;
-	}
-
-	if (!Stream_CheckAndLogRequiredLengthWLog(logger, s, 20))
-		return ERROR_INVALID_DATA;
-
-	context->remoteVersion = Stream_Get_UINT32(s);
-	const UINT64 id = Stream_Get_UINT64(s);
-	const UINT32 updateType = Stream_Get_UINT32(s);
-	Stream_Seek_UINT32(s); /* flags */
 
 	MAPPED_GEOMETRY* mappedGeometry = HashTable_GetItemValue(context->geometries, &id);
 
@@ -386,6 +363,48 @@ static UINT geometry_recv_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStream* s)
 		ret = CHANNEL_RC_OK;
 	}
 
+	return ret;
+}
+
+/**
+ * Function description
+ *
+ * @return 0 on success, otherwise a Win32 error code
+ */
+static UINT geometry_recv_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStream* s)
+{
+	WINPR_ASSERT(callback);
+	GEOMETRY_PLUGIN* geometry = (GEOMETRY_PLUGIN*)callback->plugin;
+	WINPR_ASSERT(geometry);
+
+	wLog* logger = geometry->base.log;
+	GeometryClientContext* context = (GeometryClientContext*)geometry->base.iface.pInterface;
+	WINPR_ASSERT(context);
+
+	if (!Stream_CheckAndLogRequiredLengthWLog(logger, s, 4))
+		return ERROR_INVALID_DATA;
+
+	const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
+
+	if (!Stream_CheckAndLogRequiredLengthWLog(logger, s, (length - 4)))
+	{
+		WLog_Print(logger, WLOG_ERROR, "invalid packet length");
+		return ERROR_INVALID_DATA;
+	}
+
+	if (!Stream_CheckAndLogRequiredLengthWLog(logger, s, 20))
+		return ERROR_INVALID_DATA;
+
+	context->remoteVersion = Stream_Get_UINT32(s);
+	const UINT64 id = Stream_Get_UINT64(s);
+	const UINT32 updateType = Stream_Get_UINT32(s);
+	Stream_Seek_UINT32(s); /* flags */
+
+	/* The mapped geometries are read by other threads (e.g. the SDL client renderers) with the
+	 * table lock held, so hold it from the lookup until the entry is fully updated or removed. */
+	HashTable_Lock(context->geometries);
+	const UINT ret = geometry_recv_update(logger, context, id, updateType, s);
+	HashTable_Unlock(context->geometries);
 	return ret;
 }
 
