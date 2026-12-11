@@ -22,6 +22,7 @@
 #include <time.h>
 
 #include <winpr/sysinfo.h>
+#include <winpr/synch.h>
 #include <winpr/path.h>
 #include <winpr/string.h>
 
@@ -44,6 +45,10 @@ struct stream_dump_context
 	BOOL isServer;
 	BOOL nodelay;
 	wLog* log;
+	/* Serializes the records: PDUs are sent and received on different threads, and an append
+	 * is not atomic on every platform (the Windows C runtime seeks to the end, then writes),
+	 * so two records written at once can overwrite each other. */
+	CRITICAL_SECTION lock;
 };
 
 static UINT32 crc32b(const BYTE* data, size_t length)
@@ -215,9 +220,10 @@ SSIZE_T stream_dump_append(const rdpContext* context, UINT32 flags, wStream* s, 
 	if (state < context->dump->state)
 		return 0;
 
+	EnterCriticalSection(&context->dump->lock);
 	fp = stream_dump_get_file(context->settings, "ab");
 	if (!fp)
-		return -1;
+		goto fail;
 
 	r = _fseeki64(fp, WINPR_ASSERTING_INT_CAST(int64_t, *offset), SEEK_SET);
 	if (r < 0)
@@ -239,6 +245,7 @@ SSIZE_T stream_dump_append(const rdpContext* context, UINT32 flags, wStream* s, 
 fail:
 	if (fp)
 		(void)fclose(fp);
+	LeaveCriticalSection(&context->dump->lock);
 	return rc;
 }
 
@@ -475,6 +482,9 @@ BOOL stream_dump_register_handlers(rdpContext* context, CONNECTION_STATE state, 
 
 void stream_dump_free(rdpStreamDumpContext* dump)
 {
+	if (!dump)
+		return;
+	DeleteCriticalSection(&dump->lock);
 	free(dump);
 }
 
@@ -483,6 +493,11 @@ rdpStreamDumpContext* stream_dump_new(void)
 	rdpStreamDumpContext* dump = calloc(1, sizeof(rdpStreamDumpContext));
 	if (!dump)
 		return nullptr;
+	if (!InitializeCriticalSectionAndSpinCount(&dump->lock, 4000))
+	{
+		free(dump);
+		return nullptr;
+	}
 	dump->log = WLog_Get(TAG);
 
 	return dump;
