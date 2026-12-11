@@ -19,6 +19,7 @@
 
 #include <winpr/wtypes.h>
 #include <winpr/winpr.h>
+#include <winpr/winsock.h>
 
 #include <freerdp/api.h>
 #include <freerdp/types.h>
@@ -57,6 +58,25 @@ typedef enum
 	GATEWAY_TYPE_TSG  /**< RD Gateway over RPC [MS-TSGU] 2.2.2 */
 } GATEWAY_TYPE;
 
+/** Parameters needed to open an [MS-TSGU] RDGUDP side channel to the gateway.
+ *  Pointers are borrowed from the gateway and remain valid only during the synchronous setup call;
+ *  callers starting a background thread must copy what they need. */
+typedef struct
+{
+	struct sockaddr_storage address;
+	size_t addressLength;
+	UINT16 udpPort;
+	UINT16 targetPort;
+	const char* gatewayHostname;
+	const BYTE* gatewayPublicKey;
+	size_t gatewayPublicKeyLength;
+	const BYTE* authnCookie;
+	size_t authnCookieLength;
+	UINT32 tlsSecLevel;
+	BOOL hasCorrelationId;
+	BYTE correlationId[16];
+} rdpGatewayUdpInfo;
+
 FREERDP_LOCAL void gateway_free(rdpGateway* gateway);
 
 /** Create an unconnected gateway of the given type. */
@@ -92,6 +112,11 @@ FREERDP_LOCAL BIO* gateway_get_front_bio_and_take_ownership(rdpGateway* gateway)
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL DWORD gateway_get_event_handles(rdpGateway* gateway, HANDLE* events, DWORD count);
+
+/** Populate \b info if the gateway supports [MS-TSGU] UDP transport and returned a UDP port and
+ *  authentication cookie for the active channel. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL gateway_get_udp_info(rdpGateway* gateway, rdpGatewayUdpInfo* info);
 
 /* --- Tunnel reuse across a server redirection --- */
 

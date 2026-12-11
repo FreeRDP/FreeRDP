@@ -45,6 +45,7 @@ typedef struct
 	                BOOL* rpcFallback);
 	BIO* (*TakeFrontBio)(void* backend);
 	DWORD (*GetEventHandles)(void* backend, HANDLE* events, DWORD count);
+	BOOL (*GetUdpInfo)(void* backend, rdpGatewayUdpInfo* info);
 
 	/* Tunnel reuse on redirection. All three are nullptr for a backend without support, which
 	 * must then say why in RedirectUnsupported. */
@@ -118,6 +119,7 @@ static const rdpGatewayOps gateway_wst_ops = {
 	gateway_wst_connect,
 	gateway_wst_take_front_bio,
 	gateway_wst_get_event_handles,
+	nullptr,
 	"the websocket carries the RDP connection itself, there is no channel inside it that "
 	"could be replaced, and the gateway ends it together with the connection to the old target",
 	nullptr,
@@ -156,6 +158,11 @@ static DWORD gateway_rdg_get_event_handles(void* backend, HANDLE* events, DWORD 
 	return rdg_get_event_handles(backend, events, count);
 }
 
+static BOOL gateway_rdg_get_udp_info(void* backend, rdpGatewayUdpInfo* info)
+{
+	return rdg_get_udp_info(backend, info);
+}
+
 static BOOL gateway_rdg_redirect_settings_eligible(const rdpSettings* settings)
 {
 	/* The HTTP transport, over two connections or a websocket, allows a new channel in an
@@ -183,15 +190,16 @@ static BOOL gateway_rdg_reopen_for_redirect(void* backend, WINPR_ATTR_UNUSED con
 }
 
 static const rdpGatewayOps gateway_rdg_ops = { GATEWAY_TYPE_RDG,
-	                                           gateway_rdg_new,
-	                                           gateway_rdg_free,
-	                                           gateway_rdg_connect,
-	                                           gateway_rdg_take_front_bio,
-	                                           gateway_rdg_get_event_handles,
-	                                           nullptr,
-	                                           gateway_rdg_redirect_settings_eligible,
-	                                           gateway_rdg_detach_for_redirect,
-	                                           gateway_rdg_reopen_for_redirect };
+                                               gateway_rdg_new,
+                                               gateway_rdg_free,
+                                               gateway_rdg_connect,
+                                               gateway_rdg_take_front_bio,
+                                               gateway_rdg_get_event_handles,
+                                               gateway_rdg_get_udp_info,
+                                               nullptr,
+                                               gateway_rdg_redirect_settings_eligible,
+                                               gateway_rdg_detach_for_redirect,
+                                               gateway_rdg_reopen_for_redirect };
 
 /* --- TSG (RPC) --- */
 
@@ -229,6 +237,7 @@ static const rdpGatewayOps gateway_tsg_ops = {
 	gateway_tsg_connect,
 	gateway_tsg_take_front_bio,
 	gateway_tsg_get_event_handles,
+	nullptr,
 	"[MS-TSGU] 3.2.3: TsProxyCloseChannel moves an RPC tunnel to Tunnel Close Pending, and "
 	"TsProxyCreateChannel is only valid in Authorized, so a new channel needs a new tunnel",
 	nullptr,
@@ -421,6 +430,14 @@ DWORD gateway_get_event_handles(rdpGateway* gateway, HANDLE* events, DWORD count
 {
 	WINPR_ASSERT(gateway);
 	return gateway->ops->GetEventHandles(gateway->backend, events, count);
+}
+
+BOOL gateway_get_udp_info(rdpGateway* gateway, rdpGatewayUdpInfo* info)
+{
+	WINPR_ASSERT(info);
+	if (!gateway || gateway->detached || !gateway->ops->GetUdpInfo)
+		return FALSE;
+	return gateway->ops->GetUdpInfo(gateway->backend, info);
 }
 
 BOOL gateway_supports_redirect(const rdpGateway* gateway)

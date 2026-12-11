@@ -67,6 +67,14 @@ struct rdp_rdg
 	size_t nextControlPayloadDiscardCount;
 	BYTE nextDataLength[2];
 	size_t nextDataLengthRead;
+
+	/* [MS-TSGU] UDP side-channel parameters negotiated over the HTTP main channel. */
+	BOOL udpSupported;
+	UINT16 udpPort;
+	BYTE* udpAuthnCookie;
+	size_t udpAuthnCookieLength;
+	BOOL hasCorrelationId;
+	BYTE correlationId[16];
 };
 
 enum
