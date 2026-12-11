@@ -749,7 +749,11 @@ char* getConfigOption(BOOL system, const char* option)
 	WINPR_JSON* obj = WINPR_JSON_GetObjectItemCaseSensitive(file, option);
 	if (obj)
 	{
-		const char* val = WINPR_JSON_GetStringValue(obj);
+		const char* val = nullptr;
+		if (WINPR_JSON_IsBool(obj))
+			val = WINPR_JSON_IsTrue(obj) ? "true" : "false";
+		else
+			val = WINPR_JSON_GetStringValue(obj);
 		if (val)
 			res = _strdup(val);
 	}
