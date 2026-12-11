@@ -96,27 +96,28 @@ function h264_wc_copy(frame, t)
 	}
 	if (frame.format !== "NV12")
 		return Promise.resolve(-4);
-	/* hardware decoders return NV12: split the interleaved chroma plane */
-	const tmp = new Uint8Array(frame.allocationSize());
-	return frame.copyTo(tmp).then((layout) => {
-		const heap = HEAPU8;
-		for (let r = 0; r < h; r++)
-		{
-			const s = layout[0].offset + r * layout[0].stride;
-			heap.set(tmp.subarray(s, s + w), t.y + r * t.ys);
-		}
-		for (let r = 0; r < ch; r++)
-		{
-			const s = layout[1].offset + r * layout[1].stride, du = t.u + r * t.cs,
-			      dv = t.v + r * t.cs;
-			for (let x = 0; x < cw; x++)
-			{
-				heap[du + x] = tmp[s + 2 * x];
-				heap[dv + x] = tmp[s + 2 * x + 1];
-			}
-		}
-		return 1;
-	});
+	/* Hardware decoders return NV12, which copyTo can't split (it converts to RGB only). The
+	 * luma goes to its plane and the interleaved chroma into the V plane, which has room for
+	 * it (full resolution, see h264_webcodecs.c); the pairs are then split in place, front to
+	 * back: V byte x of a row is written after pair x / 2 (bytes 2x and 2x + 1) was read. */
+	const view = HEAPU8.subarray(t.y, t.v + t.cs * ch);
+	return frame
+	    .copyTo(view,
+	            { layout: [{ offset: 0, stride: t.ys }, { offset: t.v - t.y, stride: t.cs }] })
+	    .then(() => {
+		    const heap = HEAPU8;
+		    for (let r = 0; r < ch; r++)
+		    {
+			    const pv = t.v + r * t.cs, pu = t.u + r * t.cs;
+			    for (let x = 0; x < cw; x++)
+			    {
+				    const cb = heap[pv + 2 * x], cr = heap[pv + 2 * x + 1];
+				    heap[pu + x] = cb;
+				    heap[pv + x] = cr;
+			    }
+		    }
+		    return 1;
+	    });
 }
 
 /* Opens a decoder slot once the browser has confirmed it can decode the codec of the probe

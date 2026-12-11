@@ -45,6 +45,9 @@ endif()
 
 if(BUILD_TESTING_INTERNAL)
   list(APPEND TESTS TestFreeRDPCodecMppc.c TestFreeRDPCodecNCrush.c TestFreeRDPCodecXCrush.c)
+  if(NOT BUILD_TESTING_NO_H264)
+    list(APPEND TESTS TestFreeRDPCodecH264I420.c)
+  endif()
 endif()
 
 file(GLOB CURSOR_TESTCASES_C LIST_DIRECTORIES false RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "cursor/*.c")

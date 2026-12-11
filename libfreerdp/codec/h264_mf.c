@@ -62,6 +62,12 @@ static const GUID sMFVideoFormat_H264 = {
 static const GUID sMFVideoFormat_IYUV = {
 	0x56555949, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
 };
+static const GUID sMFVideoFormat_I420 = {
+	0x30323449, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
+};
+static const GUID sMFVideoFormat_YV12 = {
+	0x32315659, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
+};
 static const GUID sMFVideoFormat_HEVC = {
 	0x43564548, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
 };
@@ -129,6 +135,14 @@ typedef HRESULT(__stdcall* pfnMFTEnumEx)(GUID guidCategory, UINT32 Flags,
                                          const MFT_REGISTER_TYPE_INFO* pOutputType,
                                          IMFActivate*** pppMFTActivate, UINT32* pnumMFTActivate);
 
+/* How a picture is laid out in a media buffer */
+typedef enum
+{
+	MF_YUV_I420, /* IYUV / I420: Y, U and V planes, used as they are */
+	MF_YUV_YV12, /* Y, V and U planes, used with the chroma planes swapped */
+	MF_YUV_NV12  /* Y and interleaved U/V: when no planar type is offered, converted */
+} MF_YUV_LAYOUT;
+
 typedef struct
 {
 	ICodecAPI* codecApi;
@@ -139,7 +153,8 @@ typedef struct
 	UINT32 frameWidth;
 	UINT32 frameHeight;
 	IMFSample* outputSample;
-	IMFMediaBuffer* outputBuffer;
+	IMFMediaBuffer* lockedBuffer; /* holds the published IYUV planes until the next picture */
+	H264_I420_PICTURE i420;       /* NV12 or bottom-up output, converted to I420 */
 	HMODULE mfplat;
 	pfnMFStartup MFStartup;
 	pfnMFShutdown MFShutdown;
@@ -148,8 +163,8 @@ typedef struct
 	pfnMFCreateMediaType MFCreateMediaType;
 	pfnMFTEnumEx MFTEnumEx;
 	UINT32 stride;
-	BOOL bottomUp;
-	BOOL nv12; /* decoder output is NV12 (interleaved chroma) instead of IYUV */
+	MF_YUV_LAYOUT layout;    /* of the decoder output type */
+	MF_YUV_LAYOUT encLayout; /* of the encoder input type */
 	LONGLONG decSampleTime;
 	BOOL hevcAudSent; /* the last input ended with the access unit delimiter of the next frame */
 
@@ -196,46 +211,92 @@ static LONGLONG mf_encoder_now_100ns(void)
 	return (LONGLONG)GetTickCount64() * 10000LL;
 }
 
-WINPR_ATTR_NODISCARD
-static HRESULT mf_find_output_type(H264_CONTEXT_MF* sys, const GUID* guid,
-                                   IMFMediaType** ppMediaType)
+/* The 4:2:0 subtypes FreeRDP exchanges with a transform, best first: the planar ones are used as
+ * they are (YV12 with the chroma planes swapped), NV12 is converted. */
+typedef struct
 {
-	DWORD idx = 0;
-	GUID mediaGuid = WINPR_C_ARRAY_INIT;
-	HRESULT hr = S_OK;
-	IMFMediaType* pMediaType = nullptr;
+	const GUID* subtype;
+	MF_YUV_LAYOUT layout;
+	const char* name;
+} MF_YUV_TYPE;
 
+static const MF_YUV_TYPE sYuvTypes[] = { { &sMFVideoFormat_IYUV, MF_YUV_I420, "IYUV" },
+	                                     { &sMFVideoFormat_I420, MF_YUV_I420, "I420" },
+	                                     { &sMFVideoFormat_YV12, MF_YUV_YV12, "YV12" },
+	                                     { &sMFVideoFormat_NV12, MF_YUV_NV12, "NV12" } };
+
+/* Asks the transform which types its input or output stream takes and gives the best of
+ * sYuvTypes among them, with the media type it listed (to be released by the caller).
+ * @return S_OK, MF_E_INVALIDMEDIATYPE if it lists none of them, or the error of the query */
+WINPR_ATTR_NODISCARD
+static HRESULT mf_select_yuv_type(H264_CONTEXT_MF* sys, BOOL output, const MF_YUV_TYPE** pType,
+                                  IMFMediaType** ppMediaType)
+{
 	WINPR_ASSERT(sys);
 	WINPR_ASSERT(sys->transform);
-	WINPR_ASSERT(guid);
+	WINPR_ASSERT(pType);
 	WINPR_ASSERT(ppMediaType);
 
-	while (1)
-	{
-		hr = sys->transform->lpVtbl->GetOutputAvailableType(sys->transform, 0, idx, &pMediaType);
+	size_t best = ARRAYSIZE(sYuvTypes);
+	IMFMediaType* bestType = nullptr;
+	HRESULT hr = S_OK;
 
+	for (DWORD idx = 0;; idx++)
+	{
+		IMFMediaType* type = nullptr;
+		hr = output ? sys->transform->lpVtbl->GetOutputAvailableType(sys->transform, 0, idx, &type)
+		            : sys->transform->lpVtbl->GetInputAvailableType(sys->transform, 0, idx, &type);
 		if (FAILED(hr))
 			break;
 
-		/* a type without a subtype can't be the one we look for, try the next */
-		if (SUCCEEDED(pMediaType->lpVtbl->GetGUID(pMediaType, &sMF_MT_SUBTYPE, &mediaGuid)) &&
-		    IsEqualGUID(&mediaGuid, guid))
+		GUID subtype = WINPR_C_ARRAY_INIT;
+		size_t rank = ARRAYSIZE(sYuvTypes);
+		if (SUCCEEDED(type->lpVtbl->GetGUID(type, &sMF_MT_SUBTYPE, &subtype)))
 		{
-			*ppMediaType = pMediaType;
-			return S_OK;
+			for (size_t x = 0; x < ARRAYSIZE(sYuvTypes); x++)
+			{
+				if (IsEqualGUID(&subtype, sYuvTypes[x].subtype))
+				{
+					rank = x;
+					break;
+				}
+			}
 		}
 
-		pMediaType->lpVtbl->Release(pMediaType);
-		idx++;
+		if (rank < best)
+		{
+			if (bestType)
+				bestType->lpVtbl->Release(bestType);
+			bestType = type;
+			best = rank;
+		}
+		else
+			type->lpVtbl->Release(type);
 	}
 
-	return hr;
+	/* the list ends with MF_E_NO_MORE_TYPES, anything else is an error of the query */
+	if (hr != MF_E_NO_MORE_TYPES)
+	{
+		if (bestType)
+			bestType->lpVtbl->Release(bestType);
+		return hr;
+	}
+
+	if (!bestType)
+		return MF_E_INVALIDMEDIATYPE;
+
+	*pType = &sYuvTypes[best];
+	*ppMediaType = bestType;
+	return S_OK;
 }
 
-/* The H264 decoder offers IYUV, HEVC decoders (HEVC Video Extensions) usually only NV12 */
+/* The decoder is configured for the best output type it lists (mf_select_yuv_type): planar
+ * pictures are then read in place. The H264 decoder lists IYUV, I420 and YV12; HEVC decoders
+ * (HEVC Video Extensions) usually only NV12. */
 WINPR_ATTR_NODISCARD
-static HRESULT mf_select_output_type(H264_CONTEXT_MF* sys)
+static HRESULT mf_select_output_type(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 {
+	WINPR_ASSERT(h264);
 	WINPR_ASSERT(sys);
 
 	if (sys->outputType)
@@ -244,17 +305,18 @@ static HRESULT mf_select_output_type(H264_CONTEXT_MF* sys)
 		sys->outputType = nullptr;
 	}
 
-	HRESULT hr = mf_find_output_type(sys, &sMFVideoFormat_IYUV, &sys->outputType);
-	sys->nv12 = FALSE;
-	if (FAILED(hr))
-	{
-		hr = mf_find_output_type(sys, &sMFVideoFormat_NV12, &sys->outputType);
-		sys->nv12 = SUCCEEDED(hr);
-	}
+	const MF_YUV_TYPE* type = nullptr;
+	HRESULT hr = mf_select_yuv_type(sys, TRUE, &type, &sys->outputType);
 	if (FAILED(hr))
 		return hr;
 
-	return sys->transform->lpVtbl->SetOutputType(sys->transform, 0, sys->outputType, 0);
+	hr = sys->transform->lpVtbl->SetOutputType(sys->transform, 0, sys->outputType, 0);
+	if (FAILED(hr))
+		return hr;
+
+	sys->layout = type->layout;
+	WLog_Print(h264->log, WLOG_DEBUG, "decoder output type %s", type->name);
+	return hr;
 }
 
 WINPR_ATTR_NODISCARD
@@ -262,10 +324,12 @@ static HRESULT mf_create_output_sample(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 {
 	HRESULT hr = S_OK;
 	MFT_OUTPUT_STREAM_INFO streamInfo;
+	IMFMediaBuffer* outputBuffer = nullptr;
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(sys);
 	WINPR_ASSERT(sys->transform);
+	WINPR_ASSERT(!sys->lockedBuffer);
 
 	if (sys->outputSample)
 	{
@@ -289,7 +353,14 @@ static HRESULT mf_create_output_sample(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 		goto error;
 	}
 
-	hr = sys->MFCreateMemoryBuffer(streamInfo.cbSize, &sys->outputBuffer);
+	/* The planes of a picture are read in place (mf_publish_picture): leave room behind them
+	 * for the conversion primitives, which load whole vectors at the right edge */
+	if (streamInfo.cbSize > UINT32_MAX - 64u)
+	{
+		hr = E_INVALIDARG;
+		goto error;
+	}
+	hr = sys->MFCreateMemoryBuffer(streamInfo.cbSize + 64u, &outputBuffer);
 
 	if (FAILED(hr))
 	{
@@ -297,7 +368,7 @@ static HRESULT mf_create_output_sample(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 		goto error;
 	}
 
-	hr = sys->outputSample->lpVtbl->AddBuffer(sys->outputSample, sys->outputBuffer);
+	hr = sys->outputSample->lpVtbl->AddBuffer(sys->outputSample, outputBuffer);
 
 	if (FAILED(hr))
 	{
@@ -305,40 +376,121 @@ static HRESULT mf_create_output_sample(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 		goto error;
 	}
 
-	sys->outputBuffer->lpVtbl->Release(sys->outputBuffer);
 error:
+	if (outputBuffer)
+		outputBuffer->lpVtbl->Release(outputBuffer);
 	return hr;
 }
 
-/* IYUV output: full size Y plane followed by the quarter size U and V planes
- * NV12 output: full size Y plane followed by one half height plane of interleaved U/V samples,
- *              plane 1 addresses it, plane 2 is not used */
-WINPR_ATTR_NODISCARD
-static size_t getSrcOffset(const H264_CONTEXT_MF* sys, UINT32 line, size_t plane)
+/* The output buffer holds the planes one after another, top-down:
+ * I420: full size Y plane followed by the quarter size U and V planes
+ * YV12: as I420, with V before U
+ * NV12: full size Y plane followed by one half height plane of interleaved U/V samples,
+ *       plane 1 addresses it, plane 2 is not used
+ * Gives the offset of a plane in the buffer, its stride and where it ends. */
+static size_t mf_plane(const H264_CONTEXT_MF* sys, size_t plane, UINT32* pStride, size_t* pEnd)
 {
 	WINPR_ASSERT(sys);
+	WINPR_ASSERT(pStride);
+	WINPR_ASSERT(pEnd);
+	WINPR_ASSERT(plane < ((sys->layout == MF_YUV_NV12) ? 2u : 3u));
 
-	if (sys->nv12)
-	{
-		WINPR_ASSERT(plane < 2);
-		const size_t height = (plane == 0) ? sys->frameHeight : sys->frameHeight / 2u;
-		const size_t offset = (plane == 0) ? 0 : (size_t)sys->stride * sys->frameHeight;
-		WINPR_ASSERT(line < height);
-		const size_t row = sys->bottomUp ? height - line - 1u : line;
-		return offset + row * sys->stride;
-	}
-
-	const size_t stride = (plane == 0) ? sys->stride : sys->stride / 2u;
-	const size_t height = (plane == 0) ? sys->frameHeight : sys->frameHeight / 2u;
+	const size_t chromaHeight = (sys->frameHeight + 1ull) / 2ull;
+	const UINT32 stride =
+	    ((plane == 0) || (sys->layout == MF_YUV_NV12)) ? sys->stride : sys->stride / 2u;
+	const size_t height = (plane == 0) ? sys->frameHeight : chromaHeight;
 	size_t offset = 0;
 	if (plane > 0)
-		offset += (size_t)sys->stride * sys->frameHeight;
+		offset += 1ull * sys->stride * sys->frameHeight;
 	if (plane > 1)
-		offset += stride * height;
+		offset += 1ull * stride * height;
 
-	WINPR_ASSERT(line < height);
-	const size_t row = sys->bottomUp ? height - line - 1u : line;
-	return offset + row * stride;
+	*pStride = stride;
+	*pEnd = offset + 1ull * stride * height;
+	return offset;
+}
+
+/* Forgets the published picture and unlocks the output buffer it was read from */
+static void mf_release_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	if (!h264->Compressor)
+		h264_clear_decoded(h264);
+
+	if (sys->lockedBuffer)
+	{
+		(void)sys->lockedBuffer->lpVtbl->Unlock(sys->lockedBuffer);
+		sys->lockedBuffer->lpVtbl->Release(sys->lockedBuffer);
+		sys->lockedBuffer = nullptr;
+	}
+}
+
+/* Publishes the locked output buffer to h264.c as I420. Planar output is read in place and
+ * stays locked until the next picture, NV12 output (decoders without a planar type) is
+ * converted once. *pKeepLocked tells if the buffer must stay locked. */
+WINPR_ATTR_NODISCARD
+static BOOL mf_publish_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, BYTE* buffer,
+                               size_t length, BOOL* pKeepLocked)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+	WINPR_ASSERT(buffer);
+	WINPR_ASSERT(pKeepLocked);
+
+	*pKeepLocked = FALSE;
+	if ((sys->stride == 0) || (sys->frameWidth == 0) || (sys->frameHeight == 0) ||
+	    (sys->frameWidth > sys->stride))
+	{
+		WLog_Print(h264->log, WLOG_ERROR,
+		           "invalid output layout %" PRIu32 "x%" PRIu32 " stride %" PRIu32, sys->frameWidth,
+		           sys->frameHeight, sys->stride);
+		return FALSE;
+	}
+
+	BYTE* planes[3] = WINPR_C_ARRAY_INIT;
+	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
+	const size_t count = (sys->layout == MF_YUV_NV12) ? 2 : 3;
+	for (size_t x = 0; x < count; x++)
+	{
+		size_t end = 0;
+		const size_t offset = mf_plane(sys, x, &strides[x], &end);
+		if (end > length)
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "output buffer too small: %" PRIuz " < %" PRIuz,
+			           length, end);
+			return FALSE;
+		}
+		planes[x] = &buffer[offset];
+	}
+
+	switch (sys->layout)
+	{
+		case MF_YUV_NV12:
+			if (!h264_i420_picture_from_nv12(&sys->i420, planes[0], strides[0], planes[1],
+			                                 strides[1], sys->frameWidth, sys->frameHeight))
+				return FALSE;
+			h264_set_decoded_i420(h264, sys->i420.plane, sys->i420.stride, sys->frameWidth,
+			                      sys->frameHeight);
+			return TRUE;
+
+		case MF_YUV_YV12:
+		{
+			BYTE* v = planes[1];
+			planes[1] = planes[2];
+			planes[2] = v;
+		}
+		break;
+
+		case MF_YUV_I420:
+		default:
+			break;
+	}
+
+	h264_set_decoded_i420(h264, planes, strides, sys->frameWidth, sys->frameHeight);
+	*pKeepLocked = TRUE;
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -394,8 +546,9 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 
 	H264_CONTEXT_MF* sys = (H264_CONTEXT_MF*)h264->pSystemData;
 	WINPR_ASSERT(sys);
-	UINT32* iStride = h264->iStride;
-	BYTE** pYUVData = h264->pYUVData;
+
+	/* the published planes may be the output sample's buffer, which is written again below */
+	mf_release_picture(h264, sys);
 
 	/* The HEVC decoder only finishes a picture when the next access unit starts, which would
 	 * show every frame one update late. RDP sends one complete frame per surface command:
@@ -496,7 +649,7 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 	{
 		UINT64 frameSize = 0;
 
-		hr = mf_select_output_type(sys);
+		hr = mf_select_output_type(h264, sys);
 
 		if (FAILED(hr))
 		{
@@ -527,9 +680,9 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE,
 		                                        &sys->stride);
 
-		if (FAILED(hr) && sys->nv12)
+		if (FAILED(hr))
 		{
-			/* NV12 is a planar 8 bit format, the stride defaults to the width */
+			/* all output types are 8 bit per sample, the stride defaults to the width */
 			sys->stride = sys->frameWidth;
 			hr = S_OK;
 		}
@@ -541,13 +694,13 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 			goto error;
 		}
 
-		const INT32 istride = (INT32)sys->stride;
-		sys->bottomUp = (istride < 0);
-		if (sys->bottomUp)
-			sys->stride = istride * -1;
-
-		if (!avc420_ensure_buffer(h264, sys->stride, sys->frameWidth, sys->frameHeight))
+		/* YUV output is top-down, a negative (bottom-up) stride is not expected */
+		if ((INT32)sys->stride <= 0)
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "unsupported output stride %" PRId32,
+			           (INT32)sys->stride);
 			goto error;
+		}
 
 		/* the decoder still holds the frame, fetch it with the new output type */
 		hr = mf_process_output(sys);
@@ -590,59 +743,30 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 			goto error;
 		}
 
-		if ((sys->stride == 0) || (cbCurrentLength / 3u / sys->stride < sys->frameHeight / 2u))
+		BOOL keepLocked = FALSE;
+		if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength, &keepLocked))
 		{
-			WLog_Print(h264->log, WLOG_ERROR, "output buffer too small: %" PRIu32 "",
-			           cbCurrentLength);
 			(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
 			goto error;
 		}
 
-		/* Copy data from decoder buffer to our YUV buffer.
-		 * strides differ (the YUV buffer is always larger) so copy only data available from the
-		 * decoder buffer but increment the YUV buffer with the YUV buffer strides.
-		 */
-		for (UINT32 x = 0; x < sys->frameHeight; x++)
+		if (keepLocked)
 		{
-			const size_t srcOffset = getSrcOffset(sys, x, 0);
-			const UINT32 dstOffset = (UINT32)iStride[0] * x;
-			CopyMemory(&pYUVData[0][dstOffset], &buffer[srcOffset], sys->stride);
+			/* the planes are read in place, unlocked by mf_release_picture */
+			sys->lockedBuffer = outputBuffer;
+			outputBuffer = nullptr;
 		}
-		for (UINT32 x = 0; x < sys->frameHeight / 2; x++)
+		else
 		{
-			const UINT32 dstUOffset = (UINT32)iStride[1] * x;
-			const UINT32 dstVOffset = (UINT32)iStride[2] * x;
+			hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
 
-			if (sys->nv12)
+			if (FAILED(hr))
 			{
-				const BYTE* uv = &buffer[getSrcOffset(sys, x, 1)];
-				BYTE* u = &pYUVData[1][dstUOffset];
-				BYTE* v = &pYUVData[2][dstVOffset];
-				for (UINT32 y = 0; y < sys->stride / 2ull; y++)
-				{
-					u[y] = uv[2ull * y];
-					v[y] = uv[2ull * y + 1ull];
-				}
-			}
-			else
-			{
-				const size_t srcUOffset = getSrcOffset(sys, x, 1);
-				const size_t srcVOffset = getSrcOffset(sys, x, 2);
-				CopyMemory(&pYUVData[1][dstUOffset], &buffer[srcUOffset], sys->stride / 2ull);
-				CopyMemory(&pYUVData[2][dstVOffset], &buffer[srcVOffset], sys->stride / 2ull);
+				WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
+				goto error;
 			}
 		}
 
-		hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		h264->YUVWidth = sys->frameWidth;
-		h264->YUVHeight = sys->frameHeight;
 		rc = 1;
 	}
 
@@ -654,7 +778,10 @@ error:
 	if (inputBuffer)
 		inputBuffer->lpVtbl->Release(inputBuffer);
 	if (rc < 0)
+	{
+		mf_release_picture(h264, sys);
 		WLog_Print(h264->log, WLOG_ERROR, "decompression failed");
+	}
 	return rc;
 }
 
@@ -965,8 +1092,36 @@ static BOOL mf_encoder_configure(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT3
 		goto fail;
 	}
 
-	hr = mf_encoder_media_type(sys, &sys->inputType, &sMFVideoFormat_NV12, width, height, frameRate,
+	/* The frames come as I420 (h264.c). With the output type set, the encoder lists the input
+	 * types it takes and the best of them is used (mf_select_yuv_type): the frames are copied
+	 * as they are into a planar one, interleaved into NV12 (mf_compress). An encoder that can't
+	 * list them gets NV12, which H.264 encoder MFTs take. */
+	const MF_YUV_TYPE* input = &sYuvTypes[ARRAYSIZE(sYuvTypes) - 1];
+	{
+		IMFMediaType* listed = nullptr;
+		hr = mf_select_yuv_type(sys, FALSE, &input, &listed);
+		if (listed)
+			listed->lpVtbl->Release(listed);
+		/* input keeps NV12 when the encoder has no list (E_NOTIMPL) */
+		if (FAILED(hr) && (hr != E_NOTIMPL))
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "encoder lists no usable input type: 0x%08" PRIX32 "",
+			           (UINT32)hr);
+			goto fail;
+		}
+	}
+
+	if (sys->inputType)
+	{
+		sys->inputType->lpVtbl->Release(sys->inputType);
+		sys->inputType = nullptr;
+	}
+
+	hr = mf_encoder_media_type(sys, &sys->inputType, input->subtype, width, height, frameRate,
 	                           bitRate);
+	/* the frames are packed (mf_encoder_copy_*): rows of exactly the width */
+	if (SUCCEEDED(hr))
+		hr = sys->inputType->lpVtbl->SetUINT32(sys->inputType, &sMF_MT_DEFAULT_STRIDE, width);
 	if (FAILED(hr))
 	{
 		WLog_Print(h264->log, WLOG_ERROR, "encoder input type failure: 0x%08" PRIX32 "",
@@ -977,10 +1132,12 @@ static BOOL mf_encoder_configure(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT3
 	hr = sys->transform->lpVtbl->SetInputType(sys->transform, 0, sys->inputType, 0);
 	if (FAILED(hr))
 	{
-		WLog_Print(h264->log, WLOG_ERROR, "encoder SetInputType failure: 0x%08" PRIX32 "",
-		           (UINT32)hr);
+		WLog_Print(h264->log, WLOG_ERROR, "encoder SetInputType (%s) failure: 0x%08" PRIX32 "",
+		           input->name, (UINT32)hr);
 		goto fail;
 	}
+	sys->encLayout = input->layout;
+	WLog_Print(h264->log, WLOG_DEBUG, "encoder input type %s", input->name);
 
 	hr = sys->transform->lpVtbl->GetOutputStreamInfo(sys->transform, 0, &streamInfo);
 	if (FAILED(hr))
@@ -1327,7 +1484,33 @@ static BOOL mf_encoder_update(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UINT32 w
 	return TRUE;
 }
 
-/* I420 planes as FreeRDP holds them -> one NV12 buffer of width x height */
+/* I420 planes as FreeRDP holds them -> one IYUV (or YV12, V before U) buffer of width x height,
+ * the planes packed */
+static void mf_encoder_copy_i420(BYTE* WINPR_RESTRICT dst, const BYTE** WINPR_RESTRICT pSrcYuv,
+                                 const UINT32* WINPR_RESTRICT pStride, UINT32 width, UINT32 height,
+                                 BOOL yv12)
+{
+	WINPR_ASSERT(dst);
+	WINPR_ASSERT(pSrcYuv);
+	WINPR_ASSERT(pStride);
+
+	for (UINT32 y = 0; y < height; y++)
+		memcpy(&dst[1ull * y * width], &pSrcYuv[0][1ull * y * pStride[0]], width);
+
+	const UINT32 chromaWidth = width / 2;
+	BYTE* chroma = &dst[1ull * width * height];
+	for (size_t x = 1; x < 3; x++)
+	{
+		const size_t p = yv12 ? 3 - x : x;
+		for (UINT32 y = 0; y < height / 2; y++)
+			memcpy(&chroma[1ull * y * chromaWidth], &pSrcYuv[p][1ull * y * pStride[p]],
+			       chromaWidth);
+		chroma += 1ull * chromaWidth * (height / 2);
+	}
+}
+
+/* Fallback for encoders without a planar input type:
+ * I420 planes as FreeRDP holds them -> one NV12 buffer of width x height */
 static void mf_encoder_copy_nv12(BYTE* WINPR_RESTRICT dst, const BYTE** WINPR_RESTRICT pSrcYuv,
                                  const UINT32* WINPR_RESTRICT pStride, UINT32 width, UINT32 height)
 {
@@ -1391,7 +1574,8 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 	const UINT32 frameRate = (h264->FrameRate > 0) ? h264->FrameRate : 30;
 	const UINT32 bitRate = (h264->BitRate > 0) ? h264->BitRate : 1000000;
 
-	/* one NV12 frame; the encoder's output buffer is sized the same way */
+	/* one 4:2:0 frame (IYUV or NV12, same size); the encoder's output buffer is sized the same way
+	 */
 	const UINT64 size64 = 3ull * width * height / 2;
 	if (size64 > UINT32_MAX)
 		return -1;
@@ -1423,7 +1607,13 @@ static int mf_compress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE** WINPR_RES
 
 	const BOOL fits = (maxLength >= size);
 	if (fits)
-		mf_encoder_copy_nv12(data, ppSrcYuv, pStride, width, height);
+	{
+		if (sys->encLayout == MF_YUV_NV12)
+			mf_encoder_copy_nv12(data, ppSrcYuv, pStride, width, height);
+		else
+			mf_encoder_copy_i420(data, ppSrcYuv, pStride, width, height,
+			                     sys->encLayout == MF_YUV_YV12);
+	}
 
 	/* one Unlock for both outcomes, so its result is checked on every path */
 	hr = buffer->lpVtbl->Unlock(buffer);
@@ -1560,6 +1750,9 @@ static void mf_uninit(H264_CONTEXT* h264)
 
 	if (sys)
 	{
+		mf_release_picture(h264, sys);
+		h264_i420_picture_free(&sys->i420);
+
 		if (sys->transform)
 		{
 			sys->transform->lpVtbl->Release(sys->transform);
@@ -1607,12 +1800,6 @@ static void mf_uninit(H264_CONTEXT* h264)
 			if (mf_plat_loaded(sys))
 				CoUninitialize();
 		}
-
-		for (size_t x = 0; x < sizeof(h264->pYUVData) / sizeof(h264->pYUVData[0]); x++)
-			winpr_aligned_free(h264->pYUVData[x]);
-
-		memset(h264->pYUVData, 0, sizeof(h264->pYUVData));
-		memset(h264->iStride, 0, sizeof(h264->iStride));
 
 		free(sys->encData);
 		free(sys);
@@ -1850,7 +2037,7 @@ static BOOL mf_init(H264_CONTEXT* h264)
 		}
 		else
 		{
-			hr = mf_select_output_type(sys);
+			hr = mf_select_output_type(h264, sys);
 
 			if (FAILED(hr))
 			{

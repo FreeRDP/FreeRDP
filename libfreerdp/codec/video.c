@@ -395,9 +395,8 @@ BOOL freerdp_video_sample_convert(FREERDP_VIDEO_CONTEXT* context, FREERDP_VIDEO_
 			return FALSE;
 		}
 
-		const UINT32 hwAccel = h264_context_get_option(context->h264, H264_CONTEXT_OPTION_HW_ACCEL);
-		const FREERDP_VIDEO_FORMAT yuvFormat =
-		    hwAccel ? FREERDP_VIDEO_FORMAT_NV12 : FREERDP_VIDEO_FORMAT_YUV420P;
+		/* h264_get_yuv_buffer gives I420, the input every H.264 subsystem takes */
+		const FREERDP_VIDEO_FORMAT yuvFormat = FREERDP_VIDEO_FORMAT_YUV420P;
 
 		BYTE* yuvData[3] = WINPR_C_ARRAY_INIT;
 		UINT32 yuvStrides[3] = WINPR_C_ARRAY_INIT;

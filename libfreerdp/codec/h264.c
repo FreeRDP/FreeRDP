@@ -62,7 +62,9 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 	stride += 32 - stride % 16;
 	pheight += 32 - pheight % 16;
 
-	const size_t nPlanes = h264->hwAccel ? 2 : 3;
+	/* The buffers hold I420 whatever the subsystem: yuv420_context_encode and
+	 * yuv444_context_encode write three planes, and every Compress takes them. */
+	const size_t nPlanes = 3;
 
 	for (size_t x = 0; x < nPlanes; x++)
 	{
@@ -78,19 +80,7 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 	if (isNull || (codedWidth != h264->width) || (width != h264->frameWidth) ||
 	    (height != h264->height) || (stride != h264->iStride[0]))
 	{
-		UINT32 iStride[3] = WINPR_C_ARRAY_INIT;
-		if (h264->hwAccel) /* NV12 */
-		{
-			iStride[0] = stride;
-			iStride[1] = stride;
-			iStride[2] = 0;
-		}
-		else /* I420 */
-		{
-			iStride[0] = stride;
-			iStride[1] = (stride + 1) / 2;
-			iStride[2] = (stride + 1) / 2;
-		}
+		const UINT32 iStride[3] = { stride, (stride + 1) / 2, (stride + 1) / 2 };
 
 		for (size_t x = 0; x < nPlanes; x++)
 		{
@@ -122,6 +112,120 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height)
 {
 	return yuv_ensure_buffer(h264, stride, width, height, width);
+}
+
+void h264_i420_picture_free(H264_I420_PICTURE* picture)
+{
+	if (!picture)
+		return;
+	winpr_aligned_free(picture->data);
+	const H264_I420_PICTURE empty = WINPR_C_ARRAY_INIT;
+	*picture = empty;
+}
+
+/* Lays the planes out for width x height, padded like yuv_ensure_buffer: the conversion
+ * primitives may touch a few columns and rows beyond the picture. Grows only. */
+WINPR_ATTR_NODISCARD
+static BOOL h264_i420_picture_ensure(H264_I420_PICTURE* picture, UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(picture);
+
+	if ((width == 0) || (height == 0) || (width > UINT16_MAX) || (height > UINT16_MAX))
+		return FALSE;
+
+	const size_t lumaStride = (width + 15ull) / 16ull * 16ull + 32ull;
+	const size_t chromaStride = lumaStride / 2ull;
+	const size_t lumaRows = (height + 1ull) / 2ull * 2ull + 32ull;
+	const size_t chromaRows = lumaRows / 2ull;
+	const size_t lumaSize = lumaStride * lumaRows;
+	const size_t chromaSize = chromaStride * chromaRows;
+	const size_t size = lumaSize + 2ull * chromaSize;
+
+	if (picture->capacity < size)
+	{
+		BYTE* data = winpr_aligned_calloc(size, 1, 32);
+		if (!data)
+			return FALSE;
+		winpr_aligned_free(picture->data);
+		picture->data = data;
+		picture->capacity = size;
+	}
+
+	picture->plane[0] = picture->data;
+	picture->plane[1] = picture->data + lumaSize;
+	picture->plane[2] = picture->data + lumaSize + chromaSize;
+	picture->stride[0] = (UINT32)lumaStride;
+	picture->stride[1] = (UINT32)chromaStride;
+	picture->stride[2] = (UINT32)chromaStride;
+	return TRUE;
+}
+
+/* Splits n Cb/Cr pairs into the two chroma planes */
+static void h264_deinterleave_row(const BYTE* WINPR_RESTRICT uv, BYTE* WINPR_RESTRICT u,
+                                  BYTE* WINPR_RESTRICT v, size_t n)
+{
+	for (size_t x = 0; x < n; x++)
+	{
+		u[x] = uv[2 * x];
+		v[x] = uv[2 * x + 1];
+	}
+}
+
+BOOL h264_i420_picture_from_nv12(H264_I420_PICTURE* WINPR_RESTRICT picture,
+                                 const BYTE* WINPR_RESTRICT pY, UINT32 yStride,
+                                 const BYTE* WINPR_RESTRICT pUV, UINT32 uvStride, UINT32 width,
+                                 UINT32 height)
+{
+	if (!picture || !pY || !pUV)
+		return FALSE;
+
+	const size_t chromaWidth = (width + 1ull) / 2ull;
+	const size_t chromaHeight = (height + 1ull) / 2ull;
+	if ((yStride < width) || (uvStride < 2ull * chromaWidth))
+		return FALSE;
+
+	if (!h264_i420_picture_ensure(picture, width, height))
+		return FALSE;
+
+	for (size_t y = 0; y < height; y++)
+		memcpy(&picture->plane[0][y * picture->stride[0]], &pY[y * yStride], width);
+
+	for (size_t y = 0; y < chromaHeight; y++)
+		h264_deinterleave_row(&pUV[y * uvStride], &picture->plane[1][y * picture->stride[1]],
+		                      &picture->plane[2][y * picture->stride[2]], chromaWidth);
+	return TRUE;
+}
+
+void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT32 stride[3],
+                           UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(!h264->Compressor);
+	WINPR_ASSERT(plane);
+	WINPR_ASSERT(stride);
+
+	for (size_t x = 0; x < 3; x++)
+	{
+		h264->pYUVData[x] = plane[x];
+		h264->iStride[x] = stride[x];
+	}
+	h264->YUVWidth = width;
+	h264->YUVHeight = height;
+	h264->yuv444 = FALSE;
+}
+
+void h264_clear_decoded(H264_CONTEXT* h264)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(!h264->Compressor);
+
+	for (size_t x = 0; x < 3; x++)
+	{
+		h264->pYUVData[x] = nullptr;
+		h264->iStride[x] = 0;
+	}
+	h264->YUVWidth = 0;
+	h264->YUVHeight = 0;
 }
 
 WINPR_ATTR_NODISCARD

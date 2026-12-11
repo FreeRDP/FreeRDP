@@ -87,8 +87,7 @@ static int openh264_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	SBufferInfo sBufferInfo = WINPR_C_ARRAY_INIT;
 	SSysMEMBuffer* pSystemBuffer = nullptr;
 	H264_CONTEXT_OPENH264* sys = nullptr;
-	UINT32* iStride = nullptr;
-	BYTE** pYUVData = nullptr;
+	BYTE* pYUVData[3] = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(pSrcData || (SrcSize == 0));
@@ -96,11 +95,8 @@ static int openh264_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	sys = (H264_CONTEXT_OPENH264*)h264->pSystemData;
 	WINPR_ASSERT(sys);
 
-	iStride = h264->iStride;
-	WINPR_ASSERT(iStride);
-
-	pYUVData = h264->pYUVData;
-	WINPR_ASSERT(pYUVData);
+	/* the planes of the last picture are the decoder's, the next DecodeFrame2 reuses them */
+	h264_clear_decoded(h264);
 
 	if (!sys->pDecoder)
 		return -2001;
@@ -112,13 +108,8 @@ static int openh264_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 		return -2007;
 	}
 
-	/*
-	 * Decompress the image.  The RDP host only seems to send I420 format.
-	 */
-	pYUVData[0] = nullptr;
-	pYUVData[1] = nullptr;
-	pYUVData[2] = nullptr;
-
+	/* OpenH264 decodes to I420 only (DECODER_OPTION_DATAFORMAT before 1.6), the planes are
+	 * published as they are */
 	WINPR_ASSERT(sys->pDecoder);
 	state = (*sys->pDecoder)
 	            ->DecodeFrame2(sys->pDecoder, pSrcData, WINPR_ASSERTING_INT_CAST(int, SrcSize),
@@ -162,9 +153,6 @@ static int openh264_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 #endif
 
 	pSystemBuffer = &sBufferInfo.UsrData.sSystemBuffer;
-	iStride[0] = WINPR_ASSERTING_INT_CAST(uint32_t, pSystemBuffer->iStride[0]);
-	iStride[1] = WINPR_ASSERTING_INT_CAST(uint32_t, pSystemBuffer->iStride[1]);
-	iStride[2] = WINPR_ASSERTING_INT_CAST(uint32_t, pSystemBuffer->iStride[1]);
 
 	if (sBufferInfo.iBufferStatus != 1)
 	{
@@ -185,12 +173,18 @@ static int openh264_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	if (!pYUVData[0] || !pYUVData[1] || !pYUVData[2])
 		return -2005;
 
-	if ((pSystemBuffer->iWidth <= 0) || (pSystemBuffer->iHeight <= 0))
+	if ((pSystemBuffer->iWidth <= 0) || (pSystemBuffer->iHeight <= 0) ||
+	    (pSystemBuffer->iStride[0] < pSystemBuffer->iWidth) ||
+	    (pSystemBuffer->iStride[1] < (pSystemBuffer->iWidth + 1) / 2))
 		return -2006;
 
-	h264->YUVWidth = WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iWidth);
-	h264->YUVHeight = WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iHeight);
-
+	/* one stride for both chroma planes */
+	const UINT32 strides[3] = { WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iStride[0]),
+		                        WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iStride[1]),
+		                        WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iStride[1]) };
+	h264_set_decoded_i420(h264, pYUVData, strides,
+	                      WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iWidth),
+	                      WINPR_ASSERTING_INT_CAST(UINT32, pSystemBuffer->iHeight));
 	return 1;
 }
 
@@ -394,6 +388,7 @@ static int openh264_compress(H264_CONTEXT* WINPR_RESTRICT h264,
 		}
 	}
 
+	/* the encoder takes the I420 planes of h264.c as they are */
 	pic.iPicWidth = (int)h264->width;
 	pic.iPicHeight = (int)h264->height;
 	pic.iColorFormat = videoFormatI420;
@@ -438,6 +433,10 @@ static void openh264_uninit(H264_CONTEXT* h264)
 
 	if (sysContexts)
 	{
+		/* the published planes go with the decoder */
+		if (!h264->Compressor)
+			h264_clear_decoded(h264);
+
 		for (UINT32 x = 0; x < h264->numSystemData; x++)
 		{
 			H264_CONTEXT_OPENH264* sys = &sysContexts[x];
