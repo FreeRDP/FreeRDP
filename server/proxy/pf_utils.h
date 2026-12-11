@@ -39,6 +39,17 @@ WINPR_ATTR_NODISCARD pf_utils_channel_mode pf_utils_get_channel_mode(const proxy
                                                                      const char* name);
 WINPR_ATTR_NODISCARD const char* pf_utils_channel_mode_string(pf_utils_channel_mode mode);
 
+/**
+ * @brief pf_config_static_channel_allowed Checks if the configuration allows forwarding the
+ *          static channel identified by 'name' to the target.
+ *
+ * @param cfg The proxy configuration to check against. Must NOT be nullptr.
+ * @param name The name of the channel. Must NOT be nullptr.
+ * @return TRUE if the channel may be forwarded, FALSE otherwise.
+ */
+WINPR_ATTR_NODISCARD BOOL pf_config_static_channel_allowed(const proxyConfig* cfg,
+                                                           const char* name);
+
 WINPR_ATTR_NODISCARD BOOL pf_utils_is_passthrough(const proxyConfig* config);
 
 #endif /* FREERDP_SERVER_PROXY_PFUTILS_H */

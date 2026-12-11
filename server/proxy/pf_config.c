@@ -1563,24 +1563,14 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 	return accept;
 }
 
-WINPR_ATTR_NODISCARD
-static BOOL config_plugin_channel_create(proxyPlugin* plugin, WINPR_ATTR_UNUSED proxyData* pdata,
-                                         void* param)
+BOOL pf_config_static_channel_allowed(const proxyConfig* cfg, const char* name)
 {
-	BOOL accept = 0;
-	const proxyChannelDataEventInfo* channel = (const proxyChannelDataEventInfo*)(param);
+	BOOL accept = FALSE;
 
-	WINPR_ASSERT(plugin);
-	WINPR_ASSERT(pdata);
-	WINPR_ASSERT(channel);
-
-	const struct config_plugin_data* custom = plugin->custom;
-	WINPR_ASSERT(custom);
-
-	const proxyConfig* cfg = custom->config;
 	WINPR_ASSERT(cfg);
+	WINPR_ASSERT(name);
 
-	pf_utils_channel_mode rc = pf_utils_get_channel_mode(cfg, channel->channel_name);
+	pf_utils_channel_mode rc = pf_utils_get_channel_mode(cfg, name);
 	switch (rc)
 	{
 		case PF_UTILS_CHANNEL_INTERCEPT:
@@ -1594,23 +1584,38 @@ static BOOL config_plugin_channel_create(proxyPlugin* plugin, WINPR_ATTR_UNUSED 
 	}
 	if (accept)
 	{
-		if (strncmp(CLIPRDR_SVC_CHANNEL_NAME, channel->channel_name,
-		            sizeof(CLIPRDR_SVC_CHANNEL_NAME)) == 0)
+		if (strncmp(CLIPRDR_SVC_CHANNEL_NAME, name, sizeof(CLIPRDR_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->Clipboard;
-		else if (strncmp(RDPSND_CHANNEL_NAME, channel->channel_name, sizeof(RDPSND_CHANNEL_NAME)) ==
-		         0)
+		else if (strncmp(RDPSND_CHANNEL_NAME, name, sizeof(RDPSND_CHANNEL_NAME)) == 0)
 			accept = cfg->AudioOutput;
-		else if (strncmp(RDPDR_SVC_CHANNEL_NAME, channel->channel_name,
-		                 sizeof(RDPDR_SVC_CHANNEL_NAME)) == 0)
+		else if (strncmp(RDPDR_SVC_CHANNEL_NAME, name, sizeof(RDPDR_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->DeviceRedirection;
-		else if (strncmp(DISP_DVC_CHANNEL_NAME, channel->channel_name,
-		                 sizeof(DISP_DVC_CHANNEL_NAME)) == 0)
+		else if (strncmp(DISP_DVC_CHANNEL_NAME, name, sizeof(DISP_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->DisplayControl;
-		else if (strncmp(RAIL_SVC_CHANNEL_NAME, channel->channel_name,
-		                 sizeof(RAIL_SVC_CHANNEL_NAME)) == 0)
+		else if (strncmp(RAIL_SVC_CHANNEL_NAME, name, sizeof(RAIL_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->RemoteApp;
 	}
 
+	return accept;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL config_plugin_channel_create(proxyPlugin* plugin, WINPR_ATTR_UNUSED proxyData* pdata,
+                                         void* param)
+{
+	const proxyChannelDataEventInfo* channel = (const proxyChannelDataEventInfo*)(param);
+
+	WINPR_ASSERT(plugin);
+	WINPR_ASSERT(pdata);
+	WINPR_ASSERT(channel);
+
+	const struct config_plugin_data* custom = plugin->custom;
+	WINPR_ASSERT(custom);
+
+	const proxyConfig* cfg = custom->config;
+	WINPR_ASSERT(cfg);
+
+	const BOOL accept = pf_config_static_channel_allowed(cfg, channel->channel_name);
 	WLog_DBG(TAG, "%s [static]: %s", channel->channel_name, boolstr(accept));
 	return accept;
 }
