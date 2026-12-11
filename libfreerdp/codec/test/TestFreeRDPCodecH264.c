@@ -585,8 +585,11 @@ static const BYTE solid_idr_64x64[] = {
 	0x85, 0x8c, 0x9c, 0x9c, 0x9d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5e
 };
 
+/* hwAccel: request hardware decoding before the reset, as gdi/gfx.c does whenever SoftwareGdi
+ * is off (/gdi:hw). A hardware decoder hands NV12 over, and the request must not decide the
+ * layout of the planes a decoder copies into. */
 WINPR_ATTR_NODISCARD
-static BOOL testDecode(BOOL separateParameters)
+static BOOL testDecode(BOOL separateParameters, BOOL hwAccel)
 {
 	BOOL rc = FALSE;
 	const UINT32 width = 64;
@@ -597,7 +600,9 @@ static BOOL testDecode(BOOL separateParameters)
 	H264_CONTEXT* h264 = h264_context_new(FALSE);
 	BYTE* dst = calloc(stride, height);
 
-	if (!h264 || !dst || !h264_context_reset(h264, width, height))
+	if (!h264 || !dst ||
+	    (hwAccel && !h264_context_set_option(h264, H264_CONTEXT_OPTION_HW_ACCEL, TRUE)) ||
+	    !h264_context_reset(h264, width, height))
 		goto fail;
 
 	/* The video channel can deliver SPS/PPS separately from the picture. */
@@ -655,6 +660,107 @@ static const BYTE solid_idr_64x64_hevc[] = {
 	0x72, 0xb4, 0x22, 0x40, 0x00, 0x00, 0x01, 0x28, 0x01, 0xaf, 0x78, 0xeb, 0x02, 0x01, 0xff, 0xe2,
 	0x61, 0xe8, 0x39, 0xd3, 0x4f, 0xed, 0xbf, 0xd4, 0x54, 0x79, 0xc0
 };
+
+/* 64x64, four flat quadrants, as one H.264 (baseline) and one HEVC IDR access unit, made with
+ *   ffmpeg -filter_complex "color=c=0xC04040:s=32x32:d=1[a];color=c=0x40C040:s=32x32:d=1[b];
+ *     color=c=0x4040C0:s=32x32:d=1[c];color=c=0xC0C040:s=32x32:d=1[d];
+ *     [a][b][c][d]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,format=yuv420p[v]" -map "[v]"
+ *     -frames:v 1 -c:v libx264 -profile:v baseline -qp 8 -x264-params no-deblock=1
+ *     -bsf:v "filter_units=remove_types=6|9" -f h264
+ * and the same with -c:v libx265 -tune zerolatency
+ *     -x265-params qp=8:bframes=0:deblock=false:sao=false:info=false,
+ * -bsf:v "filter_units=remove_types=35|39|40" -f hevc. Without deblocking each quadrant
+ * decodes flat: Y/U/V 104/109/184, 135/91/81, 83/184/119 and 168/72/137, left to right, top
+ * to bottom. */
+static const BYTE quadrants_64x64[] = {
+	0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0a, 0xd9, 0x04, 0x26, 0xc0, 0x44, 0x00, 0x00, 0x03,
+	0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c, 0x48, 0x99, 0x20, 0x00, 0x00, 0x00, 0x01, 0x68,
+	0xcb, 0x80, 0x4b, 0x2c, 0x80, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x00, 0x02,
+	0x51, 0x31, 0xc0, 0x00, 0x44, 0xce, 0x38, 0x00, 0x09, 0xeb, 0x49, 0xc4, 0x62, 0x80, 0x00, 0x9a,
+	0x84, 0x70, 0x00, 0x11, 0x21, 0x8e, 0x00, 0x02, 0xe6, 0x72, 0x75, 0xd7, 0x4f, 0x5c, 0xd8, 0xa0,
+	0x00, 0x24, 0x6b, 0x1c, 0x00, 0x05, 0x4c, 0xa3, 0x80, 0x00, 0xa3, 0xdd, 0xac, 0xce, 0x28, 0x00,
+	0x09, 0xc4, 0x47, 0x00, 0x01, 0x13, 0x38, 0xe0, 0x00, 0x27, 0xad, 0x6b, 0x5d, 0x74, 0xf5, 0xe0,
+};
+
+static const BYTE quadrants_64x64_hevc[] = {
+	0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+	0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x1e, 0x92, 0x80, 0x90, 0x00, 0x00, 0x00, 0x01,
+	0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+	0x00, 0x1e, 0xa0, 0x20, 0x81, 0x05, 0x96, 0x4a, 0x92, 0x4c, 0x2f, 0x01, 0x68, 0x08, 0x00, 0x00,
+	0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x40, 0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xc1,
+	0x71, 0xa1, 0xa4, 0x80, 0x00, 0x00, 0x01, 0x28, 0x01, 0xac, 0x15, 0xc0, 0x98, 0x94, 0x69, 0xfc,
+	0xa6, 0xff, 0xff, 0xfc, 0xa1, 0x2f, 0x7f, 0xfa, 0x2f, 0xc3, 0xaf, 0x6f, 0xde, 0x95, 0xff, 0xfe,
+	0xf3, 0xdf, 0xff, 0xef, 0xad, 0x26, 0xc1, 0x1f, 0x6b, 0xbb, 0xef, 0xfd, 0x8c, 0x2f, 0xff, 0xf7,
+	0x46, 0xe7, 0x0e, 0x2f, 0x7a, 0xc5, 0x3f, 0xe0, 0x9f, 0xac, 0x7c, 0x35, 0x4f,
+};
+
+/* The solid pictures above have the same chroma everywhere, so they let a decoder hand its
+ * picture over in a wrong layout unnoticed: NV12 rows in planes of half the stride, a wrong
+ * crop offset or chroma stride, U and V swapped. Decoding is bit exact, so every pixel of this
+ * one must have its quadrant's colour, the one FreeRDP's conversion gives those samples.
+ * hevc: skipped without an HEVC decoder. hwAccel: as testDecode. */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeQuadrants(BOOL hevc, BOOL hwAccel)
+{
+	BOOL rc = FALSE;
+	const UINT32 stride = 64 * 4;
+	const RECTANGLE_16 rect = { .left = 0, .top = 0, .right = 64, .bottom = 64 };
+	/* R, G, B of the quadrants: (256 Y + 403 (V - 128), 256 Y - 48 (U - 128) - 120 (V - 128),
+	 * 256 Y + 475 (U - 128)) >> 8 */
+	const BYTE expected[4][3] = {
+		{ 192, 81, 68 }, { 61, 163, 66 }, { 68, 76, 186 }, { 182, 174, 64 }
+	};
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+	BYTE* dst = calloc(stride, 64);
+
+	if (!h264 || !dst)
+		goto fail;
+	if (hevc && !h264_context_set_option(h264, H264_CONTEXT_OPTION_HEVC, TRUE))
+	{
+		(void)fprintf(stderr, "[%s] no HEVC decoder available, skipping\n", __func__);
+		rc = TRUE;
+		goto fail;
+	}
+	if ((hwAccel && !h264_context_set_option(h264, H264_CONTEXT_OPTION_HW_ACCEL, TRUE)) ||
+	    !h264_context_reset(h264, 64, 64))
+		goto fail;
+
+	const INT32 res =
+	    hevc ? avc420_decompress(h264, quadrants_64x64_hevc, sizeof(quadrants_64x64_hevc), dst,
+	                             PIXEL_FORMAT_BGRX32, stride, 64, 64, &rect, 1)
+	         : avc420_decompress(h264, quadrants_64x64, sizeof(quadrants_64x64), dst,
+	                             PIXEL_FORMAT_BGRX32, stride, 64, 64, &rect, 1);
+	if (res < 0)
+	{
+		(void)fprintf(stderr, "[%s] avc420_decompress failed: %" PRId32 "\n", __func__, res);
+		goto fail;
+	}
+
+	for (size_t y = 0; y < 64; y++)
+	{
+		for (size_t x = 0; x < 64; x++)
+		{
+			const BYTE* want = expected[(y / 32) * 2 + x / 32];
+			const BYTE* got = &dst[y * stride + x * 4]; /* B, G, R, X */
+			if ((abs(got[2] - want[0]) > 2) || (abs(got[1] - want[1]) > 2) ||
+			    (abs(got[0] - want[2]) > 2))
+			{
+				(void)fprintf(stderr,
+				              "[%s] %s, hwAccel %d: pixel %" PRIuz ",%" PRIuz " is %" PRIu8
+				              ",%" PRIu8 ",%" PRIu8 ", not %" PRIu8 ",%" PRIu8 ",%" PRIu8 "\n",
+				              __func__, hevc ? "HEVC" : "H.264", hwAccel, x, y, got[2], got[1],
+				              got[0], want[0], want[1], want[2]);
+				goto fail;
+			}
+		}
+	}
+	rc = TRUE;
+
+fail:
+	free(dst);
+	h264_context_free(h264);
+	return rc;
+}
 
 /* H264_CONTEXT_OPTION_HEVC: the picture must be available immediately, as for H264.
  * Skipped if no subsystem can decode HEVC (only MediaFoundation can, and only with the
@@ -1089,6 +1195,116 @@ fail:
 	return rc;
 }
 
+#if defined(WITH_MEDIA_FOUNDATION)
+static DWORD WINAPI busyThread(LPVOID arg)
+{
+	LONG* stop = arg;
+	/* an interlocked read on every turn would make the threads fight over its cache line */
+	while (InterlockedCompareExchange(stop, 0, 0) == 0)
+	{
+		for (volatile UINT32 x = 0; x < 100000; x++)
+		{
+		}
+	}
+	return 0;
+}
+
+/* Media Foundation's decoder works on threads of its own, and ProcessOutput does not wait for
+ * them: asked while the picture is still being decoded, it answers that it needs more input.
+ * Under CPU load that happens to a few new decoders in a hundred, on their first frame, and
+ * that picture then came out with the second frame, the second with the third, and so on.
+ * With half the processors kept busy (with all of them every thread switch waits, and the race
+ * is gone), new decoders decode an IDR and a P frame twice, each compared with its picture.
+ * It stops after 100 decoders or 3 seconds: it catches the race most of the time, not always. */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeUnderLoad(void)
+{
+	BOOL rc = FALSE;
+	const UINT32 stride = 64 * 4;
+	const RECTANGLE_16 rect = { 0, 0, 64, 64 };
+	const BYTE* frames[] = { avc444_idr, avc444_p };
+	const UINT32 sizes[] = { sizeof(avc444_idr), sizeof(avc444_p) };
+	BYTE expected[ARRAYSIZE(frames)][64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	BYTE dst[64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	LONG stop = 0;
+	HANDLE threads[64] = WINPR_C_ARRAY_INIT;
+	size_t count = 0;
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+
+	if (!h264 || !h264_context_reset(h264, 64, 64))
+		goto fail;
+	/* the race is Media Foundation's: on N editions, or Windows Server without the Media
+	 * Foundation feature, another decoder was chosen */
+	if (!h264->subsystem || (strcmp(h264->subsystem->name, "MediaFoundation") != 0))
+	{
+		(void)fprintf(stderr, "[%s] skipping, Media Foundation does not decode here\n", __func__);
+		rc = TRUE;
+		goto fail;
+	}
+	/* the same background everywhere: BGRX leaves the X byte alone */
+	memset(expected, 0xA5, sizeof(expected));
+	for (size_t f = 0; f < ARRAYSIZE(frames); f++)
+	{
+		if (avc420_decompress(h264, frames[f], sizes[f], expected[f], PIXEL_FORMAT_BGRX32, stride,
+		                      64, 64, &rect, 1) < 0)
+			goto fail;
+	}
+	/* the two pictures differ, else a picture shown late would go unnoticed */
+	if (memcmp(expected[0], expected[1], sizeof(expected[0])) == 0)
+		goto fail;
+	h264_context_free(h264);
+	h264 = nullptr;
+
+	{
+		SYSTEM_INFO info = WINPR_C_ARRAY_INIT;
+		GetSystemInfo(&info);
+		count = MIN(ARRAYSIZE(threads), MAX(1, info.dwNumberOfProcessors / 2));
+	}
+	for (size_t x = 0; x < count; x++)
+		threads[x] = CreateThread(nullptr, 0, busyThread, &stop, 0, nullptr);
+
+	const UINT64 end = GetTickCount64() + 3000;
+	for (size_t decoder = 0; (decoder < 100) && (GetTickCount64() < end); decoder++)
+	{
+		h264 = h264_context_new(FALSE);
+		if (!h264 || !h264_context_reset(h264, 64, 64))
+			goto stopLoad;
+		for (size_t n = 0; n < 4; n++)
+		{
+			const size_t f = n % ARRAYSIZE(frames);
+			memset(dst, 0xA5, sizeof(dst));
+			if ((avc420_decompress(h264, frames[f], sizes[f], dst, PIXEL_FORMAT_BGRX32, stride, 64,
+			                       64, &rect, 1) < 0) ||
+			    (memcmp(dst, expected[f], sizeof(dst)) != 0))
+			{
+				(void)fprintf(stderr, "[%s] decoder %" PRIuz ", frame %" PRIuz ": %s\n", __func__,
+				              decoder, n,
+				              (memcmp(dst, expected[1 - f], sizeof(dst)) == 0)
+				                  ? "the picture of the frame before"
+				                  : "not its picture");
+				goto stopLoad;
+			}
+		}
+		h264_context_free(h264);
+		h264 = nullptr;
+	}
+	rc = TRUE;
+
+stopLoad:
+	(void)InterlockedExchange(&stop, 1);
+	for (size_t x = 0; x < count; x++)
+	{
+		if (!threads[x])
+			continue;
+		(void)WaitForSingleObject(threads[x], INFINITE);
+		(void)CloseHandle(threads[x]);
+	}
+fail:
+	h264_context_free(h264);
+	return rc;
+}
+#endif
+
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 /* VideoToolbox writes SPS/PPS first, each with a four-byte Annex B start code. */
 WINPR_ATTR_NODISCARD
@@ -1126,6 +1342,26 @@ static BOOL testH264Range(const BYTE* data, size_t size, BOOL fullRange)
 	if (actual != fullRange)
 		(void)fprintf(stderr, "[%s] full range %d, expected %d\n", __func__, actual, fullRange);
 	return actual == fullRange ? TRUE : FALSE;
+}
+
+/* Sample (x, y) of a plane of the decoded picture (plane coordinates: chroma planes are half
+ * size), in whichever layout the decoder left it: three I420 planes, or NV12's Y plus the
+ * interleaved U/V plane. */
+WINPR_ATTR_NODISCARD
+static BOOL decodedSample(const H264_CONTEXT* h264, size_t plane, size_t x, size_t y, BYTE* value)
+{
+	const BYTE* p = nullptr;
+	if (h264->nv12 && (plane > 0))
+	{
+		if (h264->pYUVData[1])
+			p = &h264->pYUVData[1][y * h264->iStride[1] + 2 * x + (plane - 1)];
+	}
+	else if (h264->pYUVData[plane])
+		p = &h264->pYUVData[plane][y * h264->iStride[plane] + x];
+	if (!p)
+		return FALSE;
+	*value = *p;
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1169,10 +1405,10 @@ static BOOL testCameraEncode(UINT32 width, UINT32 height)
 		for (size_t plane = 0; plane < 3; plane++)
 		{
 			const UINT32 divisor = plane == 0 ? 1 : 2;
-			const size_t center =
-			    (size_t)(height / (2 * divisor)) * decoder->iStride[plane] + width / (2 * divisor);
-			if (!decoder->pYUVData[plane] ||
-			    (abs(decoder->pYUVData[plane][center] - samples[frame][plane]) > 4))
+			BYTE value = 0;
+			if (!decodedSample(decoder, plane, width / (2 * divisor), height / (2 * divisor),
+			                   &value) ||
+			    (abs(value - samples[frame][plane]) > 4))
 				goto fail;
 		}
 	}
@@ -1437,12 +1673,19 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 	/* Decoder tests also run when no encoder backend is configured. */
 	if (!testContextOptions(FALSE, width, height))
 		return -1;
-	if (!testDecode(FALSE))
-		return -1;
-#if defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_H264_WEBCODECS)
-	if (!testDecode(TRUE))
-		return -1;
+	/* each with and without the hardware decoding request /gdi:hw makes */
+	for (int hw = 0; hw < 2; hw++)
+	{
+		if (!testDecode(FALSE, hw))
+			return -1;
+#if defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_H264_WEBCODECS) || \
+    defined(WITH_MEDIA_FOUNDATION)
+		if (!testDecode(TRUE, hw))
+			return -1;
 #endif
+		if (!testDecodeQuadrants(FALSE, hw) || !testDecodeQuadrants(TRUE, hw))
+			return -1;
+	}
 	if (!testDecodeHEVC())
 		return -1;
 	if (!testDecodeHEVC444())
@@ -1454,6 +1697,10 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 
 	if (!testDecodeAvc444(RDPGFX_CODECID_AVC444) || !testDecodeAvc444(RDPGFX_CODECID_AVC444v2))
 		return -1;
+#if defined(WITH_MEDIA_FOUNDATION)
+	if (!testDecodeUnderLoad())
+		return -1;
+#endif
 
 #if defined(WITH_MEDIA_FOUNDATION)
 	/* Windows ships the Media Foundation H.264 encoder, but not every edition: N editions

@@ -35,6 +35,7 @@ typedef struct
 	UINT32 iDstStride[3];
 	RECTANGLE_16 rect;
 	avc444_frame_type type;
+	BOOL nv12; /* pYUVData/iStride hold NV12: [0] Y, [1] interleaved UV, [2] unused */
 } YUV_COMBINE_WORK_PARAM;
 
 typedef struct
@@ -126,6 +127,51 @@ static inline BOOL avc444_yuv_to_rgb(const BYTE* WINPR_RESTRICT pYUVData[3],
 
 	return (prims->YUV444ToRGB_8u_P3AC4R(pYUVPoint, iStride, pDstPoint, nDstStep, DstFormat,
 	                                     &roi) == PRIMITIVES_SUCCESS);
+}
+
+/* NV12: pYUVData[0] is Y, pYUVData[1] the interleaved U/V plane; [2] is unused. */
+WINPR_ATTR_NODISCARD
+static inline BOOL nv12_yuv_to_rgb(const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
+                                   const RECTANGLE_16* WINPR_RESTRICT rect, UINT32 nDstStep,
+                                   BYTE* WINPR_RESTRICT pDstData, DWORD DstFormat)
+{
+	primitives_t* prims = primitives_get();
+	prim_size_t roi;
+	const BYTE* pPoint[2];
+
+	WINPR_ASSERT(pYUVData);
+	WINPR_ASSERT(iStride);
+	WINPR_ASSERT(rect);
+	WINPR_ASSERT(pDstData);
+
+	const INT32 width = rect->right - rect->left;
+	const INT32 height = rect->bottom - rect->top;
+	BYTE* pDstPoint = pDstData + 1ULL * rect->top * nDstStep +
+	                  1ULL * rect->left * FreeRDPGetBytesPerPixel(DstFormat);
+
+	/* chroma sample left / 2 starts at byte 2 * (left / 2) of an interleaved row */
+	pPoint[0] = pYUVData[0] + 1ULL * rect->top * iStride[0] + rect->left;
+	pPoint[1] = pYUVData[1] + 1ULL * rect->top / 2 * iStride[1] + 2ULL * (rect->left / 2);
+	const UINT32 steps[2] = { iStride[0], iStride[1] };
+
+	roi.width = WINPR_ASSERTING_INT_CAST(uint32_t, width);
+	roi.height = WINPR_ASSERTING_INT_CAST(uint32_t, height);
+
+	return (prims->NV12ToRGB_8u_P2AC4R(pPoint, steps, pDstPoint, nDstStep, DstFormat, &roi) ==
+	        PRIMITIVES_SUCCESS);
+}
+
+static void CALLBACK nv12_process_work_callback(PTP_CALLBACK_INSTANCE instance, void* context,
+                                                PTP_WORK work)
+{
+	YUV_PROCESS_WORK_PARAM* param = (YUV_PROCESS_WORK_PARAM*)context;
+	WINPR_UNUSED(instance);
+	WINPR_UNUSED(work);
+	WINPR_ASSERT(param);
+
+	if (!nv12_yuv_to_rgb(param->pYUVData, param->iStride, &param->rect, param->nDstStep,
+	                     param->dest, param->DstFormat))
+		WLog_WARN(TAG, "nv12_yuv_to_rgb failed");
 }
 
 static void CALLBACK yuv420_process_work_callback(PTP_CALLBACK_INSTANCE instance, void* context,
@@ -511,6 +557,17 @@ static void CALLBACK yuv444_combine_work_callback(PTP_CALLBACK_INSTANCE instance
 	if (!check_rect(param->context, rect, yuv->width, yuv->height))
 		return;
 
+	if (param->nv12)
+	{
+		const BYTE* pNV12[2] = { param->pYUVData[0], param->pYUVData[1] };
+		const UINT32 nv12Stride[2] = { param->iStride[0], param->iStride[1] };
+		if (prims->NV12CombineToYUV444(param->type, pNV12, nv12Stride, alignedWidth, alignedHeight,
+		                               param->pYUVDstData, param->iDstStride,
+		                               rect) != PRIMITIVES_SUCCESS)
+			WLog_WARN(TAG, "NV12CombineToYUV444 failed");
+		return;
+	}
+
 	if (prims->YUV420CombineToYUV444(param->type, param->pYUVData, param->iStride, alignedWidth,
 	                                 alignedHeight, param->pYUVDstData, param->iDstStride,
 	                                 rect) != PRIMITIVES_SUCCESS)
@@ -521,7 +578,7 @@ WINPR_ATTR_NODISCARD
 static inline YUV_COMBINE_WORK_PARAM
 pool_decode_rect_param(const RECTANGLE_16* WINPR_RESTRICT rect, YUV_CONTEXT* WINPR_RESTRICT context,
                        BYTE type, const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
-                       BYTE* WINPR_RESTRICT pYUVDstData[3], const UINT32 iDstStride[3])
+                       BYTE* WINPR_RESTRICT pYUVDstData[3], const UINT32 iDstStride[3], BOOL nv12)
 {
 	YUV_COMBINE_WORK_PARAM current = WINPR_C_ARRAY_INIT;
 
@@ -546,6 +603,7 @@ pool_decode_rect_param(const RECTANGLE_16* WINPR_RESTRICT rect, YUV_CONTEXT* WIN
 	current.iDstStride[1] = iDstStride[1];
 	current.iDstStride[2] = iDstStride[2];
 	current.type = WINPR_ASSERTING_INT_CAST(avc444_frame_type, type);
+	current.nv12 = nv12;
 	current.rect = *rect;
 	return current;
 }
@@ -554,7 +612,8 @@ WINPR_ATTR_NODISCARD
 static BOOL pool_decode_rect(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
                              const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
                              BYTE* WINPR_RESTRICT pYUVDstData[3], const UINT32 iDstStride[3],
-                             const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects)
+                             const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects,
+                             BOOL nv12)
 {
 	BOOL rc = FALSE;
 	UINT32 waitCount = 0;
@@ -573,7 +632,7 @@ static BOOL pool_decode_rect(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
 		for (UINT32 y = 0; y < numRegionRects; y++)
 		{
 			YUV_COMBINE_WORK_PARAM current = pool_decode_rect_param(
-			    &regionRects[y], context, type, pYUVData, iStride, pYUVDstData, iDstStride);
+			    &regionRects[y], context, type, pYUVData, iStride, pYUVDstData, iDstStride, nv12);
 			cb(nullptr, &current, nullptr);
 		}
 		return TRUE;
@@ -591,7 +650,7 @@ static BOOL pool_decode_rect(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
 		}
 		current = &context->work_combined_params[waitCount];
 		*current = pool_decode_rect_param(&regionRects[x], context, type, pYUVData, iStride,
-		                                  pYUVDstData, iDstStride);
+		                                  pYUVDstData, iDstStride, nv12);
 
 		if (!submit_object(&context->work_objects[waitCount], cb, current, context))
 			goto fail;
@@ -604,12 +663,13 @@ fail:
 	return rc;
 }
 
-BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
-                           const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
-                           UINT32 srcYuvHeight, BYTE* WINPR_RESTRICT pYUVDstData[3],
-                           const UINT32 iDstStride[3], DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
-                           UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
-                           UINT32 numRegionRects)
+WINPR_ATTR_NODISCARD
+static BOOL yuv444_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
+                          const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
+                          UINT32 srcYuvHeight, BYTE* WINPR_RESTRICT pYUVDstData[3],
+                          const UINT32 iDstStride[3], DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
+                          UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
+                          UINT32 numRegionRects, BOOL nv12)
 {
 	const BYTE* pYUVCDstData[3];
 
@@ -627,7 +687,7 @@ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
 		return FALSE;
 	}
 	if (!pool_decode_rect(context, type, pYUVData, iStride, pYUVDstData, iDstStride, regionRects,
-	                      numRegionRects))
+	                      numRegionRects, nv12))
 		return FALSE;
 
 	pYUVCDstData[0] = pYUVDstData[0];
@@ -635,6 +695,33 @@ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
 	pYUVCDstData[2] = pYUVDstData[2];
 	return pool_decode(context, yuv444_process_work_callback, pYUVCDstData, iDstStride,
 	                   srcYuvHeight, DstFormat, dest, nDstStep, regionRects, numRegionRects);
+}
+
+BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
+                           const BYTE* WINPR_RESTRICT pYUVData[3], const UINT32 iStride[3],
+                           UINT32 srcYuvHeight, BYTE* WINPR_RESTRICT pYUVDstData[3],
+                           const UINT32 iDstStride[3], DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
+                           UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
+                           UINT32 numRegionRects)
+{
+	return yuv444_decode(context, type, pYUVData, iStride, srcYuvHeight, pYUVDstData, iDstStride,
+	                     DstFormat, dest, nDstStep, regionRects, numRegionRects, FALSE);
+}
+
+BOOL yuv444_context_decode_nv12(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
+                                const BYTE* WINPR_RESTRICT pYUVData[2], const UINT32 iStride[2],
+                                UINT32 srcYuvHeight, BYTE* WINPR_RESTRICT pYUVDstData[3],
+                                const UINT32 iDstStride[3], DWORD DstFormat,
+                                BYTE* WINPR_RESTRICT dest, UINT32 nDstStep,
+                                const RECTANGLE_16* WINPR_RESTRICT regionRects,
+                                UINT32 numRegionRects)
+{
+	WINPR_ASSERT(pYUVData);
+	WINPR_ASSERT(iStride);
+	const BYTE* planes[3] = { pYUVData[0], pYUVData[1], nullptr };
+	const UINT32 strides[3] = { iStride[0], iStride[1], 0 };
+	return yuv444_decode(context, type, planes, strides, srcYuvHeight, pYUVDstData, iDstStride,
+	                     DstFormat, dest, nDstStep, regionRects, numRegionRects, TRUE);
 }
 
 BOOL yuv420_context_decode(YUV_CONTEXT* WINPR_RESTRICT context,
@@ -645,6 +732,20 @@ BOOL yuv420_context_decode(YUV_CONTEXT* WINPR_RESTRICT context,
 {
 	return pool_decode(context, yuv420_process_work_callback, pYUVData, iStride, yuvHeight,
 	                   DstFormat, dest, nDstStep, regionRects, numRegionRects);
+}
+
+BOOL yuv420_context_decode_nv12(YUV_CONTEXT* WINPR_RESTRICT context,
+                                const BYTE* WINPR_RESTRICT pYUVData[2], const UINT32 iStride[2],
+                                UINT32 yuvHeight, DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
+                                UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
+                                UINT32 numRegionRects)
+{
+	WINPR_ASSERT(pYUVData);
+	WINPR_ASSERT(iStride);
+	const BYTE* planes[3] = { pYUVData[0], pYUVData[1], nullptr };
+	const UINT32 strides[3] = { iStride[0], iStride[1], 0 };
+	return pool_decode(context, nv12_process_work_callback, planes, strides, yuvHeight, DstFormat,
+	                   dest, nDstStep, regionRects, numRegionRects);
 }
 
 static void CALLBACK yuv420_encode_work_callback(PTP_CALLBACK_INSTANCE instance, void* context,

@@ -324,8 +324,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
 	const BOOL fullRange =
 	    CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) ==
 	    kCFBooleanTrue;
-	const OSType pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
-	                                     : kCVPixelFormatType_420YpCbCr8Planar;
+	/* Bi-planar (NV12) is the layout VideoToolbox decodes into; asking for the planar one
+	 * made it convert every picture. h264.c converts NV12 directly. Same sample values and
+	 * the same range either way, so the AVC444 auxiliary chroma is untouched. */
+	const OSType pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+	                                     : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 	if (sys->session && (sys->pixelFormat == pixelFormat) &&
 	    VTDecompressionSessionCanAcceptFormatDescription(sys->session, format))
 	{
@@ -405,26 +408,34 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
 
 	const size_t width = CVPixelBufferGetWidth(image);
 	const size_t height = CVPixelBufferGetHeight(image);
+	/* the session's bi-planar formats: Y, then one plane of interleaved CbCr pairs */
+	const size_t planes = 2;
 	if ((width == 0) || (height == 0) || (width > UINT32_MAX) || (height > UINT32_MAX) ||
 	    (CVPixelBufferGetPixelFormatType(image) != sys->pixelFormat) ||
-	    (CVPixelBufferGetPlaneCount(image) != 3))
+	    (CVPixelBufferGetPlaneCount(image) != planes))
 		return FALSE;
 	if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return FALSE;
 	sys->imageLocked = TRUE;
-	for (size_t x = 0; x < 3; x++)
+	for (size_t x = 0; x < planes; x++)
 	{
 		const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, x);
+		/* plane 1 holds (width + 1) / 2 CbCr pairs per row: its "width" counts pairs, its
+		 * rows 2 bytes per pair */
 		const size_t planeWidth = (x == 0) ? width : (width + 1) / 2;
+		const size_t rowBytes = (x == 0) ? width : 2 * planeWidth;
 		const size_t planeHeight = (x == 0) ? height : (height + 1) / 2;
 		BYTE *data = CVPixelBufferGetBaseAddressOfPlane(image, x);
-		if (!data || (stride < planeWidth) || (stride > UINT32_MAX) ||
+		if (!data || (stride < rowBytes) || (stride > UINT32_MAX) ||
 		    (CVPixelBufferGetWidthOfPlane(image, x) < planeWidth) ||
 		    (CVPixelBufferGetHeightOfPlane(image, x) < planeHeight))
 			return FALSE;
 		h264->pYUVData[x] = data;
 		h264->iStride[x] = (UINT32)stride;
 	}
+	h264->pYUVData[2] = nullptr;
+	h264->iStride[2] = 0;
+	h264->nv12 = TRUE;
 	h264->YUVWidth = (UINT32)width;
 	h264->YUVHeight = (UINT32)height;
 	return TRUE;

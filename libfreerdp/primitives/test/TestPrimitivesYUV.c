@@ -11,6 +11,8 @@
 
 #include <winpr/wlog.h>
 #include <winpr/crypto.h>
+#include <winpr/synch.h>
+#include <winpr/thread.h>
 #include <freerdp/primitives.h>
 #include <freerdp/utils/profiler.h>
 
@@ -1448,6 +1450,178 @@ fail:
 	return rc;
 }
 
+typedef struct
+{
+	primitives_t* prims;
+	HANDLE start;
+	BOOL use444;
+	const BYTE* yuv[3];
+	UINT32 yuvStep[3];
+	BYTE* dst;
+	UINT32 dstStep;
+	prim_size_t roi;
+	pstatus_t status;
+} concurrent_region;
+
+static pstatus_t convert_region(const concurrent_region* r)
+{
+	WINPR_ASSERT(r);
+	if (r->use444)
+		return r->prims->YUV444ToRGB_8u_P3AC4R(r->yuv, r->yuvStep, r->dst, r->dstStep,
+		                                       PIXEL_FORMAT_BGRX32, &r->roi);
+	return r->prims->YUV420ToRGB_8u_P3AC4R(r->yuv, r->yuvStep, r->dst, r->dstStep,
+	                                       PIXEL_FORMAT_BGRX32, &r->roi);
+}
+
+static DWORD WINAPI convert_region_thread(LPVOID arg)
+{
+	concurrent_region* r = arg;
+	WINPR_ASSERT(r);
+	(void)WaitForSingleObject(r->start, INFINITE);
+	r->status = convert_region(r);
+	return 0;
+}
+
+/* yuv.c converts a picture in tiles on a thread pool: regions side by side, at the same time.
+ * A conversion must leave every byte outside its region alone, those of the regions beside it
+ * included, so converting the regions all at once must give what converting them one after
+ * the other gives. */
+WINPR_ATTR_NODISCARD
+static BOOL compare_concurrent_regions(DWORD type, BOOL use444)
+{
+	enum
+	{
+		TILE = 64,
+		TILES = 4,
+		PASSES = 8
+	};
+	BOOL rc = FALSE;
+	const UINT32 width = TILE * TILES;
+	const UINT32 height = TILE;
+	const UINT32 shift = use444 ? 0 : 1;
+	const UINT32 yuvStep[3] = { width, width >> shift, width >> shift };
+	const UINT32 yuvRows[3] = { height, height >> shift, height >> shift };
+	const UINT32 dstStep = 4 * width;
+	const size_t dstSize = 1ull * dstStep * height;
+	BYTE* yuv[3] = WINPR_C_ARRAY_INIT;
+	BYTE* initial = nullptr;
+	BYTE* expected = nullptr;
+	BYTE* dst = nullptr;
+	HANDLE start = nullptr;
+	HANDLE threads[TILES] = WINPR_C_ARRAY_INIT;
+	concurrent_region regions[TILES] = WINPR_C_ARRAY_INIT;
+
+	primitives_t* prims = primitives_get_by_type(type);
+	if (!prims)
+	{
+		printf("primitives type %" PRIu32 " not supported, skipping\n", type);
+		return TRUE;
+	}
+
+	for (size_t x = 0; x < ARRAYSIZE(yuv); x++)
+	{
+		const size_t size = 1ull * yuvRows[x] * yuvStep[x];
+		yuv[x] = malloc(size);
+		if (!yuv[x] || (winpr_RAND(yuv[x], size) < 0))
+			goto fail;
+	}
+
+	initial = malloc(dstSize);
+	expected = malloc(dstSize);
+	dst = malloc(dstSize);
+	if (!initial || !expected || !dst || (winpr_RAND(initial, dstSize) < 0))
+		goto fail;
+
+	for (size_t x = 0; x < TILES; x++)
+	{
+		concurrent_region* r = &regions[x];
+		const size_t left = 1ull * x * TILE;
+		r->prims = prims;
+		r->use444 = use444;
+		r->yuv[0] = yuv[0] + left;
+		r->yuv[1] = yuv[1] + (left >> shift);
+		r->yuv[2] = yuv[2] + (left >> shift);
+		memcpy(r->yuvStep, yuvStep, sizeof(r->yuvStep));
+		r->dstStep = dstStep;
+		r->roi.width = TILE;
+		r->roi.height = TILE;
+	}
+
+	/* one region after the other */
+	memcpy(expected, initial, dstSize);
+	for (size_t x = 0; x < TILES; x++)
+	{
+		regions[x].dst = expected + 4ull * x * TILE;
+		if (convert_region(&regions[x]) != PRIMITIVES_SUCCESS)
+			goto fail;
+	}
+
+	start = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+	if (!start)
+		goto fail;
+
+	for (size_t pass = 0; pass < PASSES; pass++)
+	{
+		/* all at once */
+		BOOL created = TRUE;
+		memcpy(dst, initial, dstSize);
+		(void)ResetEvent(start);
+		for (size_t x = 0; x < TILES; x++)
+		{
+			regions[x].start = start;
+			regions[x].dst = dst + 4ull * x * TILE;
+			regions[x].status = -1;
+			threads[x] = CreateThread(nullptr, 0, convert_region_thread, &regions[x], 0, nullptr);
+			if (!threads[x])
+				created = FALSE;
+		}
+
+		(void)SetEvent(start);
+		for (size_t x = 0; x < TILES; x++)
+		{
+			if (!threads[x])
+				continue;
+			(void)WaitForSingleObject(threads[x], INFINITE);
+			(void)CloseHandle(threads[x]);
+			threads[x] = nullptr;
+		}
+
+		if (!created)
+			goto fail;
+
+		for (size_t x = 0; x < TILES; x++)
+		{
+			if (regions[x].status != PRIMITIVES_SUCCESS)
+				goto fail;
+		}
+
+		for (size_t x = 0; x < dstSize; x++)
+		{
+			if (dst[x] != expected[x])
+			{
+				printf("[%s] type %" PRIu32 ", %s, pass %" PRIuz ": byte %" PRIuz
+				       " of pixel %" PRIuz ",%" PRIuz " is 0x%02" PRIx8 ", not 0x%02" PRIx8 "\n",
+				       __func__, type, use444 ? "YUV444" : "YUV420", pass, x % 4, (x % dstStep) / 4,
+				       x / dstStep, dst[x], expected[x]);
+				goto fail;
+			}
+		}
+	}
+
+	rc = TRUE;
+fail:
+	printf("%s [type %" PRIu32 ", %s] finished with %s\n", __func__, type,
+	       use444 ? "YUV444" : "YUV420", rc ? "SUCCESS" : "FAILURE");
+	if (start)
+		(void)CloseHandle(start);
+	for (size_t x = 0; x < ARRAYSIZE(yuv); x++)
+		free(yuv[x]);
+	free(initial);
+	free(expected);
+	free(dst);
+	return rc;
+}
+
 /* Check the result of generic matches the optimized routine.
  *
  */
@@ -1977,6 +2151,291 @@ fail:
 	return rc;
 }
 
+/* NV12 carries the same samples as YUV420, interleaved: one plane of U/V byte pairs. Each NV12
+ * primitive must therefore produce, byte for byte, what the same primitive set's YUV420
+ * routine produces for the same picture. The pictures are random (a constant plane cannot tell
+ * U from V, nor a misplaced pair from a correct one), and the strides and offsets are not the
+ * routines' natural ones, so a stride or a starting column computed in the wrong unit shows. */
+
+#define NV12_TEST_PAD 64 /* slack past every plane: the vector loops read whole registers */
+
+typedef struct
+{
+	UINT32 width;
+	UINT32 height;
+	UINT32 cwidth;
+	UINT32 cheight;
+	UINT32 i420Step[3];
+	UINT32 nv12Step[2];
+	BYTE* i420[3];
+	BYTE* nv12[2];
+} nv12_test_picture;
+
+static void nv12_test_picture_free(nv12_test_picture* pic)
+{
+	for (size_t x = 0; x < 3; x++)
+		free(pic->i420[x]);
+	for (size_t x = 0; x < 2; x++)
+		free(pic->nv12[x]);
+	memset(pic, 0, sizeof(*pic));
+}
+
+/* A random I420 picture of width x height and the same picture as NV12. The chroma stride of
+ * the NV12 plane is deliberately not twice the I420 one. */
+WINPR_ATTR_NODISCARD
+static BOOL nv12_test_picture_new(nv12_test_picture* pic, UINT32 width, UINT32 height)
+{
+	memset(pic, 0, sizeof(*pic));
+	pic->width = width;
+	pic->height = height;
+	pic->cwidth = (width + 1) / 2;
+	pic->cheight = (height + 1) / 2;
+	pic->i420Step[0] = width + 7;
+	pic->i420Step[1] = pic->cwidth + 5;
+	pic->i420Step[2] = pic->cwidth + 3;
+	pic->nv12Step[0] = pic->i420Step[0];
+	pic->nv12Step[1] = 2 * pic->cwidth + 22;
+
+	const size_t rows[3] = { height, pic->cheight, pic->cheight };
+	for (size_t x = 0; x < 3; x++)
+	{
+		const size_t size = 1ULL * pic->i420Step[x] * rows[x] + NV12_TEST_PAD;
+		pic->i420[x] = calloc(size, 1);
+		if (!pic->i420[x] || (winpr_RAND(pic->i420[x], size) < 0))
+			goto fail;
+	}
+
+	pic->nv12[0] = calloc(1ULL * pic->nv12Step[0] * height + NV12_TEST_PAD, 1);
+	pic->nv12[1] = calloc(1ULL * pic->nv12Step[1] * pic->cheight + NV12_TEST_PAD, 1);
+	if (!pic->nv12[0] || !pic->nv12[1])
+		goto fail;
+	/* the bytes the conversion must not use are random too, so reading them shows */
+	if (winpr_RAND(pic->nv12[1], 1ULL * pic->nv12Step[1] * pic->cheight + NV12_TEST_PAD) < 0)
+		goto fail;
+	memcpy(pic->nv12[0], pic->i420[0], 1ULL * pic->i420Step[0] * height);
+	for (size_t y = 0; y < pic->cheight; y++)
+	{
+		const BYTE* u = &pic->i420[1][y * pic->i420Step[1]];
+		const BYTE* v = &pic->i420[2][y * pic->i420Step[2]];
+		BYTE* uv = &pic->nv12[1][y * pic->nv12Step[1]];
+		for (size_t x = 0; x < pic->cwidth; x++)
+		{
+			uv[2 * x] = u[x];
+			uv[2 * x + 1] = v[x];
+		}
+	}
+	return TRUE;
+fail:
+	nv12_test_picture_free(pic);
+	return FALSE;
+}
+
+/* NV12ToRGB_8u_P2AC4R against YUV420ToRGB_8u_P3AC4R of the same primitive set, for a
+ * w x h region starting at (left, top) of the picture, with each region's chroma where yuv.c
+ * starts it: sample left / 2, which in NV12 is byte 2 * (left / 2). */
+WINPR_ATTR_NODISCARD
+static BOOL compare_nv12_to_rgb_one(primitives_t* prims, const nv12_test_picture* pic, UINT32 left,
+                                    UINT32 top, prim_size_t roi, UINT32 format)
+{
+	BOOL rc = FALSE;
+	const size_t bpp = FreeRDPGetBytesPerPixel(format);
+	const UINT32 dstStep = WINPR_ASSERTING_INT_CAST(UINT32, roi.width * bpp + 16);
+	const size_t dstSize = 1ULL * dstStep * roi.height + NV12_TEST_PAD;
+	BYTE* dst1 = malloc(dstSize);
+	BYTE* dst2 = malloc(dstSize);
+	if (!dst1 || !dst2)
+		goto fail;
+	/* the same background in both: the routines keep the destination's fourth byte */
+	memset(dst1, 0x5a, dstSize);
+	memset(dst2, 0x5a, dstSize);
+
+	const BYTE* i420[3] = { pic->i420[0] + 1ULL * top * pic->i420Step[0] + left,
+		                    pic->i420[1] + 1ULL * (top / 2) * pic->i420Step[1] + left / 2,
+		                    pic->i420[2] + 1ULL * (top / 2) * pic->i420Step[2] + left / 2 };
+	const BYTE* nv12[2] = { pic->nv12[0] + 1ULL * top * pic->nv12Step[0] + left,
+		                    pic->nv12[1] + 1ULL * (top / 2) * pic->nv12Step[1] +
+		                        2ULL * (left / 2) };
+
+	if (prims->YUV420ToRGB_8u_P3AC4R(i420, pic->i420Step, dst1, dstStep, format, &roi) !=
+	    PRIMITIVES_SUCCESS)
+		goto fail;
+	if (prims->NV12ToRGB_8u_P2AC4R(nv12, pic->nv12Step, dst2, dstStep, format, &roi) !=
+	    PRIMITIVES_SUCCESS)
+		goto fail;
+
+	/* the whole buffer, so a write outside the region shows too */
+	for (size_t x = 0; x < dstSize; x++)
+	{
+		if (dst1[x] != dst2[x])
+		{
+			(void)fprintf(stderr,
+			              "[%s] %s %" PRIu32 "x%" PRIu32 "+%" PRIu32 "+%" PRIu32 ": row %" PRIuz
+			              " byte %" PRIuz " (region %" PRIuz " bytes wide): YUV420 0x%02" PRIx8
+			              " != NV12 0x%02" PRIx8 "\n",
+			              __func__, FreeRDPGetColorFormatName(format), roi.width, roi.height, left,
+			              top, x / dstStep, x % dstStep, roi.width * bpp, dst1[x], dst2[x]);
+			goto fail;
+		}
+	}
+	rc = TRUE;
+fail:
+	free(dst1);
+	free(dst2);
+	return rc;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL compare_nv12_to_rgb(prim_size_t roi, DWORD type)
+{
+	primitives_t* prims = primitives_get_by_type(type);
+	if (!prims)
+	{
+		printf("primitives type %" PRIu32 " not supported, skipping\n", type);
+		return TRUE;
+	}
+	if (!prims->NV12ToRGB_8u_P2AC4R)
+	{
+		(void)fprintf(stderr, "[%s] primitives type %" PRIu32 " has no NV12ToRGB_8u_P2AC4R\n",
+		              __func__, type);
+		return FALSE;
+	}
+
+	/* every 32 bit layout (each vector path has its own) and two the generic routine handles */
+	const UINT32 formats[] = { PIXEL_FORMAT_BGRX32, PIXEL_FORMAT_BGRA32, PIXEL_FORMAT_RGBX32,
+		                       PIXEL_FORMAT_RGBA32, PIXEL_FORMAT_XRGB32, PIXEL_FORMAT_ARGB32,
+		                       PIXEL_FORMAT_XBGR32, PIXEL_FORMAT_ABGR32, PIXEL_FORMAT_RGB24,
+		                       PIXEL_FORMAT_BGR24 };
+
+	BOOL rc = FALSE;
+	nv12_test_picture pic = WINPR_C_ARRAY_INIT;
+	/* room for the offset regions around the requested size */
+	if (!nv12_test_picture_new(&pic, roi.width + 10, roi.height + 6))
+		goto fail;
+
+	for (size_t f = 0; f < ARRAYSIZE(formats); f++)
+	{
+		if (!compare_nv12_to_rgb_one(prims, &pic, 0, 0, roi, formats[f]))
+			goto fail;
+		/* a region that starts on chroma sample 3 of row 2: the NV12 start is 6 bytes in */
+		if (!compare_nv12_to_rgb_one(prims, &pic, 6, 4, roi, formats[f]))
+			goto fail;
+		/* an odd column and row: chroma sample 2, as for column 4 */
+		if (!compare_nv12_to_rgb_one(prims, &pic, 5, 3, roi, formats[f]))
+			goto fail;
+	}
+	rc = TRUE;
+fail:
+	printf("%s [%" PRIu32 "x%" PRIu32 ", type %" PRIu32 "] finished with %s\n", __func__, roi.width,
+	       roi.height, type, rc ? "SUCCESS" : "FAILURE");
+	nv12_test_picture_free(&pic);
+	return rc;
+}
+
+/* NV12CombineToYUV444 against YUV420CombineToYUV444 of the same primitive set: a main (luma)
+ * view and then a v1 or v2 auxiliary view, each given once as I420 and once as NV12, combined
+ * into two 4:4:4 pictures that must be identical. */
+WINPR_ATTR_NODISCARD
+static BOOL compare_nv12_combine_to_yuv444(prim_size_t roi, DWORD type, avc444_frame_type chroma,
+                                           const RECTANGLE_16* inner)
+{
+	BOOL rc = FALSE;
+	/* odd sizes too: both layouts go through the same code, so they agree on the last odd
+	 * row or column whatever it does */
+	roi.width = MAX(roi.width, 2u);
+	roi.height = MAX(roi.height, 2u);
+	const UINT32 awidth = (roi.width + 31) & ~31u;
+	/* the v1 view reads Y rows up to a 16 row boundary past the region */
+	const UINT32 aheight = ((roi.height + 15) & ~15u) + 16;
+	const RECTANGLE_16 full = { 0, 0, WINPR_ASSERTING_INT_CAST(UINT16, roi.width),
+		                        WINPR_ASSERTING_INT_CAST(UINT16, roi.height) };
+	const RECTANGLE_16* rect = inner ? inner : &full;
+	const UINT32 dstStep[3] = { awidth, awidth, awidth };
+	nv12_test_picture luma = WINPR_C_ARRAY_INIT;
+	nv12_test_picture aux = WINPR_C_ARRAY_INIT;
+	BYTE* dst1[3] = WINPR_C_ARRAY_INIT;
+	BYTE* dst2[3] = WINPR_C_ARRAY_INIT;
+
+	primitives_t* prims = primitives_get_by_type(type);
+	if (!prims)
+	{
+		printf("primitives type %" PRIu32 " not supported, skipping\n", type);
+		return TRUE;
+	}
+	if (!prims->NV12CombineToYUV444)
+	{
+		(void)fprintf(stderr, "[%s] primitives type %" PRIu32 " has no NV12CombineToYUV444\n",
+		              __func__, type);
+		return FALSE;
+	}
+
+	if (!nv12_test_picture_new(&luma, awidth, aheight) ||
+	    !nv12_test_picture_new(&aux, awidth, aheight))
+		goto fail;
+	for (size_t x = 0; x < 3; x++)
+	{
+		dst1[x] = calloc(1ULL * dstStep[x] * aheight + NV12_TEST_PAD, 1);
+		dst2[x] = calloc(1ULL * dstStep[x] * aheight + NV12_TEST_PAD, 1);
+		if (!dst1[x] || !dst2[x])
+			goto fail;
+	}
+
+	{
+		const BYTE* lumaI420[3] = { luma.i420[0], luma.i420[1], luma.i420[2] };
+		const BYTE* auxI420[3] = { aux.i420[0], aux.i420[1], aux.i420[2] };
+		const BYTE* lumaNV12[2] = { luma.nv12[0], luma.nv12[1] };
+		const BYTE* auxNV12[2] = { aux.nv12[0], aux.nv12[1] };
+
+		if (prims->YUV420CombineToYUV444(AVC444_LUMA, lumaI420, luma.i420Step, awidth, aheight,
+		                                 dst1, dstStep, rect) != PRIMITIVES_SUCCESS)
+			goto fail;
+		if (prims->YUV420CombineToYUV444(chroma, auxI420, aux.i420Step, awidth, aheight, dst1,
+		                                 dstStep, rect) != PRIMITIVES_SUCCESS)
+			goto fail;
+		if (prims->NV12CombineToYUV444(AVC444_LUMA, lumaNV12, luma.nv12Step, awidth, aheight, dst2,
+		                               dstStep, rect) != PRIMITIVES_SUCCESS)
+			goto fail;
+		if (prims->NV12CombineToYUV444(chroma, auxNV12, aux.nv12Step, awidth, aheight, dst2,
+		                               dstStep, rect) != PRIMITIVES_SUCCESS)
+			goto fail;
+	}
+
+	/* the whole destination, not only the region: neither path may write outside it */
+	for (size_t x = 0; x < 3; x++)
+	{
+		for (size_t y = 0; y < aheight; y++)
+		{
+			const BYTE* line1 = &dst1[x][y * dstStep[x]];
+			const BYTE* line2 = &dst2[x][y * dstStep[x]];
+			for (size_t z = 0; z < awidth; z++)
+			{
+				if (line1[z] != line2[z])
+				{
+					(void)fprintf(stderr,
+					              "[%s] %s plane %" PRIuz " [%" PRIuz "x%" PRIuz
+					              "]: YUV420 0x%02" PRIx8 " != NV12 0x%02" PRIx8 "\n",
+					              __func__, (chroma == AVC444_CHROMAv1) ? "v1" : "v2", x, z, y,
+					              line1[z], line2[z]);
+					goto fail;
+				}
+			}
+		}
+	}
+
+	rc = TRUE;
+fail:
+	printf("%s [%s, %" PRIu32 "x%" PRIu32 "%s, type %" PRIu32 "] finished with %s\n", __func__,
+	       (chroma == AVC444_CHROMAv1) ? "v1" : "v2", roi.width, roi.height, inner ? " inner" : "",
+	       type, rc ? "SUCCESS" : "FAILURE");
+	nv12_test_picture_free(&luma);
+	nv12_test_picture_free(&aux);
+	for (size_t x = 0; x < 3; x++)
+	{
+		free(dst1[x]);
+		free(dst2[x]);
+	}
+	return rc;
+}
+
 int TestPrimitivesYUV(int argc, char* argv[])
 {
 	BOOL large = (argc > 1);
@@ -2059,6 +2518,8 @@ int TestPrimitivesYUV(int argc, char* argv[])
 
 		if (!compare_yuv420_to_rgb(roi, type))
 			goto end;
+		if (!compare_concurrent_regions(type, FALSE) || !compare_concurrent_regions(type, TRUE))
+			goto end;
 		if (!compare_rgb_to_yuv420(roi, type))
 			goto end;
 		/* the random roi plus sizes around the 16x2 vector blocks */
@@ -2084,6 +2545,36 @@ int TestPrimitivesYUV(int argc, char* argv[])
 				goto end;
 			if (!compare_yuv420_combine_to_yuv444(combineRois[x], type, AVC444_CHROMAv2))
 				goto end;
+		}
+
+		/* NV12: the same sizes as YUV420, the vector loops' edges included */
+		for (size_t x = 0; x < ARRAYSIZE(yuv420Rois); x++)
+		{
+			if (!compare_nv12_to_rgb(yuv420Rois[x], type))
+				goto end;
+		}
+		const prim_size_t nv12CombineRois[] = { roi, { 2, 2 }, { 34, 6 }, { 35, 7 }, { 1744, 64 } };
+		for (size_t x = 0; x < ARRAYSIZE(nv12CombineRois); x++)
+		{
+			const avc444_frame_type views[] = { AVC444_CHROMAv1, AVC444_CHROMAv2 };
+			for (size_t v = 0; v < ARRAYSIZE(views); v++)
+			{
+				if (!compare_nv12_combine_to_yuv444(nv12CombineRois[x], type, views[v], nullptr))
+					goto end;
+			}
+		}
+		{
+			/* a region that is not at the origin, as yuv.c hands every rect of a frame over;
+			 * its left is not a multiple of 4, where the v2 view's quarter columns start */
+			const RECTANGLE_16 inners[] = { { 6, 2, 1730, 58 }, { 5, 3, 1739, 61 } };
+			for (size_t i = 0; i < ARRAYSIZE(inners); i++)
+			{
+				if (!compare_nv12_combine_to_yuv444((prim_size_t){ 1744, 64 }, type,
+				                                    AVC444_CHROMAv1, &inners[i]) ||
+				    !compare_nv12_combine_to_yuv444((prim_size_t){ 1744, 64 }, type,
+				                                    AVC444_CHROMAv2, &inners[i]))
+					goto end;
+			}
 		}
 	}
 

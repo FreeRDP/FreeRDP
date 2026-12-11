@@ -49,6 +49,7 @@
 
 #define H264_WC_NEEDS_BUFFER 2 /* picture decoded but larger than the planes */
 #define H264_WC_YUV444 3       /* picture copied as full resolution 4:4:4 planes */
+#define H264_WC_NV12 4         /* picture copied as NV12: Y, then interleaved U/V in plane[1] */
 
 typedef struct
 {
@@ -453,15 +454,21 @@ static int webcodecs_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	if (rc < 0)
 		WLog_Print(h264->log, WLOG_WARN, "WebCodecs %s decode failed (%d)",
 		           sys->hevc ? "HEVC" : "H.264", rc);
-	if ((rc != 1) && (rc != H264_WC_YUV444))
+	if ((rc != 1) && (rc != H264_WC_YUV444) && (rc != H264_WC_NV12))
 		goto fail;
 	h264->yuv444 = (rc == H264_WC_YUV444);
+	h264->nv12 = (rc == H264_WC_NV12);
 	rc = 1;
 
 	for (size_t x = 0; x < 3; x++)
 	{
 		h264->pYUVData[x] = sys->plane[x];
 		h264->iStride[x] = sys->stride[x];
+	}
+	if (h264->nv12)
+	{
+		h264->pYUVData[2] = nullptr;
+		h264->iStride[2] = 0;
 	}
 	h264->YUVWidth = job.dim[0];
 	h264->YUVHeight = job.dim[1];

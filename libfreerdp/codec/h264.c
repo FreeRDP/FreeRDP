@@ -40,7 +40,7 @@
 /* codedWidth is the width of the picture the encoder codes, at least the frame width */
 WINPR_ATTR_NODISCARD
 static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height,
-                              UINT32 codedWidth)
+                              UINT32 codedWidth, BOOL nv12)
 {
 	BOOL isNull = FALSE;
 	UINT32 pheight = height;
@@ -62,7 +62,7 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 	stride += 32 - stride % 16;
 	pheight += 32 - pheight % 16;
 
-	const size_t nPlanes = h264->hwAccel ? 2 : 3;
+	const size_t nPlanes = nv12 ? 2 : 3;
 
 	for (size_t x = 0; x < nPlanes; x++)
 	{
@@ -76,10 +76,10 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 		return FALSE;
 
 	if (isNull || (codedWidth != h264->width) || (width != h264->frameWidth) ||
-	    (height != h264->height) || (stride != h264->iStride[0]))
+	    (height != h264->height) || (stride != h264->iStride[0]) || (nv12 != h264->bufferNV12))
 	{
 		UINT32 iStride[3] = WINPR_C_ARRAY_INIT;
-		if (h264->hwAccel) /* NV12 */
+		if (nv12)
 		{
 			iStride[0] = stride;
 			iStride[1] = stride;
@@ -103,6 +103,14 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 			if (!tmp1 || !tmp2)
 				return FALSE;
 		}
+		/* NV12 has no third plane: free one an I420 layout left behind */
+		for (size_t x = nPlanes; x < 3; x++)
+		{
+			winpr_aligned_free(h264->pYUVData[x]);
+			winpr_aligned_free(h264->pOldYUVData[x]);
+			h264->pYUVData[x] = nullptr;
+			h264->pOldYUVData[x] = nullptr;
+		}
 		/* An encoder takes the frame size from its caller, so the YUV context must follow it:
 		 * AVC444v2 converts whole rows of that width (yuv444_context_encode) and would read the
 		 * source beside the frame with a stale, wider one. A decoder keeps its surface size. */
@@ -113,6 +121,7 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 		h264->width = codedWidth;
 		h264->frameWidth = width;
 		h264->height = height;
+		h264->bufferNV12 = nv12;
 		h264->firstLumaFrameDone = FALSE;
 	}
 
@@ -121,7 +130,14 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 
 BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height)
 {
-	return yuv_ensure_buffer(h264, stride, width, height, width);
+	WINPR_ASSERT(h264);
+	return yuv_ensure_buffer(h264, stride, width, height, width, h264->hwAccel != 0);
+}
+
+BOOL h264_ensure_decode_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height,
+                               BOOL nv12)
+{
+	return yuv_ensure_buffer(h264, stride, width, height, width, nv12);
 }
 
 WINPR_ATTR_NODISCARD
@@ -274,6 +290,17 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 	if (h264->yuv444)
 	{
 		if (!yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
+			return -1002;
+		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
+		return 1;
+	}
+
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
+		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
+		if (!yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
+		                                pDstData, nDstStep, regionRects, numRegionRects))
 			return -1002;
 		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
 		return 1;
@@ -473,7 +500,7 @@ INT32 h264_get_yuv_buffer(H264_CONTEXT* h264, UINT32 nSrcStride, UINT32 nSrcWidt
 	if (!h264 || !h264->Compressor || !h264->subsystem || !h264->subsystem->Compress)
 		return -1;
 
-	if (!yuv_ensure_buffer(h264, nSrcStride, nSrcWidth, nSrcHeight, nSrcWidth))
+	if (!avc420_ensure_buffer(h264, nSrcStride, nSrcWidth, nSrcHeight))
 		return -1;
 
 	for (size_t x = 0; x < 3; x++)
@@ -645,7 +672,7 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	const UINT32 codedWidth = (version == 2) ? ((nSrcWidth + 31u) & ~31u) : nSrcWidth;
 	if ((nSrcWidth > UINT16_MAX) || (codedWidth > UINT16_MAX))
 		return -1;
-	if (!yuv_ensure_buffer(h264, nSrcStep, nSrcWidth, nSrcHeight, codedWidth))
+	if (!yuv_ensure_buffer(h264, nSrcStep, nSrcWidth, nSrcHeight, codedWidth, h264->hwAccel != 0))
 		return -1;
 
 	if (!avc444_ensure_buffer(h264, nSrcHeight))
@@ -859,9 +886,18 @@ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 	pYUVDstData[0] = ppYUVDstData[0];
 	pYUVDstData[1] = ppYUVDstData[1];
 	pYUVDstData[2] = ppYUVDstData[2];
-	if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
-	                           pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
-	                           nrRects))
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { pYUVData[0], pYUVData[1] };
+		const UINT32 nv12Stride[2] = { piStride[0], piStride[1] };
+		if (!yuv444_context_decode_nv12(h264->yuv, (BYTE)type, pNV12, nv12Stride, h264->YUVHeight,
+		                                pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep,
+		                                rects, nrRects))
+			return FALSE;
+	}
+	else if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
+	                                pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
+	                                nrRects))
 		return FALSE;
 
 	*picture = TRUE;
@@ -1038,6 +1074,7 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
 
 	h264->subsystem = nullptr;
 	h264->yuv444 = FALSE;
+	h264->nv12 = FALSE;
 	if (!InitOnceExecuteOnce(&subsystems_once, h264_register_subsystems, nullptr, nullptr))
 		return FALSE;
 
