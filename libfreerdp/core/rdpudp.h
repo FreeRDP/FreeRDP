@@ -104,6 +104,11 @@ FREERDP_LOCAL BOOL rdpudp_accept(rdpUdp* udp, rdpUdpSendFn send, void* sendCusto
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpudp_receive(rdpUdp* udp, BYTE* data, size_t length);
 
+/** Socketless batch receive: processes one datagram without immediately flushing v1 ACKs or
+ *  timers; the caller must call rdpudp_check() after draining the receive batch. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpudp_receive_datagram(rdpUdp* udp, BYTE* data, size_t length);
+
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL SOCKET rdpudp_get_socket(const rdpUdp* udp);
 

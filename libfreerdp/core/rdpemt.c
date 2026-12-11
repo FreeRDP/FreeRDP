@@ -1163,7 +1163,7 @@ static BOOL emt_rdgudp_receive(void* custom, BYTE* data, size_t length)
 	WINPR_ASSERT(emt);
 	if (rdpudp_get_state(emt->udp) == RDPUDP_STATE_CLOSED)
 		return TRUE;
-	return rdpudp_receive(emt->udp, data, length);
+	return rdpudp_receive_datagram(emt->udp, data, length);
 }
 
 WINPR_ATTR_NODISCARD
