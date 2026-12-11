@@ -1091,7 +1091,9 @@ static void win_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpShado
 static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 {
 	winShadowSubsystem* subsystem = (winShadowSubsystem*)arg;
+#if defined(WITH_WDS_API)
 	int status;
+#endif
 
 	/* This binary carries no dpiAware manifest, so on a desktop with
 	 * display scaling the process is virtualized: geometry APIs
@@ -1138,9 +1140,14 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 	          "WITH_SHADOW_WIN_DXGI=ON for DXGI desktop duplication");
 	status = win_shadow_wds_init(subsystem);
 #elif defined(WITH_DXGI_1_2)
-	status = win_shadow_dxgi_init(subsystem);
-	if (status < 0)
-		WLog_WARN(TAG, "DXGI init failed, the capture thread retries at a low rate");
+	/* DXGI device and output duplication initialization depends on the display
+	 * driver and on the calling thread's desktop. Do not run it here: subsystem
+	 * initialization precedes listener creation, so a display stack which is
+	 * still coming up during session logon would prevent the server from
+	 * binding its socket at all. The capture thread owns this initialization
+	 * from its first pass instead: with no device and a zero retry deadline it
+	 * calls win_shadow_dxgi_restart_duplication() at once, and failures keep
+	 * the DXGI retry policy. */
 #endif
 	WLog_INFO(TAG, "width: %d height: %d monitors: %" PRIu32 " virtual-screen: %d",
 	          subsystem->width, subsystem->height, subsystem->base.numMonitors,

@@ -669,6 +669,7 @@ int win_shadow_dxgi_init(winShadowSubsystem* subsystem)
 	IDXGIOutput* DxgiOutput = nullptr;
 	IDXGIOutput1* DxgiOutput1 = nullptr;
 
+	WLog_INFO(TAG, "initializing DXGI desktop duplication");
 	win_shadow_d3d11_module_init();
 
 	if (!pfnD3D11CreateDevice)
@@ -701,6 +702,8 @@ int win_shadow_dxgi_init(winShadowSubsystem* subsystem)
 		return -1;
 	}
 
+	WLog_INFO(TAG, "D3D11 device created, feature level 0x%04X, creating output duplication",
+	          (UINT)subsystem->featureLevel);
 	status = win_shadow_dxgi_init_duplication(subsystem);
 
 	return status;
