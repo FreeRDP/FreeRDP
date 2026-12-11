@@ -778,6 +778,35 @@ fail:
 	return s;
 }
 
+/* The identity handed to the Logon callback is the one the SSPI package authenticated. The user
+ * name in the TSCredentials is only a claim of the client. */
+WINPR_ATTR_NODISCARD
+static BOOL nla_server_set_identity(rdpNla* nla)
+{
+	WINPR_ASSERT(nla);
+
+	SecPkgContext_AuthIdentity auth = WINPR_C_ARRAY_INIT;
+	const SECURITY_STATUS status =
+	    nla_QueryContextAttributes(nla, SECPKG_ATTR_AUTH_IDENTITY, &auth);
+	if (status == SEC_E_UNSUPPORTED_FUNCTION)
+	{
+		/* WinPR extension, not implemented by native or third party packages */
+		WLog_WARN(TAG, "%s does not report the authenticated identity",
+		          credssp_auth_pkg_name(nla->auth));
+		return TRUE;
+	}
+	if (status != SEC_E_OK)
+	{
+		/* an account that cannot be named must not pass as one without a name */
+		WLog_ERR(TAG, "failed to get the authenticated identity: %s",
+		         GetSecurityStatusString(status));
+		return FALSE;
+	}
+
+	return sspi_SetAuthIdentity(nla->identity, auth.User, auth.Domain[0] ? auth.Domain : nullptr,
+	                            nullptr) >= 0;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL nla_server_recv_credentials(rdpNla* nla)
 {
@@ -795,7 +824,7 @@ static BOOL nla_server_recv_credentials(rdpNla* nla)
 	if (!nla_revert_to_self(nla))
 		return FALSE;
 
-	return TRUE;
+	return nla_server_set_identity(nla);
 }
 
 /**

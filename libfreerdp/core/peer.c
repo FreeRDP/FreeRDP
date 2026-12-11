@@ -849,7 +849,9 @@ static state_run_t peer_recv_callback_internal(WINPR_ATTR_UNUSED rdpTransport* t
 				settings->RdpSecurity = (SelectedProtocol == PROTOCOL_RDP) != 0;
 
 				client->authenticated = FALSE;
-				if (SelectedProtocol & PROTOCOL_HYBRID)
+				/* HYBRID_EX is NLA as well, but only has an identity if NLA did run here */
+				if ((SelectedProtocol & PROTOCOL_HYBRID) ||
+				    ((SelectedProtocol & PROTOCOL_HYBRID_EX) && nego_get_identity(rdp->nego)))
 				{
 					SEC_WINNT_AUTH_IDENTITY_INFO* identity =
 					    (SEC_WINNT_AUTH_IDENTITY_INFO*)nego_get_identity(rdp->nego);
