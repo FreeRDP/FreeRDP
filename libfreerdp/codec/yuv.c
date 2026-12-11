@@ -611,8 +611,6 @@ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
                            UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
                            UINT32 numRegionRects)
 {
-	const BYTE* pYUVCDstData[3];
-
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(pYUVData);
 	WINPR_ASSERT(iStride);
@@ -630,9 +628,8 @@ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
 	                      numRegionRects))
 		return FALSE;
 
-	pYUVCDstData[0] = pYUVDstData[0];
-	pYUVCDstData[1] = pYUVDstData[1];
-	pYUVCDstData[2] = pYUVDstData[2];
+	const BYTE* pYUVCDstData[3] = { pYUVDstData[0], pYUVDstData[1], pYUVDstData[2] };
+
 	return pool_decode(context, yuv444_process_work_callback, pYUVCDstData, iDstStride,
 	                   srcYuvHeight, DstFormat, dest, nDstStep, regionRects, numRegionRects);
 }
