@@ -550,10 +550,23 @@ progressive_surface_tile_replace(PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT sur
 	region->tiles[region->usedTiles++] = t;
 	if (!t->dirty)
 	{
-		if (surface->numUpdatedTiles >= surface->gridSize)
+		/* On unframed progressive streams (frameId constant between decompress
+		 * calls) numUpdatedTiles never resets and the index list grows with
+		 * every command, while every zIdx is already bounded by tilesSize
+		 * (checked above). Growing the tile array here ballooned memory
+		 * (~65 KB per tile, 6.3 GB OOM on a 38 min capture); grow only the
+		 * index buffer, and only when its capacity is exhausted - the blit
+		 * set stays identical. */
+		const size_t capacity =
+		    winpr_aligned_msize(surface->updatedTileIndices, 32, 0) / sizeof(UINT32);
+		if (capacity <= surface->numUpdatedTiles)
 		{
-			if (!progressive_allocate_tile_cache(surface, surface->numUpdatedTiles + 1))
+			const size_t want = (surface->numUpdatedTiles + 1024ull) & ~1023ull;
+			UINT32* idx = (UINT32*)winpr_aligned_recalloc(surface->updatedTileIndices, want,
+			                                              sizeof(UINT32), 32);
+			if (!idx)
 				return FALSE;
+			surface->updatedTileIndices = idx;
 		}
 
 		surface->updatedTileIndices[surface->numUpdatedTiles++] = (UINT32)zIdx;
