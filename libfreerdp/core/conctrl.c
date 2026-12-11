@@ -89,14 +89,24 @@ static const BYTE conctrl_caps_request[] = { 0x01, 0x00, 0x00, 0x00, 'C',  'A', 
 	                                         'S',  0x01, 0x00, 0x00, 0x00, 0x10, 0x00,
 	                                         0x00, 0x00, 0x18, 0x00, 0x01, 0x00 };
 
+/* A message being put together from its chunks ([MS-RDPBCGR] 2.2.6.1) */
+typedef struct
+{
+	wStream* in;
+	size_t totalLength;
+} conctrlReassembly;
+
 struct rdp_conctrl
 {
 	rdpRdp* rdp;
 	UINT16 channelId;
 	BOOL started;
 	UINT32 heartbeats;
-	wStream* data_in;
-	size_t totalLength;
+	/* The PDUs come on the static channel, read on the connection's thread, or on the dynamic
+	 * channel that carries it, read on drdynvc's thread. Every message is handled on the
+	 * connection's thread: those from the dynamic channel are handed over (rdp_defer). */
+	conctrlReassembly tcp;
+	conctrlReassembly bridged; /* under lock */
 
 	char* iceServers; /* the gateway's iceServersConfig JSON, holds TURN credentials */
 	char* remote;     /* the host's last candidate JSON */
@@ -104,9 +114,25 @@ struct rdp_conctrl
 
 	/* we answered the host's request to shut the main channel down */
 	BOOL mainChannelShutDown;
-	/* the PDUs come on the connection's thread (TCP) or on drdynvc's (the dynamic channel) */
 	CRITICAL_SECTION lock;
 };
+
+/* conctrl messages hold ICE passwords, the user name and the auto-reconnect cookie */
+static void conctrl_wipe_stream(wStream* s)
+{
+	if (!s)
+		return;
+	memset(Stream_Buffer(s), 0, Stream_Capacity(s));
+	Stream_Free(s, TRUE);
+}
+
+static void conctrl_reassembly_reset(conctrlReassembly* r)
+{
+	WINPR_ASSERT(r);
+	conctrl_wipe_stream(r->in);
+	r->in = nullptr;
+	r->totalLength = 0;
+}
 
 static void conctrl_free_secret(char** str, size_t length)
 {
@@ -137,9 +163,8 @@ void conctrl_reset(rdpConctrl* conctrl)
 	if (!conctrl)
 		return;
 	EnterCriticalSection(&conctrl->lock);
-	Stream_Free(conctrl->data_in, TRUE);
-	conctrl->data_in = nullptr;
-	conctrl->totalLength = 0;
+	conctrl_reassembly_reset(&conctrl->tcp);
+	conctrl_reassembly_reset(&conctrl->bridged);
 	conctrl->channelId = 0;
 	conctrl->started = FALSE;
 	conctrl->heartbeats = 0;
@@ -201,6 +226,13 @@ static BOOL conctrl_send(rdpConctrl* conctrl, const BYTE* data, size_t length)
 	if (sent)
 		return rc;
 	return freerdp_channel_send(conctrl->rdp, conctrl->channelId, data, length);
+}
+
+BOOL conctrl_bridged(const rdpConctrl* conctrl)
+{
+	if (!conctrl || !conctrl->rdp || !conctrl->rdp->context)
+		return FALSE;
+	return freerdp_channels_is_bridged(conctrl->rdp->context->channels, CONCTRL_CHANNEL_NAME);
 }
 
 BOOL conctrl_wanted(const rdpConctrl* conctrl)
@@ -465,8 +497,10 @@ static const char* conctrl_main_channel_blocker(rdpConctrl* conctrl)
 		return "kept by the keep-tcp option";
 	if (!multitransport_tunnel_ready(rdp->multitransport))
 		return "the UDP tunnel is not up";
-	if (!freerdp_channels_is_bridged(rdp->context->channels, CONCTRL_CHANNEL_NAME))
+	if (!conctrl_bridged(conctrl))
 		return "conctrl is not carried on a dynamic channel (needs /multitransport:udp-preferred)";
+	if (!freerdp_settings_get_bool(rdp->settings, FreeRDP_FastPathInput))
+		return "fast-path input is off, keyboard and mouse would not use Core Input";
 	if (!freerdp_input_has_channel(rdp->context))
 		return "no Core Input channel, keyboard and mouse would stop";
 	if (!freerdp_pointer_has_channel(rdp->context))
@@ -566,6 +600,62 @@ static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 	}
 }
 
+/* Adds a chunk. A complete message is returned in complete, for the caller to handle and free.
+ * FALSE only when out of memory: what does not fit is dropped and logged. */
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_reassemble(conctrlReassembly* r, const BYTE* data, size_t chunkLength,
+                               UINT32 flags, size_t totalLength, wStream** complete)
+{
+	WINPR_ASSERT(r);
+	WINPR_ASSERT(data || (chunkLength == 0));
+	WINPR_ASSERT(complete);
+
+	*complete = nullptr;
+	if (flags & CHANNEL_FLAG_FIRST)
+	{
+		conctrl_reassembly_reset(r);
+		if ((totalLength == 0) || (totalLength > CONCTRL_MAX_PDU))
+		{
+			WLog_WARN(TAG, "skipping a %" PRIuz " byte PDU", totalLength);
+			return TRUE;
+		}
+		r->in = Stream_New(nullptr, totalLength);
+		if (!r->in)
+			return FALSE;
+		r->totalLength = totalLength;
+	}
+
+	wStream* in = r->in;
+	if (!in || (Stream_GetPosition(in) + chunkLength > r->totalLength))
+	{
+		WLog_WARN(TAG, "dropping an unexpected %" PRIuz " byte chunk", chunkLength);
+		conctrl_reassembly_reset(r);
+		return TRUE;
+	}
+	Stream_Write(in, data, chunkLength);
+
+	if (!(flags & CHANNEL_FLAG_LAST))
+		return TRUE;
+
+	r->in = nullptr;
+	r->totalLength = 0;
+	Stream_SealLength(in);
+	Stream_ResetPosition(in);
+	*complete = in;
+	return TRUE;
+}
+
+/* A PDU that cannot be read is logged and skipped, as the host's other channels' are: it is no
+ * reason to end the session. */
+static void conctrl_handle(rdpConctrl* conctrl, wStream* s)
+{
+	WINPR_ASSERT(conctrl);
+	WINPR_ASSERT(s);
+	if (!conctrl_process(conctrl, s))
+		WLog_WARN(TAG, "a %" PRIuz " byte PDU could not be handled, skipped", Stream_Length(s));
+	conctrl_wipe_stream(s);
+}
+
 BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length)
 {
 	WINPR_ASSERT(conctrl);
@@ -573,69 +663,49 @@ BOOL conctrl_recv(rdpConctrl* conctrl, wStream* s, UINT16 length)
 
 	if (!rdp_handle_optional_rdp_decryption(conctrl->rdp, s, &length, nullptr))
 		return FALSE;
-	if (!Stream_CheckAndLogRequiredLength(TAG, s, 8))
-		return FALSE;
+	if (Stream_GetRemainingLength(s) < 8)
+	{
+		WLog_WARN(TAG, "a %" PRIuz " byte chunk without a channel PDU header, skipped",
+		          Stream_GetRemainingLength(s));
+		Stream_Seek(s, Stream_GetRemainingLength(s));
+		return TRUE;
+	}
 
 	const UINT32 totalLength = Stream_Get_UINT32(s);
 	const UINT32 flags = Stream_Get_UINT32(s);
 	const size_t chunkLength = Stream_GetRemainingLength(s);
 
-	const BOOL rc =
-	    conctrl_recv_data(conctrl, Stream_ConstPointer(s), chunkLength, flags, totalLength);
+	wStream* complete = nullptr;
+	const BOOL rc = conctrl_reassemble(&conctrl->tcp, Stream_ConstPointer(s), chunkLength, flags,
+	                                   totalLength, &complete);
 	Stream_Seek(s, chunkLength);
+	if (complete)
+		conctrl_handle(conctrl, complete);
 	return rc;
 }
 
-BOOL conctrl_recv_data(rdpConctrl* conctrl, const BYTE* data, size_t chunkLength, UINT32 flags,
-                       size_t totalLength)
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_deferred(rdpRdp* rdp, WINPR_ATTR_UNUSED BYTE type, wStream* s)
+{
+	WINPR_ASSERT(rdp);
+	if (!conctrl_process(rdp->conctrl, s))
+		WLog_WARN(TAG, "a %" PRIuz " byte PDU could not be handled, skipped", Stream_Length(s));
+	return TRUE;
+}
+
+BOOL conctrl_recv_bridged(rdpConctrl* conctrl, const BYTE* data, size_t chunkLength, UINT32 flags,
+                          size_t totalLength)
 {
 	WINPR_ASSERT(conctrl);
-	WINPR_ASSERT(data || (chunkLength == 0));
 
-	BOOL rc = TRUE;
+	wStream* complete = nullptr;
 	EnterCriticalSection(&conctrl->lock);
-	if (flags & CHANNEL_FLAG_FIRST)
-	{
-		Stream_Free(conctrl->data_in, TRUE);
-		conctrl->data_in = nullptr;
-		if (totalLength > CONCTRL_MAX_PDU)
-		{
-			WLog_WARN(TAG, "skipping a %" PRIuz " byte PDU", totalLength);
-			goto out;
-		}
-		conctrl->data_in = Stream_New(nullptr, totalLength);
-		if (!conctrl->data_in)
-		{
-			rc = FALSE;
-			goto out;
-		}
-		conctrl->totalLength = totalLength;
-	}
-
-	wStream* in = conctrl->data_in;
-	if (!in || (Stream_GetPosition(in) + chunkLength > conctrl->totalLength))
-	{
-		WLog_WARN(TAG, "dropping an unexpected %" PRIuz " byte chunk", chunkLength);
-		Stream_Free(conctrl->data_in, TRUE);
-		conctrl->data_in = nullptr;
-		goto out;
-	}
-	Stream_Write(in, data, chunkLength);
-
-	if (!(flags & CHANNEL_FLAG_LAST))
-		goto out;
-
-	conctrl->data_in = nullptr;
+	const BOOL rc =
+	    conctrl_reassemble(&conctrl->bridged, data, chunkLength, flags, totalLength, &complete);
 	LeaveCriticalSection(&conctrl->lock);
 
-	/* processed without the lock: a reply on the dynamic channel takes drdynvc's locks */
-	Stream_SealLength(in);
-	Stream_ResetPosition(in);
-	rc = conctrl_process(conctrl, in);
-	Stream_Free(in, TRUE);
-	return rc;
-
-out:
-	LeaveCriticalSection(&conctrl->lock);
-	return rc;
+	if (!complete)
+		return rc;
+	/* rdp_defer takes complete over, also on failure */
+	return rdp_defer(conctrl->rdp, conctrl_deferred, 0, complete);
 }

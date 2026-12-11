@@ -37,11 +37,14 @@
 #include "utils.h"
 #include "mcs.h"
 #include "redirection.h"
+#include "conctrl.h"
 
 #include <freerdp/codec/bulk.h>
 #include <freerdp/crypto/per.h>
 #include <freerdp/log.h>
 #include <freerdp/buildflags.h>
+#include <freerdp/input.h>
+#include <freerdp/pointer.h>
 
 #define RDP_TAG FREERDP_TAG("core.rdp")
 
@@ -2430,6 +2433,46 @@ BOOL rdp_send_error_info(rdpRdp* rdp)
 	return status;
 }
 
+/* With the main connection gone, the session needs these dynamic channels; nullptr if they are
+ * all there. A host that closes one would otherwise leave the keyboard, the mouse or the pointer
+ * dead without a word. */
+WINPR_ATTR_NODISCARD
+static const char* rdp_udp_only_channel_lost(rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	if (!freerdp_input_has_channel(rdp->context))
+		return "Core Input";
+	if (!freerdp_pointer_has_channel(rdp->context))
+		return "Mouse Cursor";
+	if (!conctrl_bridged(rdp->conctrl))
+		return "conctrl";
+	return nullptr;
+}
+
+/* The tunnel broke down. The host's reason for ending the session (0x0b on conctrl, an idle
+ * limit for one) may have come on the tunnel just before, and still be on its way through the
+ * dynamic channel thread: give it a moment, so that the client does not reconnect to a session
+ * that was ended on purpose. */
+static void rdp_wait_for_error_info(rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	if ((rdp->errorInfo != 0) || !conctrl_bridged(rdp->conctrl))
+		return;
+
+	const UINT64 start = GetTickCount64();
+	const UINT64 limit = 1000;
+	for (UINT64 now = start; (now - start) < limit; now = GetTickCount64())
+	{
+		rdp_run_deferred(rdp);
+		if (rdp->errorInfo != 0)
+			break;
+		(void)WaitForSingleObject(Queue_Event(rdp->deferred), (DWORD)(limit - (now - start)));
+	}
+	rdp_run_deferred(rdp);
+	WLog_Print(rdp->log, WLOG_DEBUG, "waited %" PRIu64 " ms for the host's reason: 0x%08" PRIx32,
+	           GetTickCount64() - start, rdp->errorInfo);
+}
+
 int rdp_check_fds(rdpRdp* rdp)
 {
 	int status = 0;
@@ -2439,7 +2482,7 @@ int rdp_check_fds(rdpRdp* rdp)
 	WINPR_ASSERT(rdp);
 	transport = rdp->transport;
 
-	/* what channel threads received for the connection's thread */
+	/* what channel threads received for the connection's thread, conctrl among it */
 	rdp_run_deferred(rdp);
 
 	tsg = transport_get_tsg(transport);
@@ -2462,7 +2505,19 @@ int rdp_check_fds(rdpRdp* rdp)
 	/* After the host shut the main channel down, the gateway closes the connection and the
 	 * session goes on over the multitransport tunnel alone (conctrl.c). */
 	if (transport_is_released(transport))
+	{
+		const char* lost = rdp_udp_only_channel_lost(rdp);
+		if (lost)
+		{
+			WLog_Print(rdp->log, WLOG_ERROR,
+			           "the host closed the %s channel while the session runs on UDP alone, "
+			           "ending the connection",
+			           lost);
+			freerdp_set_last_error_if_not(rdp->context, FREERDP_ERROR_CONNECT_TRANSPORT_FAILED);
+			return -1;
+		}
 		status = 0;
+	}
 	else
 	{
 		status = transport_check_fds(transport);
@@ -2489,7 +2544,10 @@ int rdp_check_fds(rdpRdp* rdp)
 		status = freerdp_timer_poll(rdp->timer);
 
 	if ((status >= 0) && !multitransport_check(rdp->multitransport))
+	{
+		rdp_wait_for_error_info(rdp);
 		status = -1;
+	}
 
 	return status;
 }
@@ -2572,12 +2630,21 @@ typedef struct
 	wStream* s;
 } rdpDeferred;
 
+static void rdp_deferred_wipe(wStream* s)
+{
+	if (!s)
+		return;
+	/* conctrl data holds ICE passwords and the auto-reconnect cookie */
+	memset(Stream_Buffer(s), 0, Stream_Capacity(s));
+	Stream_Free(s, TRUE);
+}
+
 static void rdp_deferred_free(void* obj)
 {
 	rdpDeferred* d = obj;
 	if (!d)
 		return;
-	Stream_Free(d->s, TRUE);
+	rdp_deferred_wipe(d->s);
 	free(d);
 }
 
@@ -2590,7 +2657,7 @@ BOOL rdp_defer(rdpRdp* rdp, rdp_deferred_fn fn, BYTE type, wStream* s)
 	if (!d || !rdp->deferred)
 	{
 		free(d);
-		Stream_Free(s, TRUE);
+		rdp_deferred_wipe(s);
 		return FALSE;
 	}
 	d->fn = fn;
