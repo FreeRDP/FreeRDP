@@ -132,6 +132,15 @@ class SdlRailWindow
 	[[nodiscard]] SDL_Point localSize();
 	/** The pixel density changed under a size we set: the size has to be applied again. */
 	[[nodiscard]] bool takeDensityChange();
+	/* The server has each monitor's scale and sizes a window for the monitor it is on. */
+	void setServerScales(bool scales)
+	{
+		_serverScales = scales;
+	}
+	void noteUserDrag()
+	{
+		_userDragged = true;
+	}
 	[[nodiscard]] bool deferMaximizeUntilEcho();
 	[[nodiscard]] bool takeMaximizeAfterEcho();
 
@@ -403,7 +412,12 @@ class SdlRailWindow
 	float _density = 1.0f;   /* pixels per point when the size was last applied */
 	SDL_Point _sizePixels{}; /* the size we applied, in server pixels ... */
 	SDL_Point _sizePoints{}; /* ... and in points */
+	SDL_Point _sizeBand{};   /* the part of it that was the resize band */
+	bool _sizeAroundContent = false; /* the band changed with the scale: size the window again */
 	bool _densityChanged = false;
+	bool _serverScales = false;
+	Uint64 _shownAt = 0;       /* first shown, 0 before */
+	bool _userDragged = false; /* moved or sized by the user: its scale is known */
 	Uint64 _requestedAt = 0;
 	std::optional<SDL_Point> _pendingRel; /* configured, shown with our next commit */
 	std::optional<SDL_Point> _placedRel;  /* committed, input is mapped with it */
