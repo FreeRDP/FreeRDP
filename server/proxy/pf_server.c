@@ -138,6 +138,13 @@ static BOOL pf_server_get_target_info(rdpContext* context, rdpSettings* settings
 	                           &ev))
 		return FALSE;
 
+	/* a configured level raises the default for all targets, only a fixed target may lower it */
+	if (config->TargetTlsSecLevel > freerdp_settings_get_uint32(settings, FreeRDP_TlsSecLevel))
+	{
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_TlsSecLevel, config->TargetTlsSecLevel))
+			return FALSE;
+	}
+
 	switch (ev.fetch_method)
 	{
 		case PROXY_FETCH_TARGET_METHOD_DEFAULT:
