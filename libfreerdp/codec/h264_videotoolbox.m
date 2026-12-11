@@ -898,6 +898,8 @@ static BOOL videotoolbox_encoder_create(H264_CONTEXT *h264, H264_CONTEXT_VT_ENCO
 	/* Baseline, as OpenH264 sends: every RDP client decodes it */
 	(void)videotoolbox_encoder_set(enc, kVTCompressionPropertyKey_ProfileLevel,
 	                               kVTProfileLevel_H264_Baseline_AutoLevel, "ProfileLevel");
+	(void)videotoolbox_encoder_set(enc, kVTCompressionPropertyKey_MaxFrameDelayCount, 0,
+	                               "MaxFrameDelayCount");
 	(void)videotoolbox_encoder_set_int(enc, kVTCompressionPropertyKey_MaxKeyFrameInterval, 30,
 	                                   "MaxKeyFrameInterval");
 	(void)videotoolbox_encoder_set_int(enc, kVTCompressionPropertyKey_ExpectedFrameRate,

@@ -118,6 +118,9 @@ static const GUID sCODECAPI_AVEncVideoEncodeQP = {
 static const GUID sCODECAPI_AVEncMPVGOPSize = {
 	0x95f31b26, 0x95a4, 0x41aa, { 0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1 }
 };
+static const GUID sCODECAPI_AVEncMPVDefaultBPictureCount = {
+	0x8d390aac, 0xdc5c, 0x4200, { 0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2 }
+};
 
 /* values from codecapi.h and mfobjects.h, spelled out like the GUIDs above */
 #define FREERDP_MF_RC_CBR 0                /* eAVEncCommonRateControlMode_CBR */
@@ -981,6 +984,13 @@ static BOOL mf_encoder_rate_control(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, UI
 
 	if (!mf_encoder_set_optional(h264, sys, &sCODECAPI_AVEncMPVGOPSize, "AVEncMPVGOPSize", VT_UI4,
 	                             30))
+		return FALSE;
+
+	/* no B frames, so no picture is reordered: the baseline profile has none anyway, this keeps an
+	 * encoder that does not honour the profile from coding them. The SPS says so to the client's
+	 * decoder (h264_declare_no_reorder in h264.c). */
+	if (!mf_encoder_set_optional(h264, sys, &sCODECAPI_AVEncMPVDefaultBPictureCount,
+	                             "AVEncMPVDefaultBPictureCount", VT_UI4, 0))
 		return FALSE;
 
 	switch (h264->RateControlMode)
