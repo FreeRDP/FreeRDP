@@ -52,6 +52,28 @@ extern "C"
 	    const UINT32 iDstStride[3], DWORD DstFormat, BYTE* WINPR_RESTRICT dest, UINT32 nDstStep,
 	    const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects);
 
+	/** @brief yuv420_context_decode for an NV12 picture: pYUVData[0] is the Y plane,
+	 *  pYUVData[1] the plane of interleaved U/V pairs (U first), as hardware decoders produce
+	 *  it. Same result as yuv420_context_decode for the same samples.
+	 *  @since version 3.35.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API BOOL yuv420_context_decode_nv12(
+	    YUV_CONTEXT* WINPR_RESTRICT context, const BYTE* WINPR_RESTRICT pYUVData[2],
+	    const UINT32 iStride[2], UINT32 yuvHeight, DWORD DstFormat, BYTE* WINPR_RESTRICT dest,
+	    UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects);
+
+	/** @brief yuv444_context_decode for AVC444 views decoded as NV12 (see
+	 *  yuv420_context_decode_nv12 for the planes).
+	 *  @since version 3.35.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API BOOL yuv444_context_decode_nv12(
+	    YUV_CONTEXT* WINPR_RESTRICT context, BYTE type, const BYTE* WINPR_RESTRICT pYUVData[2],
+	    const UINT32 iStride[2], UINT32 srcYuvHeight, BYTE* WINPR_RESTRICT pYUVDstData[3],
+	    const UINT32 iDstStride[3], DWORD DstFormat, BYTE* WINPR_RESTRICT dest, UINT32 nDstStep,
+	    const RECTANGLE_16* WINPR_RESTRICT regionRects, UINT32 numRegionRects);
+
 	/** For version 2 (AVC444v2) the planes must hold the width rounded up to a multiple of
 	 *  32: the V half of the auxiliary view starts at half of it. Narrower planes are refused. */
 	WINPR_ATTR_NODISCARD

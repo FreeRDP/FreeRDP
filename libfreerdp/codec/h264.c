@@ -279,6 +279,17 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 		return 1;
 	}
 
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
+		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
+		if (!yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
+		                                pDstData, nDstStep, regionRects, numRegionRects))
+			return -1002;
+		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
+		return 1;
+	}
+
 	pYUVData[0] = h264->pYUVData[0];
 	pYUVData[1] = h264->pYUVData[1];
 	pYUVData[2] = h264->pYUVData[2];
@@ -859,9 +870,18 @@ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 	pYUVDstData[0] = ppYUVDstData[0];
 	pYUVDstData[1] = ppYUVDstData[1];
 	pYUVDstData[2] = ppYUVDstData[2];
-	if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
-	                           pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
-	                           nrRects))
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { pYUVData[0], pYUVData[1] };
+		const UINT32 nv12Stride[2] = { piStride[0], piStride[1] };
+		if (!yuv444_context_decode_nv12(h264->yuv, (BYTE)type, pNV12, nv12Stride, h264->YUVHeight,
+		                                pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep,
+		                                rects, nrRects))
+			return FALSE;
+	}
+	else if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
+	                                pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
+	                                nrRects))
 		return FALSE;
 
 	*picture = TRUE;
@@ -1038,6 +1058,7 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
 
 	h264->subsystem = nullptr;
 	h264->yuv444 = FALSE;
+	h264->nv12 = FALSE;
 	if (!InitOnceExecuteOnce(&subsystems_once, h264_register_subsystems, nullptr, nullptr))
 		return FALSE;
 

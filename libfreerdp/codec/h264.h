@@ -97,6 +97,9 @@ extern "C"
 		BOOL hevc444; /**< the HEVC stream is 4:4:4, needs a subsystem with SupportsHEVC444 */
 		BOOL yuv444;  /**< set by the subsystem: pYUVData holds a full resolution 4:4:4 picture
 		               *   (Y, Cb, Cr) instead of 4:2:0 */
+		BOOL nv12;    /**< set by the subsystem: pYUVData holds a 4:2:0 picture as NV12, Y and
+		               *   one plane of interleaved U/V pairs (pYUVData[2] unused), instead of
+		               *   I420 */
 		FREERDP_DECODE_RESULT lastDecode;
 	};
 
