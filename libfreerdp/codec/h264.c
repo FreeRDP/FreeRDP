@@ -156,6 +156,52 @@ static BOOL areRectsValid(wLog* log, UINT32 width, UINT32 height, const RECTANGL
 	return TRUE;
 }
 
+/* The most region rectangles of a frame isRegionWorkValid does not bound: the most 3.34.0 to
+ * 3.34.2 accept */
+#define H264_MAX_UNBOUNDED_RECTS 1080
+
+/* How many times over more region rectangles may touch the 16x16 blocks of the destination, see
+ * isRegionWorkValid */
+#define H264_MAX_REGION_COVERAGE 4ull
+
+/**
+ * Bound the work the region rectangles of a frame make the colour conversion do.
+ *
+ * MS-RDPEGFX does not limit the number of rectangles of a RDPGFX_H264_METABLOCK. They may overlap,
+ * and be as thin as a pixel: converting costs per rectangle as well as per pixel. Beyond
+ * H264_MAX_UNBOUNDED_RECTS of them, count the 16x16 blocks each one touches, and allow them to
+ * touch the blocks of width x height up to H264_MAX_REGION_COVERAGE times over. This bounds both
+ * their number and the pixels they make the conversion write. The rectangles must be within
+ * width x height (areRectsValid).
+ */
+WINPR_ATTR_NODISCARD
+static BOOL isRegionWorkValid(wLog* log, UINT32 width, UINT32 height, const RECTANGLE_16* rects,
+                              UINT32 count)
+{
+	WINPR_ASSERT(rects || (count == 0));
+
+	if (count <= H264_MAX_UNBOUNDED_RECTS)
+		return TRUE;
+
+	const UINT64 max = H264_MAX_REGION_COVERAGE * ((width + 15ull) / 16) * ((height + 15ull) / 16);
+	UINT64 blocks = 0;
+	for (size_t x = 0; x < count; x++)
+	{
+		const RECTANGLE_16* rect = &rects[x];
+		blocks += (((rect->right + 15ull) / 16) - (rect->left / 16)) *
+		          (((rect->bottom + 15ull) / 16) - (rect->top / 16));
+		if (blocks > max)
+		{
+			WLog_Print(log, WLOG_WARN,
+			           "%" PRIu32 " rectangles touch the 16x16 blocks of %" PRIu32 "x%" PRIu32
+			           " pixels more than %llu times over",
+			           count, width, height, H264_MAX_REGION_COVERAGE);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static int log_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
                           const RECTANGLE_16* rects, UINT32 nrRects)
@@ -259,6 +305,8 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 
 	if (!areRectsValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
 		return -1013;
+	if (!isRegionWorkValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
+		return -1017;
 
 	status = log_decompress(h264, pSrcData, SrcSize, regionRects, numRegionRects);
 
@@ -907,6 +955,10 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
 		return -1013;
 	if (!areRectsValid(h264->log, nDstWidth, nDstHeight, auxRegionRects, numAuxRegionRect))
 		return -1014;
+	if (!isRegionWorkValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
+		return -1017;
+	if (!isRegionWorkValid(h264->log, nDstWidth, nDstHeight, auxRegionRects, numAuxRegionRect))
+		return -1018;
 
 	switch (op)
 	{

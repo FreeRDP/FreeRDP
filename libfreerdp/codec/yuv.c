@@ -342,6 +342,17 @@ static void free_objects(PTP_WORK* work_objects, UINT32 waitCount)
 	}
 }
 
+/**
+ * The most rectangles of an update the worker threads convert to RGB.
+ *
+ * Before handing a rectangle to them, the decoder compares it with every later one (intersects),
+ * which costs the square of their number. MS-RDPEGFX does not limit that number, and a server may
+ * send a rectangle per 16x16 macroblock: 32400 for a 4K frame. Beyond this many, convert them one
+ * after the other, in order, which costs their pixels only. Up to it, the most rectangles 3.34.0
+ * to 3.34.2 accept in a frame, nothing changes.
+ */
+#define YUV_MAX_PARALLEL_RECTS 1080
+
 WINPR_ATTR_NODISCARD
 static BOOL intersects(UINT32 pos, const RECTANGLE_16* WINPR_RESTRICT regionRects,
                        UINT32 numRegionRects)
@@ -403,7 +414,8 @@ static BOOL pool_decode(YUV_CONTEXT* WINPR_RESTRICT context, PTP_WORK_CALLBACK c
 		return FALSE;
 	}
 
-	if (!context->useThreads || (primitives_flags(prims) & PRIM_FLAGS_HAVE_EXTGPU))
+	if (!context->useThreads || (primitives_flags(prims) & PRIM_FLAGS_HAVE_EXTGPU) ||
+	    (numRegionRects > YUV_MAX_PARALLEL_RECTS))
 	{
 		for (UINT32 y = 0; y < numRegionRects; y++)
 		{
@@ -611,8 +623,6 @@ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
                            UINT32 nDstStep, const RECTANGLE_16* WINPR_RESTRICT regionRects,
                            UINT32 numRegionRects)
 {
-	const BYTE* pYUVCDstData[3];
-
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(pYUVData);
 	WINPR_ASSERT(iStride);
@@ -630,9 +640,8 @@ BOOL yuv444_context_decode(YUV_CONTEXT* WINPR_RESTRICT context, BYTE type,
 	                      numRegionRects))
 		return FALSE;
 
-	pYUVCDstData[0] = pYUVDstData[0];
-	pYUVCDstData[1] = pYUVDstData[1];
-	pYUVCDstData[2] = pYUVDstData[2];
+	const BYTE* pYUVCDstData[3] = { pYUVDstData[0], pYUVDstData[1], pYUVDstData[2] };
+
 	return pool_decode(context, yuv444_process_work_callback, pYUVCDstData, iDstStride,
 	                   srcYuvHeight, DstFormat, dest, nDstStep, regionRects, numRegionRects);
 }

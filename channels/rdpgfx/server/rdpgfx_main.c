@@ -690,7 +690,7 @@ WINPR_ATTR_NODISCARD static UINT rdpgfx_write_h264_metablock(wLog* log, wStream*
 
 	Stream_Write_UINT32(s, meta->numRegionRects); /* numRegionRects (4 bytes) */
 
-	if (meta->numRegionRects > RDPGFX_MAX_META_REGION_COUNT)
+	if (meta->numRegionRects > RDPGFX_SERVER_MAX_META_REGION_COUNT)
 	{
 		WLog_Print(log, WLOG_ERROR, "unusually high number of update rectangles %" PRIu32,
 		           meta->numRegionRects);

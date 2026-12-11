@@ -30,21 +30,19 @@
 #include <freerdp/api.h>
 #include <freerdp/utils/gfx.h>
 
-/* hard coded limit for update rectangles in any single AVC420/AVC444/HEVC frame.
- * This is not from the spec but a best effort guess from common data:
+/* The most update rectangles the client accepts in a single AVC420/AVC444/HEVC frame.
  *
- * 1. We assume the server properly merges adjacent tiles into a single one reducing the average
- * update rectangle count significantly.
- * 2. The regions are for a single surface, which can (for the next decated realistically be)
- *     -> A 4K monitor can have 2160 64x64 tiles
- *     -> A 8K monitor can have 7680 64x64 tiles, so 3840
- * 3. A worst case is a chessboard pattern with every second tile empty.
- *     -> 4K: 1080
- *     -> 8K: 3840
- *
- * so our best guess is just allow 4K worst case count and see what will happen.
+ * MS-RDPEGFX does not limit them, and a server may send one per 16x16 macroblock. Allow one per
+ * 16x16 block of the largest frame the codecs define: MaxFS of H.264 level 6.2 and
+ * MaxLumaPs / 256 of HEVC level 6.2 are both 139264 (an 8K UHD frame, 7680x4320, has 129600).
+ * Beyond 1080 rectangles, the H.264 decoder bounds the work they cause by the 16x16 blocks of the
+ * frame (codec/h264.c).
  */
-#define RDPGFX_MAX_META_REGION_COUNT 1080
+#define RDPGFX_MAX_META_REGION_COUNT 139264
+
+/* The most update rectangles the server sends in a single AVC420/AVC444/HEVC frame: clients from
+ * 3.34.0 to 3.34.2 refuse a frame with more, which fails their graphics pipeline. */
+#define RDPGFX_SERVER_MAX_META_REGION_COUNT 1080
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL UINT rdpgfx_read_header(wLog* log, wStream* s, RDPGFX_HEADER* header,

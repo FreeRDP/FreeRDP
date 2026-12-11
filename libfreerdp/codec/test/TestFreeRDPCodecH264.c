@@ -936,6 +936,111 @@ fail:
 	return rc;
 }
 
+/* count rectangles of a pixel each, row after row of the 64x64 frame */
+static void pixelRects(RECTANGLE_16* rects, UINT32 count)
+{
+	for (UINT32 x = 0; x < count; x++)
+	{
+		const RECTANGLE_16 rect = { (UINT16)(x % 64), (UINT16)(x / 64), (UINT16)(x % 64 + 1),
+			                        (UINT16)(x / 64 + 1) };
+		rects[x] = rect;
+	}
+}
+
+/* Decode the 64x64 solid frame into a width x height destination with region rectangles: the
+ * status, and whether the pixel of the first rectangle was converted */
+WINPR_ATTR_NODISCARD
+static BOOL testRegions(UINT32 width, UINT32 height, const RECTANGLE_16* rects, UINT32 count,
+                        BOOL accept, const char* what)
+{
+	INT32 rc = -1;
+	BOOL converted = FALSE;
+	const UINT32 stride = width * 4;
+	const size_t sample = 1ull * rects[0].top * stride + 4ull * rects[0].left;
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+	BYTE* dst = calloc(height, stride);
+
+	if (h264 && dst && h264_context_reset(h264, 64, 64))
+	{
+		rc = avc420_decompress(h264, solid_idr_64x64, sizeof(solid_idr_64x64), dst,
+		                       PIXEL_FORMAT_BGRX32, stride, width, height, rects, count);
+		converted = (dst[sample + 2] != 0); /* red, 0x33 */
+	}
+	h264_context_free(h264);
+	free(dst);
+	if (accept ? ((rc < 0) || !converted) : ((rc != -1017) || converted))
+	{
+		(void)fprintf(stderr,
+		              "[%s] %s: %" PRIu32 " rectangles in %" PRIu32 "x%" PRIu32 " returned %" PRId32
+		              "%s\n",
+		              __func__, what, count, width, height, rc,
+		              converted ? ", converted" : ", not converted");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* Beyond 1080 region rectangles, the most 3.34.0 to 3.34.2 accept, they may touch the 16x16 blocks
+ * of the destination at most 4 times over: a bound on the work they make the conversion do,
+ * whatever their number and their area. */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeRegionLimits(void)
+{
+	RECTANGLE_16 rects[1090] = WINPR_C_ARRAY_INIT;
+
+	/* up to 1080 nothing changes: of a pixel each, they touch the 16 blocks 67 times over */
+	pixelRects(rects, 1081);
+	if (!testRegions(64, 64, rects, 1080, TRUE, "1080 pixels") ||
+	    !testRegions(64, 64, rects, 1081, FALSE, "1081 pixels"))
+		return FALSE;
+
+	/* 2x2 on the corner of 4 blocks, 1089 times in 528x528: its 1089 blocks 4 times over */
+	for (size_t x = 0; x < ARRAYSIZE(rects); x++)
+	{
+		const RECTANGLE_16 corner = { 15, 15, 17, 17 };
+		rects[x] = corner;
+	}
+	return testRegions(528, 528, rects, 1089, TRUE, "1089 corners") &&
+	       testRegions(528, 528, rects, 1090, FALSE, "1090 corners");
+}
+
+/* AVC444 bounds the main and the auxiliary rectangles each */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeRegionLimitsAvc444(UINT32 codec)
+{
+	BOOL rc = FALSE;
+	const UINT32 stride = 64 * 4;
+	RECTANGLE_16 rects[1081] = WINPR_C_ARRAY_INIT;
+	BYTE* dst = calloc(64, stride);
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+
+	pixelRects(rects, ARRAYSIZE(rects));
+	if (!dst || !h264 || !h264_context_reset(h264, 64, 64))
+		goto fail;
+	const INT32 mainRc = avc444_decompress(h264, 0, rects, 1081, avc444_idr, sizeof(avc444_idr),
+	                                       rects, 1080, avc444_p, sizeof(avc444_p), dst,
+	                                       PIXEL_FORMAT_BGRX32, stride, 64, 64, codec);
+	const INT32 auxRc = avc444_decompress(h264, 0, rects, 1080, avc444_idr, sizeof(avc444_idr),
+	                                      rects, 1081, avc444_p, sizeof(avc444_p), dst,
+	                                      PIXEL_FORMAT_BGRX32, stride, 64, 64, codec);
+	const INT32 bothRc = avc444_decompress(h264, 0, rects, 1080, avc444_idr, sizeof(avc444_idr),
+	                                       rects, 1080, avc444_p, sizeof(avc444_p), dst,
+	                                       PIXEL_FORMAT_BGRX32, stride, 64, 64, codec);
+	if ((mainRc != -1017) || (auxRc != -1018) || (bothRc != 0))
+	{
+		(void)fprintf(stderr,
+		              "[%s] codec 0x%04" PRIX32 ": main %" PRId32 ", auxiliary %" PRId32
+		              ", both 1080 %" PRId32 "\n",
+		              __func__, codec, mainRc, auxRc, bothRc);
+		goto fail;
+	}
+	rc = TRUE;
+fail:
+	h264_context_free(h264);
+	free(dst);
+	return rc;
+}
+
 /* OpenH264 comes after the backends of the platforms and before libavcodec */
 #if defined(WITH_OPENH264) && !defined(WITH_APPLE_VIDEOTOOLBOX) && !defined(WITH_MEDIACODEC) && \
     !(defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION))
@@ -1453,6 +1558,9 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 		return -1;
 
 	if (!testDecodeAvc444(RDPGFX_CODECID_AVC444) || !testDecodeAvc444(RDPGFX_CODECID_AVC444v2))
+		return -1;
+	if (!testDecodeRegionLimits() || !testDecodeRegionLimitsAvc444(RDPGFX_CODECID_AVC444) ||
+	    !testDecodeRegionLimitsAvc444(RDPGFX_CODECID_AVC444v2))
 		return -1;
 
 #if defined(WITH_MEDIA_FOUNDATION)

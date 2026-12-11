@@ -1079,19 +1079,12 @@ static pstatus_t neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
                                        const UINT32 dstStep[3],
                                        const RECTANGLE_16* WINPR_RESTRICT roi)
 {
-	const UINT32 mod = 16;
-	UINT32 uY = 0;
-	UINT32 vY = 0;
 	const UINT32 nWidth = roi->right - roi->left;
 	const UINT32 nHeight = roi->bottom - roi->top;
 	const UINT32 halfWidth = (nWidth) / 2;
 	const UINT32 halfHeight = (nHeight) / 2;
-	const UINT32 oddY = 1;
 	const UINT32 evenY = 0;
 	const UINT32 oddX = 1;
-	/* The auxiliary frame is aligned to multiples of 16x16.
-	 * We need the padded height for B4 and B5 conversion. */
-	const UINT32 padHeight = nHeight + 16 - nHeight % 16;
 	const UINT32 halfPad = halfWidth % 16;
 	const BYTE* pSrc[3] = { pSrcRaw[0] + roi->top * srcStep[0] + roi->left,
 		                    pSrcRaw[1] + roi->top / 2 * srcStep[1] + roi->left / 2,
@@ -1102,33 +1095,8 @@ static pstatus_t neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3],
 
 	/* The second half of U and V is a bit more tricky... */
 	/* B4 and B5 */
-	for (UINT32 y = 0; y < padHeight; y++)
-	{
-		const BYTE* Ya = pSrc[0] + srcStep[0] * y;
-		BYTE* pX;
-
-		if ((y) % mod < (mod + 1) / 2)
-		{
-			const UINT32 pos = (2 * uY++ + oddY);
-
-			if (pos >= nHeight)
-				continue;
-
-			pX = pDst[1] + dstStep[1] * pos;
-		}
-		else
-		{
-			const UINT32 pos = (2 * vY++ + oddY);
-
-			if (pos >= nHeight)
-				continue;
-
-			pX = pDst[2] + dstStep[2] * pos;
-		}
-
-		if (y < nHeight)
-			memcpy(pX, Ya, nWidth);
-	}
+	prim_ChromaV1ToYUV444_B4B5(pSrcRaw[0], srcStep[0], pDstRaw[1], dstStep[1], pDstRaw[2],
+	                           dstStep[2], roi);
 
 	/* B6 and B7 */
 	for (UINT32 y = 0; y < halfHeight; y++)
