@@ -1772,6 +1772,12 @@ bool SdlRailWindow::applyServerState(StateSync& s, const char* what, bool (*ente
 		restored = true;
 		s.rail = false;
 		WLog_DBG(TAG, "restore id=0x%08" PRIx32 " (%s)", static_cast<uint32_t>(_id), what);
+		/* Restored on the server while fullscreen here: SDL would keep it fullscreen. */
+		if (!_isPopup && !railPlatformCaps().supportsWindowPositions &&
+		    ((SDL_GetWindowFlags(_win->window()) & SDL_WINDOW_FULLSCREEN) != 0) &&
+		    !SDL_SetWindowFullscreen(_win->window(), false))
+			WLog_WARN(TAG, "leaving fullscreen failed for id=0x%08" PRIx32 ": %s",
+			          static_cast<uint32_t>(_id), SDL_GetError());
 		SDL_RestoreWindow(_win->window());
 	}
 	else
