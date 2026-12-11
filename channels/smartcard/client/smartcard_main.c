@@ -348,7 +348,7 @@ static UINT smartcard_free(DEVICE* device)
 
 	/* Stopping all threads and cancelling all IRPs */
 
-	if (smartcard->IrpQueue)
+	if (smartcard->IrpQueue && smartcard->thread)
 	{
 		if (MessageQueue_PostQuit(smartcard->IrpQueue, 0) &&
 		    (WaitForSingleObject(smartcard->thread, INFINITE) == WAIT_FAILED))
@@ -530,11 +530,11 @@ static UINT smartcard_process_irp(SMARTCARD_DEVICE* smartcard, IRP* irp, BOOL* h
 		{
 			UINT error = 0;
 
+			smartcard_call_return_context(smartcard->callctx, pContext);
 			status =
 			    smartcard_irp_device_control_call(smartcard->callctx, element->irp->output,
 			                                      &element->irp->IoStatus, &element->operation);
 			smartcard_operation_free(&element->operation, TRUE);
-			smartcard_call_return_context(smartcard->callctx, pContext);
 
 			if (status)
 			{
@@ -795,7 +795,10 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE DeviceServiceEntry(PDEVICE_SERVICE_ENTRY_POIN
 	if (pEntryPoints->device->Name)
 	{
 		if (!smartcard_call_context_add(smartcard->callctx, pEntryPoints->device->Name))
+		{
+			error = CHANNEL_RC_NO_MEMORY;
 			goto fail;
+		}
 	}
 
 	return CHANNEL_RC_OK;

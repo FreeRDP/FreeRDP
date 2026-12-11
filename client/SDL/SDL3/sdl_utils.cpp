@@ -295,7 +295,7 @@ namespace sdl::utils
 			EV_CASE_STR(SDL_EVENT_PINCH_UPDATE);
 			EV_CASE_STR(SDL_EVENT_PINCH_END);
 #endif
-#if SDL_VERSION_ATLEAST(3, 4, 22)
+#if SDL_VERSION_ATLEAST(3, 5, 0)
 			EV_CASE_STR(SDL_EVENT_WINDOW_SETTINGS_CHANGED);
 			EV_CASE_STR(SDL_EVENT_GAMEPAD_CAPSENSE_TOUCH);
 			EV_CASE_STR(SDL_EVENT_GAMEPAD_CAPSENSE_RELEASE);
@@ -502,6 +502,24 @@ namespace sdl::utils
 	bool isX11Driver()
 	{
 		return isVideoDriver("x11");
+	}
+
+	bool isTilingCompositor()
+	{
+		/* XDG_CURRENT_DESKTOP can be a colon-separated list (e.g. "sway:wlroots"). */
+		for (const char* name : { "XDG_SESSION_DESKTOP", "XDG_CURRENT_DESKTOP" })
+		{
+			const char* value = SDL_getenv(name);
+			if (!value)
+				continue;
+			for (const char* desktop :
+			     { "sway", "Sway", "Hyprland", "hyprland", "river", "wlroots" })
+			{
+				if (strstr(value, desktop))
+					return true;
+			}
+		}
+		return false;
 	}
 
 	bool isWindowsDriver()

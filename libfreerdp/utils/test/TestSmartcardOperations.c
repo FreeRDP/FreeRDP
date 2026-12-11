@@ -1144,6 +1144,74 @@ static BOOL test_get_status_change_w_decode_response(void)
 	return test_get_status_change_decode_response_impl(SCARD_IOCTL_GETSTATUSCHANGEW);
 }
 
+WINPR_ATTR_MALLOC(Stream_Free, 1)
+static wStream* build_get_status_change_response_with_count(UINT32 cReaders, UINT32 elementCount)
+{
+	const size_t stateBytes = elementCount * sizeof(ReaderState_Return);
+	const size_t objectBufferLength = 16 + stateBytes;
+	const size_t outputBufferLength = SMARTCARD_COMMON_TYPE_HEADER_LENGTH +
+	                                  SMARTCARD_PRIVATE_TYPE_HEADER_LENGTH + objectBufferLength;
+	wStream* s = Stream_New(nullptr, 4 + outputBufferLength);
+	if (!s)
+		return nullptr;
+
+	Stream_Write_UINT32(s, WINPR_ASSERTING_INT_CAST(UINT32, outputBufferLength));
+	smartcard_pack_common_type_header(s);
+	smartcard_pack_private_type_header(s, WINPR_ASSERTING_INT_CAST(UINT32, objectBufferLength));
+	Stream_Write_INT32(s, SCARD_S_SUCCESS);
+	Stream_Write_UINT32(s, cReaders);
+	Stream_Write_UINT32(s, 0x00020000); /* rgReaderStatesNdrPtr */
+	Stream_Write_UINT32(s, elementCount);
+	Stream_Zero(s, stateBytes);
+
+	Stream_SealLength(s);
+	if (!Stream_SetPosition(s, 0))
+	{
+		Stream_Release(s);
+		return nullptr;
+	}
+	return s;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL test_get_status_change_decode_response_count_mismatch_impl(UINT32 ioControlCode,
+                                                                       UINT32 elementCount)
+{
+	const char* n = scard_get_ioctl_string(ioControlCode, TRUE);
+	WINPR_ASSERT(n);
+
+	wStream* s = build_get_status_change_response_with_count(10, elementCount);
+	if (!s)
+		return FALSE;
+
+	SMARTCARD_OPERATION opOut = WINPR_C_ARRAY_INIT;
+	const LONG status = smartcard_irp_device_control_decode_response(s, ioControlCode, &opOut);
+	Stream_Release(s);
+
+	if (status == SCARD_S_SUCCESS)
+	{
+		(void)fprintf(stderr, "%s: accepted cReaders=10 with only %" PRIu32 " NDR elements\n", n,
+		              elementCount);
+		smartcard_operation_free(&opOut, FALSE);
+		return FALSE;
+	}
+
+	smartcard_operation_free(&opOut, FALSE);
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL test_get_status_change_decode_response_count_mismatch(void)
+{
+	if (!test_get_status_change_decode_response_count_mismatch_impl(SCARD_IOCTL_GETSTATUSCHANGEA,
+	                                                                0))
+		return FALSE;
+	if (!test_get_status_change_decode_response_count_mismatch_impl(SCARD_IOCTL_GETSTATUSCHANGEA,
+	                                                                1))
+		return FALSE;
+	return TRUE;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL test_cancel_decode_response(void)
 {
@@ -1497,6 +1565,8 @@ static BOOL test_decode_responses(void)
 		success = FALSE;
 	if (!test_get_status_change_w_decode_response())
 		success = FALSE;
+	if (!test_get_status_change_decode_response_count_mismatch())
+		success = FALSE;
 	if (!test_cancel_decode_response())
 		success = FALSE;
 	if (!test_connect_a_decode_response())
@@ -1550,6 +1620,205 @@ static BOOL test_missing_call_context(void)
 	return success;
 }
 
+WINPR_ATTR_NODISCARD
+static LONG call_connect(scard_call_context* calls, UINT32 ioControlCode, const char* reader)
+{
+	SMARTCARD_OPERATION op = WINPR_C_ARRAY_INIT;
+	op.ioControlCode = ioControlCode;
+	op.outputBufferLength = 2048;
+	BOOL ok = FALSE;
+	if (ioControlCode == SCARD_IOCTL_CONNECTA)
+	{
+		op.call.connectA.Common.dwShareMode = SCARD_SHARE_SHARED;
+		op.call.connectA.szReader = _strdup(reader);
+		ok = op.call.connectA.szReader != nullptr;
+	}
+	else
+	{
+		op.call.connectW.Common.dwShareMode = SCARD_SHARE_SHARED;
+		op.call.connectW.szReader = ConvertUtf8ToWCharAlloc(reader, nullptr);
+		ok = op.call.connectW.szReader != nullptr;
+	}
+
+	/* The call returns the PC/SC status in the reply, after the device I/O response header
+	 * (written by rdpdr) and the OutputBufferLength and type headers. */
+	const size_t resultOffset = RDPDR_DEVICE_IO_RESPONSE_LENGTH + 4ull +
+	                            SMARTCARD_COMMON_TYPE_HEADER_LENGTH +
+	                            SMARTCARD_PRIVATE_TYPE_HEADER_LENGTH;
+	LONG status = SCARD_E_NO_MEMORY;
+	NTSTATUS ioStatus = 0;
+	wStream* out = Stream_New(nullptr, 2048);
+	if (out && ok)
+	{
+		Stream_Zero(out, RDPDR_DEVICE_IO_RESPONSE_LENGTH);
+		status = smartcard_irp_device_control_call(calls, out, &ioStatus, &op);
+		if ((status == SCARD_S_SUCCESS) && Stream_SetPosition(out, resultOffset) &&
+		    Stream_CheckAndLogRequiredLength("TestSmartcardOperations", out, 4))
+			Stream_Read_INT32(out, status);
+	}
+
+	Stream_Free(out, TRUE);
+	smartcard_operation_free(&op, FALSE);
+	return status;
+}
+
+static BOOL test_connect_allowed_names(void)
+{
+	rdpContext context = WINPR_C_ARRAY_INIT;
+	context.settings = freerdp_settings_new(0);
+	if (!context.settings)
+		return FALSE;
+
+	BOOL success = FALSE;
+	scard_call_context* calls = smartcard_call_context_new_with_context(&context);
+	if (!calls || !smartcard_call_context_add(calls, "Allowed"))
+		goto out;
+
+	/* An allowed reader must reach PC/SC. The call fails there (no context), but it must
+	 * fail the same way for the ANSI and the wide variant. */
+	const LONG expected = call_connect(calls, SCARD_IOCTL_CONNECTW, "Allowed Reader 0");
+	const UINT32 codes[] = { SCARD_IOCTL_CONNECTA, SCARD_IOCTL_CONNECTW };
+	for (size_t i = 0; i < ARRAYSIZE(codes); i++)
+	{
+		const char* name = scard_get_ioctl_string(codes[i], TRUE);
+
+		/* A reader not matching the allowed names must be rejected before PC/SC is called. */
+		const LONG denied = call_connect(calls, codes[i], "Other Reader 0");
+		if (denied != SCARD_E_UNKNOWN_READER)
+		{
+			(void)fprintf(stderr, "%s: filtered reader returned 0x%08" PRIX32 "\n", name,
+			              (UINT32)denied);
+			goto out;
+		}
+
+		const LONG allowed = call_connect(calls, codes[i], "Allowed Reader 0");
+		if (allowed != expected)
+		{
+			(void)fprintf(stderr,
+			              "%s: allowed reader returned 0x%08" PRIX32 ", expected 0x%08" PRIX32 "\n",
+			              name, (UINT32)allowed, (UINT32)expected);
+			goto out;
+		}
+	}
+
+	success = TRUE;
+out:
+	smartcard_call_context_free(calls);
+	freerdp_settings_free(context.settings);
+	return success;
+}
+
+#if defined(WITH_SMARTCARD_EMULATE)
+WINPR_ATTR_NODISCARD
+static LONG call_and_decode(scard_call_context* calls, SMARTCARD_OPERATION* op, UINT32 replyCode,
+                            SMARTCARD_OPERATION* reply)
+{
+	op->outputBufferLength = 2048;
+	LONG status = SCARD_E_NO_MEMORY;
+	NTSTATUS ioStatus = 0;
+	wStream* out = Stream_New(nullptr, 2048);
+	if (out)
+	{
+		Stream_Zero(out, RDPDR_DEVICE_IO_RESPONSE_LENGTH);
+		status = smartcard_irp_device_control_call(calls, out, &ioStatus, op);
+		if (status == SCARD_S_SUCCESS)
+		{
+			Stream_SealLength(out);
+			if (!Stream_SetPosition(out, RDPDR_DEVICE_IO_RESPONSE_LENGTH))
+				status = SCARD_F_INTERNAL_ERROR;
+			else
+				status = smartcard_irp_device_control_decode_response(out, replyCode, reply);
+		}
+		if (status == SCARD_S_SUCCESS)
+			status = reply->returnCode;
+	}
+	Stream_Free(out, TRUE);
+	return status;
+}
+
+static DWORD locate_card_by_atr(scard_call_context* calls, SCARDCONTEXT hContext, BYTE flip,
+                                UINT32 length)
+{
+	static const BYTE atr[] = { 0x3b, 0xf7, 0x18, 0x00, 0x00, 0x80, 0x31, 0xfe, 0x45,
+		                        0x73, 0x66, 0x74, 0x65, 0x2d, 0x6e, 0x66, 0xc4 };
+
+	DWORD state = 0;
+	SMARTCARD_OPERATION op = WINPR_C_ARRAY_INIT;
+	op.ioControlCode = SCARD_IOCTL_LOCATECARDSBYATRW;
+	op.hContext = hContext;
+	LocateCardsByATRW_Call* call = &op.call.locateCardsByATRW;
+	call->cAtrs = 1;
+	call->rgAtrMasks = calloc(1, sizeof(LocateCards_ATRMask));
+	call->cReaders = 1;
+	call->rgReaderStates = calloc(1, sizeof(SCARD_READERSTATEW));
+	if (call->rgAtrMasks && call->rgReaderStates)
+		call->rgReaderStates->szReader = ConvertUtf8ToWCharAlloc("FreeRDP Emulator", nullptr);
+
+	if (call->rgReaderStates && call->rgReaderStates->szReader)
+	{
+		winpr_Data_Write_UINT32(&call->rgAtrMasks->cbAtr, length);
+		memcpy(call->rgAtrMasks->rgbAtr, atr, sizeof(atr));
+		memset(call->rgAtrMasks->rgbMask, 0xff, sizeof(atr));
+		call->rgAtrMasks->rgbAtr[sizeof(atr) - 1] ^= flip;
+		call->rgReaderStates->dwCurrentState = SCARD_STATE_UNAWARE;
+
+		SMARTCARD_OPERATION reply = WINPR_C_ARRAY_INIT;
+		const LONG status = call_and_decode(calls, &op, SCARD_IOCTL_GETSTATUSCHANGEW, &reply);
+		const GetStatusChange_Return* ret = &reply.ret.getStatusChange;
+		if ((status == SCARD_S_SUCCESS) && (ret->cReaders == 1))
+			state = ret->rgReaderStates[0].dwEventState;
+		smartcard_operation_free(&reply, FALSE);
+	}
+
+	smartcard_operation_free(&op, FALSE);
+	return state;
+}
+
+static BOOL test_locate_cards_by_atr(void)
+{
+	BOOL success = FALSE;
+	freerdp* instance = freerdp_new();
+	if (!instance || !freerdp_context_new(instance))
+		goto out;
+	rdpContext* context = instance->context;
+	if (!freerdp_settings_set_bool(context->settings, FreeRDP_SmartcardEmulation, TRUE))
+		goto out;
+
+	scard_call_context* calls = smartcard_call_context_new_with_context(context);
+	if (!calls)
+		goto out;
+
+	SMARTCARD_OPERATION op = WINPR_C_ARRAY_INIT;
+	op.ioControlCode = SCARD_IOCTL_ESTABLISHCONTEXT;
+	op.call.establishContext.dwScope = SCARD_SCOPE_SYSTEM;
+	SMARTCARD_OPERATION reply = WINPR_C_ARRAY_INIT;
+	if (call_and_decode(calls, &op, op.ioControlCode, &reply) == SCARD_S_SUCCESS)
+	{
+		SCARDCONTEXT hContext = 0;
+		const REDIR_SCARDCONTEXT* redir = &reply.ret.establishContext.hContext;
+		memcpy(&hContext, redir->pbContext, MIN(redir->cbContext, sizeof(hContext)));
+
+		const DWORD match = locate_card_by_atr(calls, hContext, 0, 17);
+		const DWORD lastByte = locate_card_by_atr(calls, hContext, 0x01, 17);
+		const DWORD shorter = locate_card_by_atr(calls, hContext, 0, 16);
+		success = (match & SCARD_STATE_ATRMATCH) && lastByte &&
+		          !(lastByte & SCARD_STATE_ATRMATCH) && shorter &&
+		          !(shorter & SCARD_STATE_ATRMATCH);
+		if (!success)
+			(void)fprintf(stderr,
+			              "LocateCardsByATRW: matching ATR state 0x%08" PRIX32
+			              ", last byte differs 0x%08" PRIX32 ", shorter mask 0x%08" PRIX32 "\n",
+			              match, lastByte, shorter);
+		(void)smartcard_call_release_context(calls, hContext);
+	}
+	smartcard_call_context_free(calls);
+out:
+	freerdp_context_free(instance);
+	freerdp_free(instance);
+	return success;
+}
+#endif
+
 int TestSmartcardOperations(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -1563,6 +1832,14 @@ int TestSmartcardOperations(int argc, char* argv[])
 
 	if (!test_missing_call_context())
 		return -1;
+
+	if (!test_connect_allowed_names())
+		return -1;
+
+#if defined(WITH_SMARTCARD_EMULATE)
+	if (!test_locate_cards_by_atr())
+		return -1;
+#endif
 
 	return 0;
 }

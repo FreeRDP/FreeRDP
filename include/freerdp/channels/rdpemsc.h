@@ -37,7 +37,7 @@
  *
  *  \since version 3.0.0
  */
-#define RDPEMSC_CHANNEL_NAME "mousecursor"
+#define RDPEMSC_CHANNEL_NAME "rdpemsc"
 #define RDPEMSC_DVC_CHANNEL_NAME "Microsoft::Windows::RDS::MouseCursor"
 
 #ifdef __cplusplus

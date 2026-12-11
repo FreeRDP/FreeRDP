@@ -529,12 +529,10 @@ static int rpc_channel_rpch_init(RpcClient* client, RpcChannel* channel, const c
 	if (!channel->auth)
 		return -1;
 
-	channel->http = http_context_new();
-
-	if (!channel->http)
+	if (!client->http)
 		return -1;
 
-	http = channel->http;
+	http = client->http;
 
 	{
 		if (!http_context_set_pragma(http, "ResourceTypeUuid=44e265dd-7daf-42cd-8560-3cdb6e7a2729"))
@@ -608,7 +606,6 @@ void rpc_channel_free(RpcChannel* channel)
 		return;
 
 	credssp_auth_free(channel->auth);
-	http_context_free(channel->http);
 	freerdp_tls_free(channel->tls);
 	free(channel);
 }

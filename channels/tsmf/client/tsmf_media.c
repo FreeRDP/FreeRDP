@@ -593,6 +593,9 @@ static BOOL tsmf_sample_playback(TSMF_STREAM* stream, TSMF_SAMPLE* sample)
 					UINT64 time_diff = 0;
 					temp_stream = (TSMF_STREAM*)ArrayList_GetItem(presentation->stream_list, index);
 
+					if (!temp_stream->decoder || !temp_stream->decoder->GetRunningTime)
+						continue;
+
 					if (temp_stream->major_type == TSMF_MAJOR_TYPE_AUDIO)
 					{
 						UINT64 video_time = stream->decoder->GetRunningTime(stream->decoder);
@@ -831,7 +834,7 @@ static DWORD WINAPI tsmf_stream_playback_func(LPVOID arg)
 		{
 			if (stream->decoder->GetDecodedData)
 			{
-				stream->audio = tsmf_load_audio_device(
+				ITSMFAudioDevice* audio = tsmf_load_audio_device(
 				    presentation->audio_name && presentation->audio_name[0]
 				        ? presentation->audio_name
 				        : nullptr,
@@ -839,11 +842,15 @@ static DWORD WINAPI tsmf_stream_playback_func(LPVOID arg)
 				        ? presentation->audio_device
 				        : nullptr);
 
-				if (stream->audio)
+				if (audio && !audio->SetFormat(audio, stream->sample_rate, stream->channels,
+				                               stream->bits_per_sample))
 				{
-					stream->audio->SetFormat(stream->audio, stream->sample_rate, stream->channels,
-					                         stream->bits_per_sample);
+					WLog_ERR(TAG, "failed to set audio format, disabling audio output");
+					audio->Free(audio);
+					audio = nullptr;
 				}
+
+				stream->audio = audio;
 			}
 		}
 	}
@@ -1255,34 +1262,12 @@ TSMF_STREAM* tsmf_stream_new(TSMF_PRESENTATION* presentation, UINT32 stream_id,
 		goto error_play_thread;
 	obj->fnObjectFree = tsmf_sample_free;
 
-	stream->play_thread =
-	    CreateThread(nullptr, 0, tsmf_stream_playback_func, stream, CREATE_SUSPENDED, nullptr);
-
-	if (!stream->play_thread)
-		goto error_play_thread;
-
-	stream->ack_thread =
-	    CreateThread(nullptr, 0, tsmf_stream_ack_func, stream, CREATE_SUSPENDED, nullptr);
-
-	if (!stream->ack_thread)
-		goto error_ack_thread;
-
+	/* The threads are created by tsmf_stream_start_threads once the format is known */
 	if (!ArrayList_Append(presentation->stream_list, stream))
-		goto error_add;
+		goto error_play_thread;
 
 	stream->rdpcontext = rdpcontext;
 	return stream;
-error_add:
-	(void)SetEvent(stream->stopEvent);
-
-	if (WaitForSingleObject(stream->ack_thread, INFINITE) == WAIT_FAILED)
-		WLog_ERR(TAG, "WaitForSingleObject failed with error %" PRIu32 "!", GetLastError());
-
-error_ack_thread:
-	(void)SetEvent(stream->stopEvent);
-
-	if (WaitForSingleObject(stream->play_thread, INFINITE) == WAIT_FAILED)
-		WLog_ERR(TAG, "WaitForSingleObject failed with error %" PRIu32 "!", GetLastError());
 
 error_play_thread:
 	Queue_Free(stream->sample_ack_list);
@@ -1297,10 +1282,16 @@ error_stopEvent:
 	return nullptr;
 }
 
-void tsmf_stream_start_threads(TSMF_STREAM* stream)
+BOOL tsmf_stream_start_threads(TSMF_STREAM* stream)
 {
-	ResumeThread(stream->play_thread);
-	ResumeThread(stream->ack_thread);
+	stream->play_thread = CreateThread(nullptr, 0, tsmf_stream_playback_func, stream, 0, nullptr);
+
+	if (!stream->play_thread)
+		return FALSE;
+
+	stream->ack_thread = CreateThread(nullptr, 0, tsmf_stream_ack_func, stream, 0, nullptr);
+
+	return stream->ack_thread != nullptr;
 }
 
 TSMF_STREAM* tsmf_stream_find_by_id(TSMF_PRESENTATION* presentation, UINT32 stream_id)

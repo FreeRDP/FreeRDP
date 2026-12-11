@@ -499,15 +499,12 @@ LONG RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved, LPDWORD
                       LPBYTE lpData, LPDWORD lpcbData)
 // NOLINTEND(readability-non-const-parameter)
 {
-	RegKey* key = nullptr;
-	RegVal* pValue = nullptr;
-
 	WINPR_UNUSED(lpReserved);
 
-	key = (RegKey*)hKey;
+	RegKey* key = (RegKey*)hKey;
 	WINPR_ASSERT(key);
 
-	pValue = key->values;
+	RegVal* pValue = key->values;
 
 	while (pValue != nullptr)
 	{
@@ -525,23 +522,24 @@ LONG RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved, LPDWORD
 				case REG_SZ:
 				{
 					const size_t length = regsz_length(pValue->name, pValue->data.string);
+					if (length > UINT32_MAX - 1)
+						return ERROR_INCORRECT_SIZE;
 
 					char* pData = (char*)lpData;
 
 					if (pData != nullptr)
 					{
-						DWORD size = 0;
 						WINPR_ASSERT(lpcbData);
 
-						size = *lpcbData;
-						*lpcbData = (DWORD)length;
-						if (size < length)
+						DWORD size = *lpcbData;
+						*lpcbData = (DWORD)length + 1ul;
+						if (1ull + size < length)
 							return ERROR_MORE_DATA;
 						memcpy(pData, pValue->data.string, length);
 						pData[length] = '\0';
 					}
 					else if (lpcbData)
-						*lpcbData = (UINT32)length;
+						*lpcbData = (UINT32)length + 1ul;
 
 					return ERROR_SUCCESS;
 				}

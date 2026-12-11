@@ -1027,9 +1027,10 @@ static BOOL input_skip(const rdpInput* input, WINPR_FORMAT_ARG const char* fmt, 
 
 	const BOOL suspended = freerdp_settings_get_bool(context->settings, FreeRDP_SuspendInput);
 	const BOOL connected = freerdp_is_active_state(context);
-	const DWORD loglevel = WLOG_DEBUG;
+	const BOOL skip = suspended || !connected;
+	const DWORD loglevel = WLOG_TRACE;
 
-	if (WLog_IsLevelActive(in->log, loglevel))
+	if (skip && WLog_IsLevelActive(in->log, loglevel))
 	{
 		char buffer[128] = WINPR_C_ARRAY_INIT;
 
@@ -1038,11 +1039,11 @@ static BOOL input_skip(const rdpInput* input, WINPR_FORMAT_ARG const char* fmt, 
 		(void)vsnprintf(buffer, sizeof(buffer), fmt, args);
 		va_end(args);
 
-		WLog_Print(in->log, loglevel, "[connected=%s, suspended=%s] %s", boolstr(connected),
-		           boolstr(suspended), buffer);
+		WLog_Print(in->log, loglevel, "[connected=%s, suspended=%s] skipping %s",
+		           boolstr(connected), boolstr(suspended), buffer);
 	}
 
-	return suspended || !connected;
+	return skip;
 }
 
 BOOL freerdp_input_send_synchronize_event(rdpInput* input, UINT32 flags)
@@ -1194,6 +1195,91 @@ static void input_free_queued_message(void* obj)
 	input_message_queue_free_message(msg);
 }
 
+/* The dynamic channel that carries the input. The input holds one reference, a send in progress
+ * another, so custom stays valid until the last of them is gone. */
+struct rdp_input_channel
+{
+	volatile LONG refs;
+	freerdp_input_channel_send_fkt_t send;
+	void (*fnFree)(void* custom);
+	void* custom;
+};
+
+static void input_channel_unref(struct rdp_input_channel* channel)
+{
+	if (!channel || (InterlockedDecrement(&channel->refs) != 0))
+		return;
+	IFCALL(channel->fnFree, channel->custom);
+	free(channel);
+}
+
+BOOL freerdp_input_set_channel(rdpContext* context, freerdp_input_channel_send_fkt_t send,
+                               void (*fnFree)(void* custom), void* custom)
+{
+	if (!context || !context->input)
+		return FALSE;
+
+	rdp_input_internal* in = input_cast(context->input);
+	struct rdp_input_channel* channel = nullptr;
+	if (send)
+	{
+		channel = calloc(1, sizeof(struct rdp_input_channel));
+		if (!channel)
+			return FALSE;
+		channel->refs = 1;
+		channel->send = send;
+		channel->fnFree = fnFree;
+		channel->custom = custom;
+	}
+
+	EnterCriticalSection(&in->channelLock);
+	struct rdp_input_channel* old = in->channel;
+	in->channel = channel;
+	LeaveCriticalSection(&in->channelLock);
+
+	if (!old != !channel)
+		WLog_Print(in->log, WLOG_INFO, "keyboard and mouse input now go %s",
+		           channel ? "on a dynamic channel" : "on the main channel");
+	input_channel_unref(old);
+	return TRUE;
+}
+
+BOOL freerdp_input_has_channel(rdpContext* context)
+{
+	if (!context || !context->input)
+		return FALSE;
+
+	rdp_input_internal* in = input_cast(context->input);
+	EnterCriticalSection(&in->channelLock);
+	const BOOL rc = in->channel != nullptr;
+	LeaveCriticalSection(&in->channelLock);
+	return rc;
+}
+
+BOOL input_send_on_channel(rdpInput* input, const BYTE* events, size_t length, size_t count,
+                           BOOL* sent)
+{
+	WINPR_ASSERT(input);
+	WINPR_ASSERT(sent);
+
+	*sent = FALSE;
+	rdp_input_internal* in = input_cast(input);
+	EnterCriticalSection(&in->channelLock);
+	struct rdp_input_channel* channel = in->channel;
+	if (channel)
+		(void)InterlockedIncrement(&channel->refs);
+	LeaveCriticalSection(&in->channelLock);
+	if (!channel)
+		return FALSE;
+
+	/* The send runs without the lock, the dynamic channel takes locks of its own. Events the
+	 * channel could not take, for one while it closes, go on the main channel. */
+	const BOOL rc = channel->send(channel->custom, events, length, count);
+	input_channel_unref(channel);
+	*sent = rc;
+	return rc;
+}
+
 rdpInput* input_new(rdpRdp* rdp)
 {
 	const wObject cb = { nullptr, nullptr, nullptr, input_free_queued_message, nullptr };
@@ -1214,6 +1300,13 @@ rdpInput* input_new(rdpRdp* rdp)
 		return nullptr;
 	}
 
+	if (!InitializeCriticalSectionAndSpinCount(&input->channelLock, 4000))
+	{
+		MessageQueue_Free(input->queue);
+		free(input);
+		return nullptr;
+	}
+
 	return &input->common;
 }
 
@@ -1223,6 +1316,8 @@ void input_free(rdpInput* input)
 	{
 		rdp_input_internal* in = input_cast(input);
 
+		input_channel_unref(in->channel);
+		DeleteCriticalSection(&in->channelLock);
 		MessageQueue_Free(in->queue);
 		free(in);
 	}

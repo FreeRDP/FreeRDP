@@ -5,7 +5,7 @@ disable_warnings_for_directory(${CMAKE_CURRENT_BINARY_DIR})
 
 set(DRIVER ${MODULE_NAME}.c)
 
-set(TESTS TestClipboardFormats.c)
+set(TESTS TestClipboardFormats.c TestClipboardSynthesizer.c)
 
 if(BUILD_TESTING_INTERNAL)
   list(APPEND TESTS TestUri.c)

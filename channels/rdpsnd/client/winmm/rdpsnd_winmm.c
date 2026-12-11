@@ -60,6 +60,8 @@ typedef struct
 	size_t pending; /* buffers written and not played yet, guarded by cs */
 } rdpsndWinmmPlugin;
 
+static void rdpsnd_winmm_close(rdpsndDevicePlugin* device);
+
 static BOOL rdpsnd_winmm_convert_format(const AUDIO_FORMAT* in, WAVEFORMATEX* out)
 {
 	if (!in || !out)
@@ -151,6 +153,8 @@ static BOOL rdpsnd_winmm_open(rdpsndDevicePlugin* device, const AUDIO_FORMAT* fo
 	if (mmResult != MMSYSERR_NOERROR)
 	{
 		WLog_Print(winmm->log, WLOG_ERROR, "waveOutOpen failed: %" PRIu32 "", mmResult);
+		winmm->hWaveOut = nullptr;
+		rdpsnd_winmm_close(device);
 		return FALSE;
 	}
 
@@ -159,6 +163,7 @@ static BOOL rdpsnd_winmm_open(rdpsndDevicePlugin* device, const AUDIO_FORMAT* fo
 	if (mmResult != MMSYSERR_NOERROR)
 	{
 		WLog_Print(winmm->log, WLOG_ERROR, "waveOutSetVolume failed: %" PRIu32 "", mmResult);
+		rdpsnd_winmm_close(device);
 		return FALSE;
 	}
 
@@ -169,6 +174,7 @@ static void rdpsnd_winmm_close(rdpsndDevicePlugin* device)
 {
 	MMRESULT mmResult;
 	rdpsndWinmmPlugin* winmm = (rdpsndWinmmPlugin*)device;
+	BOOL driverNotifiesThread = FALSE;
 
 	if (winmm->hWaveOut)
 	{
@@ -181,6 +187,8 @@ static void rdpsnd_winmm_close(rdpsndDevicePlugin* device)
 		mmResult = waveOutClose(winmm->hWaveOut);
 		if (mmResult != MMSYSERR_NOERROR)
 			WLog_Print(winmm->log, WLOG_ERROR, "waveOutClose failure: %" PRIu32 "", mmResult);
+		else
+			driverNotifiesThread = TRUE;
 
 		LeaveCriticalSection(&winmm->cs);
 
@@ -189,6 +197,23 @@ static void rdpsnd_winmm_close(rdpsndDevicePlugin* device)
 
 	if (winmm->hThread)
 	{
+		if (!driverNotifiesThread)
+		{
+			/* The thread loop only exits on MM_WOM_CLOSE, which the driver
+			 * posts when an opened device is closed. If waveOutOpen() or
+			 * waveOutClose() failed there is nobody that would post it, so
+			 * post it ourselves. The message queue of the thread might not
+			 * exist yet: the post then fails with ERROR_INVALID_THREAD_ID,
+			 * retry until it lands. */
+			for (int i = 0; i < 1000; i++)
+			{
+				if (PostThreadMessage(winmm->threadId, MM_WOM_CLOSE, 0, 0))
+					break;
+				if (GetLastError() != ERROR_INVALID_THREAD_ID)
+					break;
+				Sleep(1);
+			}
+		}
 		(void)WaitForSingleObject(winmm->hThread, INFINITE);
 		(void)CloseHandle(winmm->hThread);
 		winmm->hThread = nullptr;

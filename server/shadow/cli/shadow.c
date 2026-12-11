@@ -77,6 +77,8 @@ int main(int argc, char** argv)
 		  nullptr, "Subsystems to try, in this order, or list them" },
 		{ "max-connections", COMMAND_LINE_VALUE_REQUIRED, "<number>", nullptr, nullptr, -1, nullptr,
 		  "maximum connections allowed to server, 0 to deactivate" },
+		{ "max-frame-rate", COMMAND_LINE_VALUE_REQUIRED, "<1-240>", nullptr, nullptr, -1, nullptr,
+		  "maximum frame rate each encoder aims for (default: 32)" },
 		{ "mouse-relative", COMMAND_LINE_VALUE_BOOL, nullptr, nullptr, nullptr, -1, nullptr,
 		  "enable support for relative mouse events" },
 		{ "rect", COMMAND_LINE_VALUE_REQUIRED, "<x,y,w,h>", nullptr, nullptr, -1, nullptr,

@@ -24,3 +24,7 @@ if(WITH_SMARTCARD_EMULATE)
   list(APPEND ${MODULE_PREFIX}_LIBS ZLIB::ZLIB)
 endif()
 add_channel_client_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} FALSE "DeviceServiceEntry")
+
+if(BUILD_TESTING_INTERNAL AND WITH_SMARTCARD_EMULATE)
+  add_subdirectory(test)
+endif()

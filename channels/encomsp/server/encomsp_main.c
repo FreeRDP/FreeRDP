@@ -44,6 +44,13 @@ static UINT encomsp_read_header(wStream* s, ENCOMSP_ORDER_HEADER* header)
 
 	Stream_Read_UINT16(s, header->Type);   /* Type (2 bytes) */
 	Stream_Read_UINT16(s, header->Length); /* Length (2 bytes) */
+
+	if (header->Length < ENCOMSP_ORDER_HEADER_SIZE)
+	{
+		WLog_ERR(TAG, "header.Length %" PRIu16 " too small!", header->Length);
+		return ERROR_INVALID_DATA;
+	}
+
 	return CHANNEL_RC_OK;
 }
 
@@ -108,11 +115,22 @@ static UINT encomsp_server_receive_pdu(EncomspServerContext* context, wStream* s
 
 	while (Stream_GetRemainingLength(s) > 0)
 	{
+		const size_t remaining = Stream_GetRemainingLength(s);
 		ENCOMSP_ORDER_HEADER header = WINPR_C_ARRAY_INIT;
 		if ((error = encomsp_read_header(s, &header)))
 		{
 			WLog_ERR(TAG, "encomsp_read_header failed with error %" PRIu32 "!", error);
 			return error;
+		}
+
+		/* ENCOMSP messages may be concatenated, but a message must be complete
+		 * within its virtual-channel payload. */
+		if (remaining < header.Length)
+		{
+			WLog_ERR(TAG,
+			         "truncated PDU: type 0x%04" PRIx16 ", length %" PRIu16 ", remaining %" PRIuz,
+			         header.Type, header.Length, remaining);
+			return ERROR_INVALID_DATA;
 		}
 
 		WLog_INFO(TAG, "EncomspReceive: Type: %" PRIu16 " Length: %" PRIu16 "", header.Type,
@@ -150,7 +168,6 @@ static DWORD WINAPI encomsp_server_thread(LPVOID arg)
 	HANDLE events[8];
 	HANDLE ChannelEvent = nullptr;
 	DWORD BytesReturned = 0;
-	ENCOMSP_ORDER_HEADER* header = nullptr;
 	EncomspServerContext* context = nullptr;
 	UINT error = CHANNEL_RC_OK;
 	DWORD status = 0;
@@ -223,34 +240,32 @@ static DWORD WINAPI encomsp_server_thread(LPVOID arg)
 			break;
 		}
 
-		const size_t cap = Stream_Capacity(s);
+		const size_t cap = Stream_GetRemainingCapacity(s);
 		if ((cap > UINT32_MAX) ||
-		    !WTSVirtualChannelRead(context->priv->ChannelHandle, 0, Stream_BufferAs(s, char),
+		    !WTSVirtualChannelRead(context->priv->ChannelHandle, 0, Stream_PointerAs(s, char),
 		                           (ULONG)cap, &BytesReturned))
 		{
 			WLog_ERR(TAG, "WTSVirtualChannelRead failed!");
 			error = ERROR_INTERNAL_ERROR;
 			break;
 		}
+		Stream_Seek(s, BytesReturned);
 
-		if (Stream_GetPosition(s) >= ENCOMSP_ORDER_HEADER_SIZE)
+		Stream_SealLength(s);
+		Stream_ResetPosition(s);
+
+		if ((error = encomsp_server_receive_pdu(context, s)))
 		{
-			header = Stream_BufferAs(s, ENCOMSP_ORDER_HEADER);
+			WLog_ERR(TAG, "encomsp_server_receive_pdu failed with error %" PRIu32 "!", error);
+			break;
+		}
 
-			if (header->Length >= Stream_GetPosition(s))
-			{
-				Stream_SealLength(s);
-				Stream_ResetPosition(s);
-
-				if ((error = encomsp_server_receive_pdu(context, s)))
-				{
-					WLog_ERR(TAG, "encomsp_server_receive_pdu failed with error %" PRIu32 "!",
-					         error);
-					break;
-				}
-
-				Stream_ResetPosition(s);
-			}
+		/* The payload was fully consumed. Rewind the reusable buffer for the
+		 * next virtual-channel message. */
+		if (!Stream_SetLength(s, 0) || !Stream_SetPosition(s, 0))
+		{
+			error = ERROR_INTERNAL_ERROR;
+			break;
 		}
 	}
 

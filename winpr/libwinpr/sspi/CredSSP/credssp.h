@@ -39,6 +39,8 @@ typedef struct
 	DWORD flags; /* CREDSSP_FLAG_REDIRECT for Remote Credential Guard */
 	SEC_WINNT_AUTH_IDENTITY_W identity;
 	BOOL haveIdentity;
+	BYTE ntlmOwf[16]; /* NT hash for the NTLM supplemental credential when there is no password */
+	BOOL haveNtlmOwf;
 } CREDSSP_CREDENTIALS;
 
 typedef struct
@@ -60,6 +62,10 @@ typedef struct
 	SecBuffer clientNonce; /* 32 random bytes, sent in clientNonce[5] */
 	SEC_WINNT_AUTH_IDENTITY_W identity;
 	BOOL haveIdentity;
+	BYTE ntlmRguardKey[32]; /* AES-256 key sealing the forwarded NTLM supplemental OWF (RCG) */
+	BOOL haveNtlmRguardKey;
+	BYTE ntlmOwf[16]; /* copied from the credential, see CREDSSP_CREDENTIALS */
+	BOOL haveNtlmOwf;
 } CREDSSP_CONTEXT;
 
 CREDSSP_CONTEXT* credssp_ContextNew(void);

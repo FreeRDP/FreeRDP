@@ -2241,7 +2241,7 @@ BOOL gcc_write_client_monitor_data(wStream* s, const rdpMcs* mcs)
 	WINPR_ASSERT(settings);
 
 	WLog_Print(mcs->log, WLOG_DEBUG, "MonitorCount=%" PRIu32, settings->MonitorCount);
-	if (settings->MonitorCount > 1)
+
 	{
 		const size_t len = (20 * settings->MonitorCount) + 12;
 		WINPR_ASSERT(len <= UINT16_MAX);

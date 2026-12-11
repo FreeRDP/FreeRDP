@@ -1921,9 +1921,16 @@ BOOL rts_send_flow_control_ack_pdu(rdpRpc* rpc)
 	WLog_DBG(TAG, "Sending FlowControlAck RTS PDU");
 
 	BytesReceived = outChannel->BytesReceived;
-	AvailableWindow = outChannel->AvailableWindowAdvertised;
+
+	/* Only advertise the part of the receive window that is not occupied by data still unread
+	 * in the receive pipe. Advertising the full window every time would not limit the peer. */
+	const size_t unread = rpc_client_receive_pipe_used(rpc->client);
+	if (unread < outChannel->ReceiveWindow)
+		AvailableWindow = outChannel->ReceiveWindow - (UINT32)unread;
+
 	ChannelCookie = (BYTE*)&(outChannel->common.Cookie);
-	outChannel->ReceiverAvailableWindow = outChannel->AvailableWindowAdvertised;
+	outChannel->AvailableWindowAdvertised = AvailableWindow;
+	outChannel->ReceiverAvailableWindow = AvailableWindow;
 	buffer = Stream_New(nullptr, header.header.frag_length);
 
 	if (!buffer)
@@ -2083,13 +2090,24 @@ static int rts_send_ping_pdu(rdpRpc* rpc)
 	BOOL status = FALSE;
 	wStream* buffer = nullptr;
 	rpcconn_rts_hdr_t header = rts_pdu_header_init();
-	RpcInChannel* inChannel = nullptr;
 
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(rpc->VirtualConnection);
 
-	inChannel = rpc->VirtualConnection->DefaultInChannel;
+	RpcInChannel* inChannel = rpc->VirtualConnection->DefaultInChannel;
 	WINPR_ASSERT(inChannel);
+	WINPR_ASSERT(inChannel->common.tls);
+
+	/* A write to the IN channel never blocks, what the socket does not accept is queued without
+	 * limit. Do not queue one more answer for every ping received while the gateway has not
+	 * read the previous output, what is already pending keeps the channel alive. */
+	BIO* bio = inChannel->common.tls->bio;
+	(void)BIO_flush(bio);
+	if (BIO_wpending(bio) > 0)
+	{
+		WLog_DBG(TAG, "IN channel output pending, skipping Ping RTS PDU");
+		return 1;
+	}
 
 	header.header.frag_length = 20;
 	header.Flags = RTS_FLAG_PING;

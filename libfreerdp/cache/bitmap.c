@@ -339,7 +339,8 @@ static int bitmap_cache_save_persistent(rdpBitmapCache* bitmapCache)
 
 				cacheEntry.width = WINPR_ASSERTING_INT_CAST(UINT16, bitmap->width);
 				cacheEntry.height = WINPR_ASSERTING_INT_CAST(UINT16, bitmap->height);
-				const UINT64 size = 4ULL * bitmap->width * bitmap->height;
+				const UINT64 bpp = FreeRDPGetBytesPerPixel(bitmap->format);
+				const UINT64 size = bpp * bitmap->width * bitmap->height;
 				if (size > UINT32_MAX)
 					continue;
 				cacheEntry.size = (UINT32)size;

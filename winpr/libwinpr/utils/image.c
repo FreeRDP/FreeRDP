@@ -1115,7 +1115,8 @@ static SSIZE_T save_png_to_buffer(UINT32 bpp, UINT32 width, uint32_t stride, UIN
 	SSIZE_T rc = -1;
 	png_structp png_ptr = nullptr;
 	png_infop info_ptr = nullptr;
-	png_byte** row_pointers = nullptr;
+	/* modified after setjmp and released at fail, which libpng errors longjmp to */
+	png_byte** volatile row_pointers = nullptr;
 	struct png_mem_encode state = WINPR_C_ARRAY_INIT;
 
 	*pDstData = nullptr;
@@ -1158,8 +1159,11 @@ static SSIZE_T save_png_to_buffer(UINT32 bpp, UINT32 width, uint32_t stride, UIN
 	const UINT32 srcBytesPerPixel = (bpp + 7) / 8;
 	/* The row copy below emits exactly srcBytesPerPixel bytes per pixel; reject
 	 * inputs where that does not match the PNG channel count (e.g. 16bpp
-	 * sources), otherwise libpng reads past the (narrower) row buffer. */
-	if ((srcBytesPerPixel != pngChannels) || (width > stride / srcBytesPerPixel))
+	 * sources), otherwise libpng reads past the (narrower) row buffer.
+	 * Indexed sources (bpp <= 8) are rejected as well: there is no color
+	 * table to write a PLTE chunk from, so libpng always fails these. */
+	if ((colorType == PNG_COLOR_TYPE_PALETTE) || (srcBytesPerPixel != pngChannels) ||
+	    (width > stride / srcBytesPerPixel))
 	{
 		WLog_ERR(TAG,
 		         "unsupported conversion to PNG: bpp=%" PRIu32 ", stride=%" PRIu32
@@ -1177,7 +1181,7 @@ static SSIZE_T save_png_to_buffer(UINT32 bpp, UINT32 width, uint32_t stride, UIN
 		goto fail;
 #endif
 
-	row_pointers = (png_byte**)png_malloc(png_ptr, height * sizeof(png_byte*));
+	row_pointers = (png_byte**)png_calloc(png_ptr, height * sizeof(png_byte*));
 	for (size_t y = 0; y < height; ++y)
 	{
 		const uint8_t* line = &data[y * stride];
@@ -1205,17 +1209,20 @@ static SSIZE_T save_png_to_buffer(UINT32 bpp, UINT32 width, uint32_t stride, UIN
 	png_set_rows(png_ptr, info_ptr, row_pointers);
 	png_write_png(png_ptr, info_ptr, PNG_TRANSFORM_BGR, nullptr);
 
-	/* Cleanup. */
-	for (size_t y = 0; y < height; y++)
-		png_free(png_ptr, row_pointers[y]);
-	png_free(png_ptr, (void*)row_pointers);
-
 	/* Finish writing. */
 	if (state.size > SSIZE_MAX)
 		goto fail;
 	rc = (SSIZE_T)state.size;
 	*pDstData = state.buffer;
 fail:
+	/* Cleanup. The rows stay owned by us (png_set_rows), also when libpng
+	 * aborts the write with png_error */
+	if (row_pointers)
+	{
+		for (size_t y = 0; y < height; y++)
+			png_free(png_ptr, row_pointers[y]);
+		png_free(png_ptr, (void*)row_pointers);
+	}
 	png_destroy_write_struct(&png_ptr, &info_ptr);
 	if (rc < 0)
 		free(state.buffer);

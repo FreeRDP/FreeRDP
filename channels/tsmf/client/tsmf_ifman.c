@@ -82,6 +82,9 @@ UINT tsmf_ifman_exchange_capability_request(TSMF_IFMAN* ifman)
 
 	const size_t xpos = Stream_GetPosition(ifman->output);
 	Stream_Copy(ifman->input, ifman->output, ifman->input_size);
+
+	/* The request is parsed in place, limit the stream length to the data received */
+	Stream_SealLength(ifman->output);
 	if (!Stream_SetPosition(ifman->output, xpos))
 		return ERROR_INVALID_DATA;
 
@@ -121,7 +124,7 @@ UINT tsmf_ifman_exchange_capability_request(TSMF_IFMAN* ifman)
 				if (!Stream_CheckAndLogRequiredLength(TAG, ifman->output, 4))
 					return ERROR_INVALID_DATA;
 
-				const UINT32 v = Stream_Get_UINT32(ifman->output);
+				const UINT32 v = Stream_Peek_Get_UINT32(ifman->output);
 				WINPR_UNUSED(v);
 				DEBUG_TSMF("server supported platform %" PRIu32 "", v);
 				/* Claim that we support both MF and DShow platforms. */
@@ -268,10 +271,16 @@ UINT tsmf_ifman_add_stream(TSMF_IFMAN* ifman, rdpContext* rdpcontext)
 		if (!tsmf_stream_set_format(stream, ifman->decoder_name, ifman->input))
 		{
 			WLog_ERR(TAG, "failed to set stream format");
+			tsmf_stream_free(stream);
 			return ERROR_OUTOFMEMORY;
 		}
 
-		tsmf_stream_start_threads(stream);
+		if (!tsmf_stream_start_threads(stream))
+		{
+			WLog_ERR(TAG, "failed to start stream threads");
+			tsmf_stream_free(stream);
+			return ERROR_OUTOFMEMORY;
+		}
 	}
 
 	ifman->output_pending = TRUE;
@@ -517,6 +526,11 @@ UINT tsmf_ifman_update_geometry_info(TSMF_IFMAN* ifman)
 
 	Stream_Seek(ifman->input, 16);
 	Stream_Read_UINT32(ifman->input, numGeometryInfo);
+	/* GeometryInfo must hold the 28 bytes read below and be contained in the message */
+	if (numGeometryInfo < 28)
+		return ERROR_INVALID_DATA;
+	if (!Stream_CheckAndLogRequiredLength(TAG, ifman->input, numGeometryInfo))
+		return ERROR_INVALID_DATA;
 	pos = Stream_GetPosition(ifman->input);
 	Stream_Seek(ifman->input, 12); /* VideoWindowId (8 bytes), VideoWindowState (4 bytes) */
 	Stream_Read_UINT32(ifman->input, Width);

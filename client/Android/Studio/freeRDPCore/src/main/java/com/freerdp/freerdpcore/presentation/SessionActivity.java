@@ -389,7 +389,8 @@ public class SessionActivity extends AppCompatActivity
 		mClipboardManager.removeClipboardboardChangedListener(this);
 
 		// free session
-		GlobalApp.freeSession(session.getInstance());
+		if (session != null)
+			GlobalApp.freeSession(session.getInstance());
 
 		session = null;
 	}
@@ -881,6 +882,12 @@ public class SessionActivity extends AppCompatActivity
 			mClipboardManager.setClipboardData(data);
 	}
 
+	@Override public void OnRemoteClipboardHtmlChanged(String text, String html)
+	{
+		if (isClipboardEnabled())
+			mClipboardManager.setClipboardHtml(text, html);
+	}
+
 	@Override public void OnRemoteClipboardImageChanged(byte[] data)
 	{
 		Log.v(TAG, "OnRemoteClipboardImageChanged: " + data.length + " bytes");
@@ -964,6 +971,12 @@ public class SessionActivity extends AppCompatActivity
 	{
 		if (session != null && isClipboardEnabled())
 			LibFreeRDP.sendClipboardData(session.getInstance(), data);
+	}
+
+	@Override public void onClipboardHtmlChanged(String text, String html)
+	{
+		if (session != null && isClipboardEnabled())
+			LibFreeRDP.sendClipboardHtmlData(session.getInstance(), text, html);
 	}
 
 	@Override public void onClipboardImageChanged(byte[] data, String mimeType)

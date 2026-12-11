@@ -50,8 +50,10 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL wts_tunnel_read_soft_sync_response(WTSVirtualChannelManager* vcm, wStream* s);
 
 /** Starts Soft-Sync if a channel answered or closed since the last call, or if Soft-Sync has
- * waited longer than SOFT_SYNC_MAX_WAIT_MS for a Create Response. Call it before draining the
- * PDU queue, so the Soft-Sync Request goes out after the PDUs the channels queued on TCP. */
+ * waited longer than SOFT_SYNC_MAX_WAIT_MS for a Create Response. Also enforces the Soft-Sync
+ * Response timeout. Call it before draining the PDU queue, so the Soft-Sync Request goes out
+ * after the PDUs the channels queued on TCP. The polling already needed for the Create Response
+ * timeout also covers this timeout. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL wts_tunnel_start_soft_sync_if_due(WTSVirtualChannelManager* vcm);
 

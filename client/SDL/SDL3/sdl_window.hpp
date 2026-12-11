@@ -37,7 +37,7 @@ class SdlWindow
   public:
 	[[nodiscard]] static SdlWindow create(SDL_DisplayID id, const std::string& title, Uint32 flags,
 	                                      Uint32 width = 0, Uint32 height = 0);
-	/* Create at an explicit position+size (RAIL windows: server-driven geometry). */
+	/* Create at an explicit position+size (RAIL windows, border insets enabled). */
 	[[nodiscard]] static SdlWindow create(SDL_DisplayID id, const std::string& title, Uint32 flags,
 	                                      const SDL_Rect& rect);
 	/* Popup: no taskbar entry, no keyboard focus, Wayland-positionable (xdg_popup). */
@@ -64,6 +64,10 @@ class SdlWindow
 
 	void setOffsetY(Sint32 y);
 	[[nodiscard]] Sint32 offsetY() const;
+
+	/* Top left of the area this window shows, in the monitor layout sent to the server. */
+	[[nodiscard]] SDL_Point layoutPosition() const;
+	void setLayoutPosition(const SDL_Point& pos);
 
 	[[nodiscard]] rdpMonitor monitor(bool isPrimary) const;
 	void setMonitor(rdpMonitor monitor);
@@ -115,7 +119,8 @@ class SdlWindow
 	void pruneVideoOverlays(const std::function<bool(Uint64)>& keep);
 
   protected:
-	SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect, Uint32 flags);
+	SdlWindow(SDL_DisplayID id, const std::string& title, const SDL_Rect& rect, Uint32 flags,
+	          bool waylandInsets = false);
 	SdlWindow(SDL_Window* parent, const SDL_Rect& rect, bool transparent, bool tooltip);
 
 	[[nodiscard]] static bool fill(SDL_Window* window, Uint8 r = 0x00, Uint8 g = 0x00,
@@ -165,6 +170,7 @@ class SdlWindow
 	int _initialW = 0;
 	int _initialH = 0;
 	SDL_DisplayID _displayID = 0;
+	SDL_Point _layoutPosition{};
 	Sint32 _offset_x = 0;
 	Sint32 _offset_y = 0;
 	rdpMonitor _monitor{};

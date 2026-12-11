@@ -22,6 +22,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
+#include <X11/Xresource.h>
 
 #include <winpr/cast.h>
 #include <winpr/assert.h>
@@ -2499,6 +2500,27 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	rail->ServerMinMaxInfo = xf_rail_server_min_max_info;
 	rail->ServerLanguageBarInfo = xf_rail_server_language_bar_info;
 	rail->ServerGetAppIdResponse = xf_rail_server_get_appid_response;
+	xfc->railWindowContext = XUniqueContext();
+	xfc->railWindows = HashTable_New(TRUE);
+
+	if (!xfc->railWindows)
+		goto fail;
+
+	if (!HashTable_SetHashFunction(xfc->railWindows, rail_window_key_hash))
+		goto fail;
+	{
+		wObject* obj = HashTable_KeyObject(xfc->railWindows);
+		obj->fnObjectEquals = rail_window_key_equals;
+	}
+	{
+		wObject* obj = HashTable_ValueObject(xfc->railWindows);
+		obj->fnObjectFree = rail_window_free;
+	}
+	xfc->railIconCache = RailIconCache_New(xfc->log, xfc->common.context.settings);
+
+	if (!xfc->railIconCache)
+		goto fail;
+
 	xf_unlock_x11(xfc);
 	return 1;
 fail:

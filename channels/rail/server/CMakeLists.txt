@@ -24,3 +24,7 @@ set(${MODULE_PREFIX}_LIBS freerdp)
 include_directories(..)
 
 add_channel_server_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} FALSE "VirtualChannelEntryEx")
+
+if(BUILD_TESTING_INTERNAL OR BUILD_FUZZERS)
+  add_subdirectory(test)
+endif()

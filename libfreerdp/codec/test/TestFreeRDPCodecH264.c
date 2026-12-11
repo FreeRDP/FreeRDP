@@ -10,10 +10,16 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/codec/color.h>
 
+#if defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_MEDIA_FOUNDATION)
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 #include <CoreMedia/CoreMedia.h>
+#endif
 #include <freerdp/codec/video.h>
 #include "../h264.h"
+#endif
+
+#if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)
+#include <windows.h>
 #endif
 
 #if defined(WITH_MEDIA_FOUNDATION) || defined(WITH_OPENH264) || defined(WITH_VIDEO_FFMPEG) || \
@@ -448,6 +454,126 @@ static BOOL testEncodeAvc444v2NarrowFrame(void)
 	return rc;
 }
 
+/* Encode a colour pattern of the given width as AVC444v2, decode it with a software decoder and
+ * return the worst mean colour error of a 16 column band. */
+WINPR_ATTR_NODISCARD
+static BOOL roundtripAvc444v2(UINT32 width, UINT32 height, double* worst)
+{
+	BOOL rc = FALSE;
+	const UINT32 format = PIXEL_FORMAT_BGRX32;
+	const UINT32 stride = width * 4;
+	const RECTANGLE_16 full = {
+		.left = 0, .top = 0, .right = (UINT16)width, .bottom = (UINT16)height
+	};
+	H264_CONTEXT* encoder = h264_context_new(TRUE);
+	H264_CONTEXT* decoder = h264_context_new(FALSE);
+	BYTE* src = calloc(height, stride);
+	BYTE* dst = calloc(height, stride);
+	RDPGFX_H264_METABLOCK meta = WINPR_C_ARRAY_INIT;
+	RDPGFX_H264_METABLOCK auxMeta = WINPR_C_ARRAY_INIT;
+	BYTE* luma = nullptr;
+	BYTE* chroma = nullptr;
+	UINT32 lumaSize = 0;
+	UINT32 chromaSize = 0;
+	BYTE op = 0;
+
+	*worst = 0.0;
+	if (!encoder || !decoder || !src || !dst)
+		goto fail;
+	if (!h264_context_set_option(encoder, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_CQP) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_QP, 10) ||
+	    !h264_context_reset(encoder, width, height) ||
+	    !h264_context_set_option(decoder, H264_CONTEXT_OPTION_HW_ACCEL, 0) ||
+	    !h264_context_reset(decoder, width, height))
+		goto fail;
+
+	/* each pair of columns has its own colour, so chroma placed in the wrong columns shows,
+	 * and green changes with each pair of rows, so does chroma placed in the wrong rows */
+	for (UINT32 y = 0; y < height; y++)
+	{
+		for (UINT32 x = 0; x < width; x++)
+		{
+			BYTE* p = &src[1ull * y * stride + 4ull * x];
+			const UINT32 k = x / 2;
+			p[0] = (BYTE)((k * 97) & 0xFFu);
+			p[1] = (BYTE)((k * 31 + 64 + (y / 2) * 7) & 0xFFu);
+			p[2] = (BYTE)((k * 59 + 128) & 0xFFu);
+			p[3] = 0xFF;
+		}
+	}
+
+	if (avc444_compress(encoder, src, format, stride, width, height, 2, &full, &op, &luma,
+	                    &lumaSize, &chroma, &chromaSize, &meta, &auxMeta) <= 0)
+		goto fail;
+	if ((op != 0) || !luma || !chroma)
+		goto fail;
+	if (avc444_decompress(decoder, op, meta.regionRects, meta.numRegionRects, luma, lumaSize,
+	                      auxMeta.regionRects, auxMeta.numRegionRects, chroma, chromaSize, dst,
+	                      format, stride, width, height, RDPGFX_CODECID_AVC444v2) < 0)
+		goto fail;
+
+	for (UINT32 band = 0; band < width; band += 16)
+	{
+		size_t error = 0;
+		size_t count = 0;
+		for (UINT32 y = 0; y < height; y++)
+		{
+			for (UINT32 x = band; (x < band + 16) && (x < width); x++)
+			{
+				for (size_t c = 0; c < 3; c++)
+				{
+					const size_t pos = 1ull * y * stride + 4ull * x + c;
+					error += abs((int)src[pos] - (int)dst[pos]);
+					count++;
+				}
+			}
+		}
+		const double mean = (double)error / (double)count;
+		if (mean > *worst)
+			*worst = mean;
+	}
+	rc = TRUE;
+fail:
+	free_h264_metablock(&meta);
+	free_h264_metablock(&auxMeta);
+	h264_context_free(encoder);
+	h264_context_free(decoder);
+	free(src);
+	free(dst);
+	return rc;
+}
+
+/* AVC444v2 puts the V half of the chroma picture at half the 32 aligned width, where clients
+ * (and Windows servers) expect it. A frame width that is not a multiple of 32 must survive a
+ * round trip as well as an aligned one. */
+WINPR_ATTR_NODISCARD
+static BOOL testEncodeAvc444v2Widths(void)
+{
+	const UINT32 widths[] = { 200, 224, 1360 };
+	const double limit = 6.0;
+
+	for (size_t x = 0; x < ARRAYSIZE(widths); x++)
+	{
+		double worst = 0.0;
+		/* 70 rows: more than one block of 16 rows, the last one short */
+		if (!roundtripAvc444v2(widths[x], 70, &worst))
+		{
+			(void)fprintf(stderr, "[%s] width %" PRIu32 ": round trip failed\n", __func__,
+			              widths[x]);
+			return FALSE;
+		}
+		if (worst > limit)
+		{
+			(void)fprintf(stderr,
+			              "[%s] width %" PRIu32 ": mean colour error %.1f in a column band, "
+			              "limit %.1f\n",
+			              __func__, widths[x], worst, limit);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /* 64x64 solid 0x3366CC, generated with
  * ffmpeg -f lavfi -i color=c=0x3366CC:s=64x64 -frames:v 1 -c:v libx264 -profile:v baseline
  *        -bsf:v h264_mp4toannexb,filter_units=remove_types=6 -f h264 */
@@ -810,6 +936,264 @@ fail:
 	return rc;
 }
 
+/* count rectangles of a pixel each, row after row of the 64x64 frame */
+static void pixelRects(RECTANGLE_16* rects, UINT32 count)
+{
+	for (UINT32 x = 0; x < count; x++)
+	{
+		const RECTANGLE_16 rect = { (UINT16)(x % 64), (UINT16)(x / 64), (UINT16)(x % 64 + 1),
+			                        (UINT16)(x / 64 + 1) };
+		rects[x] = rect;
+	}
+}
+
+/* Decode the 64x64 solid frame into a width x height destination with region rectangles: the
+ * status, and whether the pixel of the first rectangle was converted */
+WINPR_ATTR_NODISCARD
+static BOOL testRegions(UINT32 width, UINT32 height, const RECTANGLE_16* rects, UINT32 count,
+                        BOOL accept, const char* what)
+{
+	INT32 rc = -1;
+	BOOL converted = FALSE;
+	const UINT32 stride = width * 4;
+	const size_t sample = 1ull * rects[0].top * stride + 4ull * rects[0].left;
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+	BYTE* dst = calloc(height, stride);
+
+	if (h264 && dst && h264_context_reset(h264, 64, 64))
+	{
+		rc = avc420_decompress(h264, solid_idr_64x64, sizeof(solid_idr_64x64), dst,
+		                       PIXEL_FORMAT_BGRX32, stride, width, height, rects, count);
+		converted = (dst[sample + 2] != 0); /* red, 0x33 */
+	}
+	h264_context_free(h264);
+	free(dst);
+	if (accept ? ((rc < 0) || !converted) : ((rc != -1017) || converted))
+	{
+		(void)fprintf(stderr,
+		              "[%s] %s: %" PRIu32 " rectangles in %" PRIu32 "x%" PRIu32 " returned %" PRId32
+		              "%s\n",
+		              __func__, what, count, width, height, rc,
+		              converted ? ", converted" : ", not converted");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* Beyond 1080 region rectangles, the most 3.34.0 to 3.34.2 accept, they may touch the 16x16 blocks
+ * of the destination at most 4 times over: a bound on the work they make the conversion do,
+ * whatever their number and their area. */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeRegionLimits(void)
+{
+	RECTANGLE_16 rects[1090] = WINPR_C_ARRAY_INIT;
+
+	/* up to 1080 nothing changes: of a pixel each, they touch the 16 blocks 67 times over */
+	pixelRects(rects, 1081);
+	if (!testRegions(64, 64, rects, 1080, TRUE, "1080 pixels") ||
+	    !testRegions(64, 64, rects, 1081, FALSE, "1081 pixels"))
+		return FALSE;
+
+	/* 2x2 on the corner of 4 blocks, 1089 times in 528x528: its 1089 blocks 4 times over */
+	for (size_t x = 0; x < ARRAYSIZE(rects); x++)
+	{
+		const RECTANGLE_16 corner = { 15, 15, 17, 17 };
+		rects[x] = corner;
+	}
+	return testRegions(528, 528, rects, 1089, TRUE, "1089 corners") &&
+	       testRegions(528, 528, rects, 1090, FALSE, "1090 corners");
+}
+
+/* AVC444 bounds the main and the auxiliary rectangles each */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeRegionLimitsAvc444(UINT32 codec)
+{
+	BOOL rc = FALSE;
+	const UINT32 stride = 64 * 4;
+	RECTANGLE_16 rects[1081] = WINPR_C_ARRAY_INIT;
+	BYTE* dst = calloc(64, stride);
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+
+	pixelRects(rects, ARRAYSIZE(rects));
+	if (!dst || !h264 || !h264_context_reset(h264, 64, 64))
+		goto fail;
+	const INT32 mainRc = avc444_decompress(h264, 0, rects, 1081, avc444_idr, sizeof(avc444_idr),
+	                                       rects, 1080, avc444_p, sizeof(avc444_p), dst,
+	                                       PIXEL_FORMAT_BGRX32, stride, 64, 64, codec);
+	const INT32 auxRc = avc444_decompress(h264, 0, rects, 1080, avc444_idr, sizeof(avc444_idr),
+	                                      rects, 1081, avc444_p, sizeof(avc444_p), dst,
+	                                      PIXEL_FORMAT_BGRX32, stride, 64, 64, codec);
+	const INT32 bothRc = avc444_decompress(h264, 0, rects, 1080, avc444_idr, sizeof(avc444_idr),
+	                                       rects, 1080, avc444_p, sizeof(avc444_p), dst,
+	                                       PIXEL_FORMAT_BGRX32, stride, 64, 64, codec);
+	if ((mainRc != -1017) || (auxRc != -1018) || (bothRc != 0))
+	{
+		(void)fprintf(stderr,
+		              "[%s] codec 0x%04" PRIX32 ": main %" PRId32 ", auxiliary %" PRId32
+		              ", both 1080 %" PRId32 "\n",
+		              __func__, codec, mainRc, auxRc, bothRc);
+		goto fail;
+	}
+	rc = TRUE;
+fail:
+	h264_context_free(h264);
+	free(dst);
+	return rc;
+}
+
+/* OpenH264 comes after the backends of the platforms and before libavcodec */
+#if defined(WITH_OPENH264) && !defined(WITH_APPLE_VIDEOTOOLBOX) && !defined(WITH_MEDIACODEC) && \
+    !(defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION))
+#define TEST_OPENH264_DECODES
+#endif
+
+WINPR_ATTR_NODISCARD
+static BOOL checkLastDecode(H264_CONTEXT* h264, FREERDP_DECODE_STATUS status)
+{
+	FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
+	if (!h264_context_get_last_decode(h264, &result))
+		return FALSE;
+	if ((result.status != status) || !result.backend)
+	{
+		(void)fprintf(stderr, "[%s] got status %d backend %s, expected status %d\n", __func__,
+		              result.status, result.backend, status);
+		return FALSE;
+	}
+#if defined(TEST_OPENH264_DECODES)
+	if (strcmp(result.backend, "OpenH264") != 0)
+	{
+		(void)fprintf(stderr, "[%s] got backend %s\n", __func__, result.backend);
+		return FALSE;
+	}
+#endif
+	return TRUE;
+}
+
+/* The return value says nothing about pictures, the last decode must: what was decoded, what was
+ * only taken and what was refused. */
+WINPR_ATTR_NODISCARD
+static BOOL testLastDecode(void)
+{
+	BOOL rc = FALSE;
+	const UINT32 width = 64;
+	const UINT32 height = 64;
+	const UINT32 format = PIXEL_FORMAT_BGRX32;
+	const UINT32 stride = width * 4;
+	const RECTANGLE_16 rect = { .left = 0, .top = 0, .right = width, .bottom = height };
+	const RECTANGLE_16 outside = { .left = 0, .top = 0, .right = 2 * width, .bottom = height };
+	BYTE corrupt[sizeof(solid_idr_64x64)] = WINPR_C_ARRAY_INIT;
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+	BYTE* dst = calloc(stride, height);
+
+	if (!h264 || !dst || !h264_context_reset(h264, width, height))
+		goto fail;
+
+	FREERDP_DECODE_RESULT none = WINPR_C_ARRAY_INIT;
+	if (!h264_context_get_last_decode(h264, &none) || (none.status != FREERDP_DECODE_NONE))
+		goto fail;
+	if (h264_context_get_last_decode(h264, nullptr) || h264_context_get_last_decode(nullptr, &none))
+		goto fail;
+
+	/* Only the parameter sets, no picture in them. OpenH264 takes them, libavcodec refuses a
+	 * packet without a slice. */
+	const INT32 parameters =
+	    avc420_decompress(h264, solid_idr_64x64, 36, dst, format, stride, width, height, &rect, 1);
+#if defined(TEST_OPENH264_DECODES)
+	if (parameters < 0)
+		goto fail;
+#endif
+	if (!checkLastDecode(h264,
+	                     (parameters < 0) ? FREERDP_DECODE_FAILED : FREERDP_DECODE_NO_PICTURE))
+		goto fail;
+
+	/* an IDR slice whose bits are nonsense: no decoder makes a picture of that without a reset */
+	memcpy(corrupt, solid_idr_64x64, sizeof(corrupt));
+	memset(&corrupt[40], 0xff, sizeof(corrupt) - 40);
+	const INT32 res = avc420_decompress(h264, corrupt, sizeof(corrupt), dst, format, stride, width,
+	                                    height, &rect, 1);
+	if (!checkLastDecode(h264, (res < 0) ? FREERDP_DECODE_FAILED : FREERDP_DECODE_NO_PICTURE))
+		goto fail;
+
+	/* a rectangle outside of the destination never reaches the decoder */
+	if (avc420_decompress(h264, solid_idr_64x64, sizeof(solid_idr_64x64), dst, format, stride,
+	                      width, height, &outside, 1) >= 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_FAILED))
+		goto fail;
+
+	H264_CONTEXT* fresh = h264_context_new(FALSE);
+	if (!fresh)
+		goto fail;
+	const BOOL picture = h264_context_reset(fresh, width, height) &&
+	                     (avc420_decompress(fresh, solid_idr_64x64, sizeof(solid_idr_64x64), dst,
+	                                        format, stride, width, height, &rect, 1) >= 0) &&
+	                     checkLastDecode(fresh, FREERDP_DECODE_PICTURE);
+	h264_context_free(fresh);
+	if (!picture)
+		goto fail;
+
+	rc = TRUE;
+fail:
+	if (!rc)
+		(void)fprintf(stderr, "[%s] failed\n", __func__);
+	h264_context_free(h264);
+	free(dst);
+	return rc;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL testLastDecodeAvc444(UINT32 codec)
+{
+	BOOL rc = FALSE;
+	const RECTANGLE_16 full = { 0, 0, 64, 64 };
+	const UINT32 stride = 64 * 4;
+	const UINT32 format = PIXEL_FORMAT_BGRX32;
+	BYTE dst[64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+
+	if (!h264 || !h264_context_reset(h264, 64, 64))
+		goto fail;
+
+	/* a key frame, and the frame that follows it */
+	if (avc444_decompress(h264, 1, &full, 1, avc444_idr, sizeof(avc444_idr), nullptr, 0, nullptr, 0,
+	                      dst, format, stride, 64, 64, codec) != 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_PICTURE))
+		goto fail;
+
+	if (avc444_decompress(h264, 2, &full, 1, avc444_p, sizeof(avc444_p), nullptr, 0, nullptr, 0,
+	                      dst, format, stride, 64, 64, codec) != 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_PICTURE))
+		goto fail;
+
+	/* an update of both streams, the second one a key frame: what the decoder made of it */
+	if (!h264_context_reset(h264, 64, 64))
+		goto fail;
+	if (avc444_decompress(h264, 0, &full, 1, avc444_p, sizeof(avc444_p), &full, 1, avc444_idr,
+	                      sizeof(avc444_idr), dst, format, stride, 64, 64, codec) >= 0)
+	{
+		if (!checkLastDecode(h264, FREERDP_DECODE_PICTURE))
+			goto fail;
+	}
+	else if (!checkLastDecode(h264, FREERDP_DECODE_FAILED))
+		goto fail;
+
+	/* an op that does not exist */
+	if (avc444_decompress(h264, 3, &full, 1, avc444_p, sizeof(avc444_p), nullptr, 0, nullptr, 0,
+	                      dst, format, stride, 64, 64, codec) >= 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_FAILED))
+		goto fail;
+
+	rc = TRUE;
+fail:
+	if (!rc)
+		(void)fprintf(stderr, "[%s] codec 0x%04" PRIX32 " failed\n", __func__, codec);
+	h264_context_free(h264);
+	return rc;
+}
+
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 /* VideoToolbox writes SPS/PPS first, each with a four-byte Annex B start code. */
 WINPR_ATTR_NODISCARD
@@ -946,6 +1330,165 @@ fail:
 }
 #endif
 
+#if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)
+
+typedef struct
+{
+	UINT32 inputs;
+	UINT32 outputs;
+	UINT64 bytes;
+} MF_RATE_STATS;
+
+static UINT32 mf_test_rand(UINT32* state)
+{
+	UINT32 x = *state;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*state = x;
+	return x;
+}
+
+/* High entropy input makes the target impossible without frame drops. Use a
+ * small frame so this test stays fast; at 320x180 even the lowest quality P
+ * frames cost close to 100 kbit each. */
+WINPR_ATTR_NODISCARD
+static BOOL testMFVbrTarget(UINT32 bitRate, MF_RATE_STATS* stats)
+{
+	BOOL rc = FALSE;
+	UINT32 rng = 1;
+	const UINT32 width = 320;
+	const UINT32 height = 180;
+	BYTE* planes[3] = WINPR_C_ARRAY_INIT;
+	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
+	H264_CONTEXT* encoder = h264_context_new(TRUE);
+
+	WINPR_ASSERT(stats);
+	memset(stats, 0, sizeof(*stats));
+
+	if (!encoder || !h264_context_reset(encoder, width, height))
+		goto fail;
+	if (!h264_context_set_option(encoder, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_VBR) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_BITRATE, bitRate) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_FRAMERATE, 30) ||
+	    (h264_get_yuv_buffer(encoder, width, width, height, planes, strides) < 0))
+		goto fail;
+
+	for (UINT32 frame = 0; frame < 20; frame++)
+	{
+		for (UINT32 y = 0; y < height; y++)
+			for (UINT32 x = 0; x < width; x++)
+				planes[0][(size_t)y * strides[0] + x] = (BYTE)mf_test_rand(&rng);
+		for (UINT32 y = 0; y < height / 2; y++)
+			for (UINT32 x = 0; x < width / 2; x++)
+			{
+				planes[1][(size_t)y * strides[1] + x] = (BYTE)mf_test_rand(&rng);
+				planes[2][(size_t)y * strides[2] + x] = (BYTE)mf_test_rand(&rng);
+			}
+
+		BYTE* encoded = nullptr;
+		UINT32 encodedSize = 0;
+		if (h264_compress(encoder, &encoded, &encodedSize) < 0)
+			goto fail;
+		stats->inputs++;
+		if (encodedSize > 0)
+		{
+			stats->outputs++;
+			stats->bytes += encodedSize;
+		}
+		Sleep(50);
+	}
+
+	rc = TRUE;
+fail:
+	h264_context_free(encoder);
+	return rc;
+}
+
+/* avc420_compress must tell the caller when rate control dropped a frame:
+ * treating it like an unchanged frame would lose the damage after the user
+ * stops changing the desktop. */
+WINPR_ATTR_NODISCARD
+static BOOL testMFVbrDropResult(void)
+{
+	BOOL rc = FALSE;
+	UINT32 rng = 7;
+	UINT32 dropped = 0;
+	UINT32 stride = 0;
+	const UINT32 width = 320;
+	const UINT32 height = 180;
+	const RECTANGLE_16 full = { .left = 0, .top = 0, .right = width, .bottom = height };
+	H264_CONTEXT* encoder = h264_context_new(TRUE);
+	BYTE* src = allocRGB(PIXEL_FORMAT_BGRA32, width, height, &stride);
+
+	if (!encoder || !src || !h264_context_reset(encoder, width, height))
+		goto fail;
+	if (!h264_context_set_option(encoder, H264_CONTEXT_OPTION_RATECONTROL, H264_RATECONTROL_VBR) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_BITRATE, 100000) ||
+	    !h264_context_set_option(encoder, H264_CONTEXT_OPTION_FRAMERATE, 30))
+		goto fail;
+
+	for (UINT32 frame = 0; frame < 12; frame++)
+	{
+		for (size_t x = 0; x < (size_t)stride * height; x++)
+			src[x] = (BYTE)mf_test_rand(&rng);
+
+		BYTE* encoded = nullptr;
+		UINT32 encodedSize = 0;
+		RDPGFX_H264_METABLOCK meta = WINPR_C_ARRAY_INIT;
+		const INT32 compressRc = avc420_compress(encoder, src, PIXEL_FORMAT_BGRA32, stride, width,
+		                                         height, &full, &encoded, &encodedSize, &meta);
+		free_h264_metablock(&meta);
+		if (compressRc < 0)
+			goto fail;
+		if (compressRc == 2)
+			dropped++;
+		Sleep(50);
+	}
+
+	rc = dropped > 0;
+fail:
+	if (!rc)
+		(void)fprintf(stderr, "[%s] no AVC420 rate-control drop was reported\n", __func__);
+	h264_context_free(encoder);
+	free(src);
+	return rc;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL testMFVbrRateControl(void)
+{
+	H264_CONTEXT* probe = h264_context_new(TRUE);
+	const BOOL isMF =
+	    probe && probe->subsystem && (strcmp(probe->subsystem->name, "MediaFoundation") == 0);
+	h264_context_free(probe);
+	if (!isMF)
+	{
+		(void)fprintf(stderr, "[%s] MediaFoundation encoder not in use, test skipped\n", __func__);
+		return TRUE;
+	}
+
+	MF_RATE_STATS low = WINPR_C_ARRAY_INIT;
+	MF_RATE_STATS high = WINPR_C_ARRAY_INIT;
+	if (!testMFVbrTarget(100000, &low) || !testMFVbrTarget(8000000, &high))
+		return FALSE;
+
+	printf("[%s] 100k: %u/%u outputs, %llu bytes; 8000k: %u/%u outputs, %llu bytes\n", __func__,
+	       low.outputs, low.inputs, (unsigned long long)low.bytes, high.outputs, high.inputs,
+	       (unsigned long long)high.bytes);
+
+	if ((high.outputs < (high.inputs * 3) / 4) || (low.outputs > high.outputs / 2) ||
+	    (low.bytes > high.bytes / 4))
+	{
+		(void)fprintf(stderr, "[%s] VBR targets do not discriminate encoder cost\n", __func__);
+		return FALSE;
+	}
+
+	return testMFVbrDropResult();
+}
+
+#endif
+
 WINPR_ATTR_NODISCARD
 int TestFreeRDPCodecH264(int argc, char* argv[])
 {
@@ -1010,7 +1553,14 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 	if (!testDecodeHEVC444())
 		return -1;
 	/* Both AVC444 packing formats must support combined and separate updates. */
+	if (!testLastDecode() || !testLastDecodeAvc444(RDPGFX_CODECID_AVC444) ||
+	    !testLastDecodeAvc444(RDPGFX_CODECID_AVC444v2))
+		return -1;
+
 	if (!testDecodeAvc444(RDPGFX_CODECID_AVC444) || !testDecodeAvc444(RDPGFX_CODECID_AVC444v2))
+		return -1;
+	if (!testDecodeRegionLimits() || !testDecodeRegionLimitsAvc444(RDPGFX_CODECID_AVC444) ||
+	    !testDecodeRegionLimitsAvc444(RDPGFX_CODECID_AVC444v2))
 		return -1;
 
 #if defined(WITH_MEDIA_FOUNDATION)
@@ -1033,6 +1583,13 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 		return -1;
 	if (!testEncodeAvc444v2NarrowFrame())
 		return -1;
+	if (!testEncodeAvc444v2Widths())
+		return -1;
+
+#if defined(_WIN32) && defined(WITH_MEDIA_FOUNDATION)
+	if (!testMFVbrRateControl())
+		return -1;
+#endif
 
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 	H264_CONTEXT* vtEncoder = h264_context_new(TRUE);

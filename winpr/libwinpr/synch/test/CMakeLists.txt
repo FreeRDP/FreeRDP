@@ -6,19 +6,24 @@ disable_warnings_for_directory(${CMAKE_CURRENT_BINARY_DIR})
 set(${MODULE_PREFIX}_DRIVER ${MODULE_NAME}.c)
 
 set(${MODULE_PREFIX}_TESTS
-    TestSynchInit.c
-    TestSynchEvent.c
-    TestSynchMutex.c
-    TestSynchBarrier.c
-    TestSynchCritical.c
-    TestSynchSemaphore.c
-    TestSynchThread.c
-    #	TestSynchMultipleThreads.c
-    TestSynchTimerQueue.c
-    TestSynchWaitableTimer.c
-    TestSynchWaitableTimerAPC.c
-    TestSynchAPC.c
+    TestSynchInit.c TestSynchEvent.c TestSynchMutex.c TestSynchCritical.c TestSynchSemaphore.c TestSynchThread.c
+    # TestSynchMultipleThreads.c
 )
+
+if(NOT WITHOUT_WINPR_3x_DEPRECATED)
+  list(
+    APPEND
+    ${MODULE_PREFIX}_TESTS
+    TestSynchBarrier.c
+    TestSynchBarrierDelete.c
+    TestSynchTimerQueue.c
+    TestSynchTimerQueueLists.c
+    TestSynchAPC.c
+    TestSynchWaitableTimerAPC.c
+    TestSynchWaitableTimerRearm.c
+    TestSynchWaitableTimer.c
+  )
+endif()
 
 create_test_sourcelist(${MODULE_PREFIX}_SRCS ${${MODULE_PREFIX}_DRIVER} ${${MODULE_PREFIX}_TESTS})
 

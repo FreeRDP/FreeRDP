@@ -369,6 +369,7 @@ BOOL freerdp_path_contains_dotdot(const WCHAR* path, size_t path_length)
 				return TRUE;
 		}
 		tst += 2;
+		tstlen -= 2;
 	} while (TRUE);
 
 	return FALSE;

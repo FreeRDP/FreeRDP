@@ -85,6 +85,32 @@ static bool rdpewa_fido_uv_failed(int result)
 	return (result == FIDO_ERR_UV_BLOCKED) || (result == FIDO_ERR_UV_INVALID);
 }
 
+/**
+ * Decide whether to use the authenticator's built-in user verification (e.g. a fingerprint
+ * sensor) instead of asking for the PIN.
+ *
+ * Windows does not put "uv" in the CTAP options it forwards, so the request alone would make us
+ * fall back to a PIN prompt for every PIN-protected key. When a PIN would be asked for anyway
+ * (needPin) and the request did not explicitly disable user verification, prefer built-in UV;
+ * the caller still falls back to the PIN if built-in UV fails or is blocked.
+ */
+static bool rdpewa_fido_prefer_uv(fido_dev_t* dev, bool uv, bool uvSet, bool needPin)
+{
+	if (!fido_dev_has_uv(dev))
+		return false;
+	if (uv)
+		return true;
+	return !uvSet && needPin && fido_dev_has_pin(dev);
+}
+
+WINPR_ATTR_MALLOC(Stream_Free, 1)
+static wStream* rdpewa_fido_error_response(int r, const RDPEWA_DEVICE_INFO* devInfo)
+{
+	if ((r > 0) && (r <= UINT8_MAX))
+		return rdpewa_cbor_encode_webauthn_response(S_OK, (BYTE)r, nullptr, 0, devInfo);
+	return rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, devInfo);
+}
+
 static DWORD WINAPI rdpewa_fido_makecred_thread(LPVOID arg)
 {
 	RDPEWA_FIDO_ASYNC* a = (RDPEWA_FIDO_ASYNC*)arg;
@@ -320,11 +346,12 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 	fido_cred_t* cred = nullptr;
 	wStream* ret = nullptr;
 	bool uv = false;
+	bool uvSet = false;
 
 	WINPR_ASSERT(ctapData);
 
 	struct cbor_load_result result = WINPR_C_ARRAY_INIT;
-	cbor_item_t* root = cbor_load(ctapData, ctapLen, &result);
+	cbor_item_t* root = rdpewa_cbor_load(ctapData, ctapLen, &result);
 	if (!root || !cbor_isa_map(root))
 	{
 		WLog_ERR(TAG, "Invalid CTAP MakeCredential CBOR data");
@@ -534,6 +561,7 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 						else if (okl == 2 && memcmp(ok, "uv", 2) == 0)
 						{
 							uv = cbor_get_bool(oPairs[j].value);
+							uvSet = true;
 							fido_cred_set_uv(cred, uv ? FIDO_OPT_TRUE : FIDO_OPT_FALSE);
 						}
 					}
@@ -605,7 +633,12 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 
 	{
 		char* pin = nullptr;
-		const bool useUv = uv && fido_dev_has_uv(dev);
+		const bool useUv = rdpewa_fido_prefer_uv(dev, uv, uvSet, true);
+		if (useUv && !uv)
+		{
+			WLog_DBG(TAG, "using built-in user verification instead of the PIN");
+			fido_cred_set_uv(cred, FIDO_OPT_TRUE);
+		}
 		if (fido_dev_has_pin(dev) && !useUv && !rdpewa_fido_get_pin(context, &pin))
 		{
 			ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
@@ -648,7 +681,7 @@ static wStream* rdpewa_fido_make_credential(rdpContext* context, const BYTE* cta
 	if (r != FIDO_OK)
 	{
 		WLog_ERR(TAG, "fido_dev_make_cred failed: %s", fido_strerr(r));
-		ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
+		ret = rdpewa_fido_error_response(r, &devInfo);
 		goto out;
 	}
 
@@ -770,11 +803,13 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 	fido_assert_t* assert = nullptr;
 	wStream* ret = nullptr;
 	bool uv = false;
+	bool uvSet = false;
+	bool up = true;
 
 	WINPR_ASSERT(ctapData);
 
 	struct cbor_load_result result = WINPR_C_ARRAY_INIT;
-	cbor_item_t* root = cbor_load(ctapData, ctapLen, &result);
+	cbor_item_t* root = rdpewa_cbor_load(ctapData, ctapLen, &result);
 	if (!root || !cbor_isa_map(root))
 	{
 		WLog_ERR(TAG, "Invalid CTAP GetAssertion CBOR data");
@@ -867,12 +902,14 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 							continue;
 
 						if (okl == 2 && memcmp(ok, "up", 2) == 0)
-							fido_assert_set_up(assert, cbor_get_bool(oPairs[j].value)
-							                               ? FIDO_OPT_TRUE
-							                               : FIDO_OPT_FALSE);
+						{
+							up = cbor_get_bool(oPairs[j].value);
+							fido_assert_set_up(assert, up ? FIDO_OPT_TRUE : FIDO_OPT_FALSE);
+						}
 						else if (okl == 2 && memcmp(ok, "uv", 2) == 0)
 						{
 							uv = cbor_get_bool(oPairs[j].value);
+							uvSet = true;
 							fido_assert_set_uv(assert, uv ? FIDO_OPT_TRUE : FIDO_OPT_FALSE);
 						}
 					}
@@ -943,8 +980,15 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 
 	{
 		char* pin = nullptr;
-		const bool useUv = uv && fido_dev_has_uv(dev);
-		if (fido_dev_has_pin(dev) && !useUv && !rdpewa_fido_get_pin(context, &pin))
+		const bool useUv = rdpewa_fido_prefer_uv(dev, uv, uvSet, up);
+		if (useUv && !uv)
+		{
+			WLog_DBG(TAG, "using built-in user verification instead of the PIN");
+			fido_assert_set_uv(assert, FIDO_OPT_TRUE);
+		}
+		/* A request without user presence is a silent probe, such as the browser checking the
+		 * exclude list before a registration: the key answers it without a PIN. */
+		if (up && fido_dev_has_pin(dev) && !useUv && !rdpewa_fido_get_pin(context, &pin))
 		{
 			ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
 			goto out;
@@ -986,7 +1030,7 @@ static wStream* rdpewa_fido_get_assertion(rdpContext* context, const BYTE* ctapD
 	if (r != FIDO_OK)
 	{
 		WLog_ERR(TAG, "fido_dev_get_assert failed: %s", fido_strerr(r));
-		ret = rdpewa_cbor_encode_webauthn_response(E_FAIL, 0x01, nullptr, 0, &devInfo);
+		ret = rdpewa_fido_error_response(r, &devInfo);
 		goto out;
 	}
 
@@ -1183,14 +1227,14 @@ wStream* rdpewa_fido_get_authenticator_list(void)
 
 	fido_dev_info_t* devlist = fido_dev_info_new(RDPEWA_MAX_DEVICES);
 	if (!devlist)
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 
 	size_t ndevs = 0;
 	int r = fido_dev_info_manifest(devlist, RDPEWA_MAX_DEVICES, &ndevs);
 	if (r != FIDO_OK || ndevs == 0)
 	{
 		fido_dev_info_free(&devlist, RDPEWA_MAX_DEVICES);
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 	}
 
 	/* Build CBOR array of authenticator maps per spec section 2.2.2.3 */
@@ -1305,7 +1349,7 @@ wStream* rdpewa_fido_get_credentials(rdpContext* context, const char* rpId)
 	if (!rpId || !rpId[0])
 	{
 		WLog_WARN(TAG, "GET_CREDENTIALS: no rpId provided");
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 	}
 
 	WLog_DBG(TAG, "GET_CREDENTIALS: querying credentials for rpId '%s'", rpId);
@@ -1315,7 +1359,7 @@ wStream* rdpewa_fido_get_credentials(rdpContext* context, const char* rpId)
 	RDPEWA_DEVICE_INFO devInfo = WINPR_C_ARRAY_INIT;
 	fido_dev_t* dev = rdpewa_fido_open_device(&devInfo, 0, &ndevs);
 	if (!dev)
-		return rdpewa_cbor_encode_hresult_response(S_OK);
+		return rdpewa_cbor_encode_empty_array_response();
 
 	cbor_item_t* arr = cbor_new_definite_array(0);
 	if (!arr)

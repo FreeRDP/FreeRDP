@@ -63,6 +63,7 @@ typedef struct
 
 	HANDLE thread;
 	rdpContext* rdpcontext;
+	DEVMAN* devman;
 	char port[64];
 	BOOL async;
 } PRINTER_DEVICE;
@@ -764,6 +765,66 @@ static UINT printer_irp_request(DEVICE* device, IRP* irp)
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL printer_name_matches(const rdpPrinter* printer, const WCHAR* name, size_t length)
+{
+	if (!printer || !printer->name)
+		return FALSE;
+
+	size_t wlen = 0;
+	WCHAR* wname = ConvertUtf8ToWCharAlloc(printer->name, &wlen);
+	if (!wname)
+		return FALSE;
+
+	/* The configuration path is derived from the name including the terminating '\0',
+	 * see printer_load_from_config */
+	const size_t size = (wlen + 1) * sizeof(WCHAR);
+	const BOOL rc = (size == length) && (memcmp(wname, name, length) == 0);
+	free(wname);
+	return rc;
+}
+
+/* Printer cache events identify the printer by name only and rdpdr passes all of them to the
+ * first printer device. The configuration directory is shared between all sessions of a user,
+ * so only accept events for printers that are redirected in this session. */
+WINPR_ATTR_NODISCARD
+static BOOL printer_is_redirected(PRINTER_DEVICE* printer_dev, const WCHAR* name, size_t length)
+{
+	BOOL found = FALSE;
+	ULONG_PTR* keys = nullptr;
+
+	WINPR_ASSERT(printer_dev);
+	WINPR_ASSERT(printer_dev->devman);
+
+	wListDictionary* devices = printer_dev->devman->devices;
+	ListDictionary_Lock(devices);
+	const size_t count = ListDictionary_GetKeys(devices, &keys);
+
+	for (size_t x = 0; (x < count) && !found; x++)
+	{
+		const DEVICE* cur = ListDictionary_GetItemValue(devices, (void*)keys[x]);
+
+		if (!cur || (cur->type != RDPDR_DTYP_PRINT))
+			continue;
+
+		const PRINTER_DEVICE* cur_dev = (const PRINTER_DEVICE*)cur;
+		found = printer_name_matches(cur_dev->printer, name, length);
+	}
+
+	free(keys);
+	ListDictionary_Unlock(devices);
+
+	if (!found)
+	{
+		char* uname = ConvertWCharNToUtf8Alloc(name, length / sizeof(WCHAR), nullptr);
+		WLog_WARN(TAG, "Printer configuration for not redirected printer %s requested, ignoring",
+		          uname);
+		free(uname);
+	}
+
+	return found;
+}
+
+WINPR_ATTR_NODISCARD
 static UINT printer_custom_component(DEVICE* device, UINT16 component, UINT16 packetId, wStream* s)
 {
 	UINT32 eventID = 0;
@@ -833,6 +894,9 @@ static UINT printer_custom_component(DEVICE* device, UINT16 component, UINT16 pa
 					CachedPrinterConfigData = Stream_ConstPointer(s);
 					Stream_Seek(s, CacheFieldsLen);
 
+					if (!printer_is_redirected(printer_dev, PrinterName, PrintNameLen))
+						break;
+
 					if (!printer_save_to_config(settings, PortDosName, sizeof(PortDosName), PnPName,
 					                            PnPNameLen, DriverName, DriverNameLen, PrinterName,
 					                            PrintNameLen, CachedPrinterConfigData,
@@ -866,6 +930,9 @@ static UINT printer_custom_component(DEVICE* device, UINT16 component, UINT16 pa
 					ConfigData = Stream_ConstPointer(s);
 					Stream_Seek(s, ConfigDataLen);
 
+					if (!printer_is_redirected(printer_dev, PrinterName, PrinterNameLen))
+						break;
+
 					if (!printer_update_to_config(settings, PrinterName, PrinterNameLen, ConfigData,
 					                              ConfigDataLen))
 						return ERROR_INTERNAL_ERROR;
@@ -887,6 +954,10 @@ static UINT printer_custom_component(DEVICE* device, UINT16 component, UINT16 pa
 
 					PrinterName = Stream_ConstPointer(s);
 					Stream_Seek(s, PrinterNameLen);
+
+					if (!printer_is_redirected(printer_dev, PrinterName, PrinterNameLen))
+						break;
+
 					printer_remove_config(settings, PrinterName, PrinterNameLen);
 				}
 				break;
@@ -915,6 +986,9 @@ static UINT printer_custom_component(DEVICE* device, UINT16 component, UINT16 pa
 
 					NewPrinterName = Stream_ConstPointer(s);
 					Stream_Seek(s, NewPrinterNameLen);
+
+					if (!printer_is_redirected(printer_dev, OldPrinterName, OldPrinterNameLen))
+						break;
 
 					if (!printer_move_config(settings, OldPrinterName, OldPrinterNameLen,
 					                         NewPrinterName, NewPrinterNameLen))
@@ -1040,6 +1114,7 @@ static UINT printer_register(PDEVICE_SERVICE_ENTRY_POINTS pEntryPoints, rdpPrint
 	printer_dev->device.CustomComponentRequest = printer_custom_component;
 	printer_dev->device.Free = printer_free;
 	printer_dev->rdpcontext = pEntryPoints->rdpcontext;
+	printer_dev->devman = pEntryPoints->devman;
 	printer_dev->printer = printer;
 
 	if (!freerdp_settings_get_bool(pEntryPoints->rdpcontext->settings,

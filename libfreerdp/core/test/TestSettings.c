@@ -1416,6 +1416,66 @@ static BOOL test_validity_check(void)
 		                  .deviceScaleFactor = 100 } }
 	};
 
+	/* After sorting this layout has adjacency edges (0,3), (0,4) and (1,2):
+	 * two disconnected groups in which every monitor still has one neighbour. */
+	const rdpMonitor multi_monitor_disconnected[] = {
+		{ .x = 0,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = TRUE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = -800,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = -600,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = -200,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } },
+		{ .x = 200,
+		  .y = 0,
+		  .width = 200,
+		  .height = 200,
+		  .is_primary = FALSE,
+		  .orig_screen = 0,
+		  .attributes = { .physicalWidth = 100,
+		                  .physicalHeight = 100,
+		                  .orientation = ORIENTATION_PREFERENCE_LANDSCAPE,
+		                  .desktopScaleFactor = 100,
+		                  .deviceScaleFactor = 100 } }
+	};
+
 	const struct validity_test_case tests[] = {
 		{ TRUE, ARRAYSIZE(single_monitor_valid), single_monitor_valid },
 		{ FALSE, ARRAYSIZE(single_monitor_invalid_1), single_monitor_invalid_1 },
@@ -1428,7 +1488,8 @@ static BOOL test_validity_check(void)
 		{ FALSE, ARRAYSIZE(multi_monitor_invalid_3), multi_monitor_invalid_3 },
 		{ FALSE, ARRAYSIZE(multi_monitor_invalid_4), multi_monitor_invalid_4 },
 		{ TRUE, ARRAYSIZE(multi_monitor_valid_2), multi_monitor_valid_2 },
-		{ TRUE, ARRAYSIZE(multi_monitor_valid_3), multi_monitor_valid_3 }
+		{ TRUE, ARRAYSIZE(multi_monitor_valid_3), multi_monitor_valid_3 },
+		{ FALSE, ARRAYSIZE(multi_monitor_disconnected), multi_monitor_disconnected }
 	};
 
 	rc = TRUE;
@@ -1713,7 +1774,7 @@ static BOOL set_private_key(rdpSettings* src)
 	return freerdp_key_generate(key, "RSA", 1, 4096);
 }
 
-static BOOL set_cert(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key)
+static BOOL set_cert(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key, BOOL takeover)
 {
 	const char pem[] = "-----BEGIN CERTIFICATE-----\n"
 	                   "MIICvTCCAaWgAwIBAgIEZrM9yjANBgkqhkiG9w0BAQsFADAUMRIwEAYDVQQDDAlt\n"
@@ -1736,7 +1797,10 @@ static BOOL set_cert(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key)
 	rdpCertificate* cert = freerdp_certificate_new_from_pem(pem);
 	if (!cert)
 		return FALSE;
-	return freerdp_settings_set_pointer_len(src, key, cert, 1);
+	const BOOL rc = freerdp_settings_set_pointer_len(src, key, cert, 1);
+	if (!takeover)
+		freerdp_certificate_free(cert);
+	return rc;
 }
 
 static BOOL set_string_array(rdpSettings* src, FreeRDP_Settings_Keys_Pointer key, uint32_t max)
@@ -1826,9 +1890,9 @@ static BOOL test_serialize_pointer(DWORD flags)
 
 	if (!set_private_key(src))
 		goto fail;
-	if (!set_cert(src, FreeRDP_RedirectionTargetCertificate))
+	if (!set_cert(src, FreeRDP_RedirectionTargetCertificate, FALSE))
 		goto fail;
-	if (!set_cert(src, FreeRDP_RdpServerCertificate))
+	if (!set_cert(src, FreeRDP_RdpServerCertificate, TRUE))
 		goto fail;
 
 	if (!set_string_array(src, FreeRDP_ServerLicenseProductIssuers, 43))

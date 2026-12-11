@@ -62,6 +62,7 @@ struct rdp_peer_channel
 
 	wStream* receiveData;
 	wMessageQueue* queue;
+	LONG queuedBytes; /* client data in queue that was not read yet, see wts_queue_receive_data */
 
 	BYTE dvc_open_state;
 	INT32 creationStatus;

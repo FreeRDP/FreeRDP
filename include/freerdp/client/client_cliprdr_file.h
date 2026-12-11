@@ -168,6 +168,20 @@ extern "C"
 	FREERDP_API char* cliprdr_file_context_get_local_uri_list(CliprdrFileContext* file,
 	                                                          size_t* size);
 
+	/** \brief returns whether the local clipboard currently holds this file context's own
+	 * native offer
+	 *
+	 * Toolkits that can not see every native clipboard format need this to recognise the
+	 * clipboard update caused by offering server data locally. Platforms without such a
+	 * native offer return \b FALSE.
+	 *
+	 * \param file the file context to query
+	 *
+	 * \return \b TRUE if the local clipboard is owned by this file context, \b FALSE otherwise
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API BOOL cliprdr_file_context_owns_local_clipboard(CliprdrFileContext* file);
+
 #ifdef __cplusplus
 }
 #endif

@@ -2008,6 +2008,29 @@ static state_run_t rdp_client_exchange_monitor_layout(rdpRdp* rdp, wStream* s)
 }
 
 WINPR_ATTR_NODISCARD
+static state_run_t rdp_recv_tsssp(rdpRdp* rdp, wStream* s)
+{
+	WINPR_ASSERT(rdp);
+
+	rdpTsssp* tsssp = transport_get_tsssp(rdp->transport);
+	WINPR_ASSERT(tsssp);
+
+	if (tsssp_recv(tsssp, s) < 1)
+	{
+		WLog_Print(rdp->log, WLOG_ERROR, "%s - tsssp_recv() fail", rdp_get_state_string(rdp));
+		return STATE_RUN_FAILED;
+	}
+
+	if (tsssp_get_state(tsssp) != TSSSP_STATE_FINAL)
+		return STATE_RUN_SUCCESS;
+
+	if (!rdp_client_transition_to_state(rdp, CONNECTION_STATE_MCS_CREATE_REQUEST))
+		return STATE_RUN_FAILED;
+
+	return STATE_RUN_CONTINUE;
+}
+
+WINPR_ATTR_NODISCARD
 static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transport, wStream* s,
                                          void* extra)
 {
@@ -2027,6 +2050,13 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 				status = STATE_RUN_CONTINUE;
 			break;
 		case CONNECTION_STATE_NLA:
+			/* Remote Credential Guard over TSSSP also uses this state, but has no
+			 * rdpNla. */
+			if (transport_get_tsssp(rdp->transport))
+			{
+				status = rdp_recv_tsssp(rdp, s);
+				break;
+			}
 			if (nla_get_state(rdp->nla) < NLA_STATE_AUTH_INFO)
 			{
 				if (nla_recv_pdu(rdp->nla, s) < 1)
@@ -2043,6 +2073,23 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 
 				if (!nego_update_settings_from_state(rdp->nego, rdp->settings))
 					return STATE_RUN_FAILED;
+
+				if (rdp->settings->VmConnectMode &&
+				    freerdp_settings_get_uint32(rdp->settings, FreeRDP_SelectedProtocol) ==
+				        PROTOCOL_RDP)
+				{
+					if (!freerdp_settings_set_bool(rdp->settings, FreeRDP_UseRdpSecurityLayer,
+					                               TRUE))
+						return STATE_RUN_FAILED;
+
+					if (freerdp_settings_get_uint32(rdp->settings, FreeRDP_EncryptionMethods) ==
+					        0 &&
+					    !freerdp_settings_set_uint32(
+					        rdp->settings, FreeRDP_EncryptionMethods,
+					        ENCRYPTION_METHOD_40BIT | ENCRYPTION_METHOD_56BIT |
+					            ENCRYPTION_METHOD_128BIT | ENCRYPTION_METHOD_FIPS))
+						return STATE_RUN_FAILED;
+				}
 
 				if (nego_get_state(rdp->nego) != NEGO_STATE_FINAL)
 				{
@@ -2062,7 +2109,11 @@ static state_run_t rdp_recv_callback_int(WINPR_ATTR_UNUSED rdpTransport* transpo
 
 					if (rdp->settings->VmConnectMode)
 					{
-						if (!nego_set_state(rdp->nego, NEGO_STATE_NLA))
+						nego_enable_rdp(rdp->nego, TRUE);
+						nego_enable_tls(rdp->nego, TRUE);
+						if (!nego_set_selected_protocol(rdp->nego, PROTOCOL_RDP))
+							status = STATE_RUN_FAILED;
+						else if (!nego_set_state(rdp->nego, NEGO_STATE_NLA))
 							status = STATE_RUN_FAILED;
 						else if (!nego_set_requested_protocols(rdp->nego,
 						                                       PROTOCOL_HYBRID | PROTOCOL_SSL))
@@ -2372,6 +2423,9 @@ int rdp_check_fds(rdpRdp* rdp)
 	WINPR_ASSERT(rdp);
 	transport = rdp->transport;
 
+	/* what channel threads received for the connection's thread */
+	rdp_run_deferred(rdp);
+
 	tsg = transport_get_tsg(transport);
 	if (tsg)
 	{
@@ -2381,7 +2435,11 @@ int rdp_check_fds(rdpRdp* rdp)
 			return -1;
 		}
 
-		if (tsg_get_state(tsg) != TSG_STATE_PIPE_CREATED)
+		/* Only skip the transport once the tunnel is closing. A re-authentication requested
+		 * by the gateway takes a running tunnel through the states before
+		 * TSG_STATE_PIPE_CREATED again: the receive pipe stays in use and its event, like the
+		 * reread, timer and multitransport events, is only reset by the checks below. */
+		if (tsg_get_state(tsg) > TSG_STATE_PIPE_CREATED)
 			return 1;
 	}
 
@@ -2474,6 +2532,68 @@ fail:
  * Instantiate new RDP module.
  * @return new RDP module
  */
+
+typedef struct
+{
+	rdp_deferred_fn fn;
+	BYTE type;
+	wStream* s;
+} rdpDeferred;
+
+static void rdp_deferred_free(void* obj)
+{
+	rdpDeferred* d = obj;
+	if (!d)
+		return;
+	Stream_Free(d->s, TRUE);
+	free(d);
+}
+
+BOOL rdp_defer(rdpRdp* rdp, rdp_deferred_fn fn, BYTE type, wStream* s)
+{
+	WINPR_ASSERT(rdp);
+	WINPR_ASSERT(fn);
+
+	rdpDeferred* d = calloc(1, sizeof(rdpDeferred));
+	if (!d || !rdp->deferred)
+	{
+		free(d);
+		Stream_Free(s, TRUE);
+		return FALSE;
+	}
+	d->fn = fn;
+	d->type = type;
+	d->s = s;
+	// NOLINTBEGIN(clang-analyzer-unix.Malloc)
+	if (!Queue_Enqueue(rdp->deferred, d))
+	{
+		rdp_deferred_free(d);
+		return FALSE;
+	}
+	return TRUE;
+	// NOLINTEND(clang-analyzer-unix.Malloc)
+}
+
+void rdp_run_deferred(rdpRdp* rdp)
+{
+	WINPR_ASSERT(rdp);
+	if (!rdp->deferred)
+		return;
+
+	/* only what is queued now: a busy channel thread cannot keep the loop here */
+	for (size_t n = Queue_Count(rdp->deferred); n > 0; n--)
+	{
+		rdpDeferred* d = Queue_Dequeue(rdp->deferred);
+		if (!d)
+			break;
+		if (!d->fn(rdp, d->type, d->s))
+			WLog_Print(rdp->log, WLOG_WARN,
+			           "channel data of type 0x%02" PRIx8 " handed over from a channel thread "
+			           "could not be handled",
+			           d->type);
+		rdp_deferred_free(d);
+	}
+}
 
 rdpRdp* rdp_new(rdpContext* context)
 {
@@ -2570,6 +2690,11 @@ rdpRdp* rdp_new(rdpContext* context)
 	if (!rdp->multitransport)
 		goto fail;
 
+	rdp->deferred = Queue_New(TRUE, -1, -1);
+	if (!rdp->deferred)
+		goto fail;
+	Queue_Object(rdp->deferred)->fnObjectFree = rdp_deferred_free;
+
 	rdp->bulk = bulk_new(context);
 
 	if (!rdp->bulk)
@@ -2642,6 +2767,7 @@ BOOL rdp_reset(rdpRdp* rdp)
 
 	bulk_reset(rdp->bulk);
 	multitransport_reset(rdp->multitransport);
+	Queue_Clear(rdp->deferred);
 
 	rdp_reset_free(rdp);
 
@@ -2694,6 +2820,7 @@ void rdp_free(rdpRdp* rdp)
 		autodetect_free(rdp->autodetect);
 		heartbeat_free(rdp->heartbeat);
 		multitransport_free(rdp->multitransport);
+		Queue_Free(rdp->deferred);
 		freerdp_bulk_free(rdp->bulk);
 		free(rdp->io);
 		PubSub_Free(rdp->pubSub);
@@ -3333,12 +3460,13 @@ size_t rdp_get_event_handles(rdpRdp* rdp, HANDLE* handles, uint32_t count)
 	if (nCount == 0)
 		return 0;
 
-	/* room for the abort, timer and multitransport events */
-	if ((nCount > count) || (count - nCount < 3))
+	/* room for the abort, timer, multitransport and deferred work events */
+	if ((nCount > count) || (count - nCount < 4))
 		return 0;
 
 	handles[nCount++] = utils_get_abort_event(rdp);
 	handles[nCount++] = freerdp_timer_get_event(rdp->timer);
 	handles[nCount++] = multitransport_get_event_handle(rdp->multitransport);
+	handles[nCount++] = Queue_Event(rdp->deferred);
 	return nCount;
 }

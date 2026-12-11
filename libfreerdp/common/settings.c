@@ -35,6 +35,7 @@
 #include "../core/settings.h"
 #include "../core/capabilities.h"
 #include "../core/aad_cloud.h"
+#include "../crypto/certificate.h"
 
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/settings.h>
@@ -1512,6 +1513,7 @@ BOOL freerdp_settings_set_pointer_len(rdpSettings* settings, FreeRDP_Settings_Ke
 			return TRUE;
 		case FreeRDP_RdpServerCertificate:
 			freerdp_certificate_free(settings->RdpServerCertificate);
+			settings->RdpServerCertificate = nullptr;
 
 			if (len > 1)
 			{
@@ -1528,6 +1530,8 @@ BOOL freerdp_settings_set_pointer_len(rdpSettings* settings, FreeRDP_Settings_Ke
 			return TRUE;
 		case FreeRDP_RdpServerRsaKey:
 			freerdp_key_free(settings->RdpServerRsaKey);
+			settings->RdpServerRsaKey = nullptr;
+
 			if (len > 1)
 			{
 				WLog_ERR(TAG, "FreeRDP_RdpServerRsaKey::len must be 0 or 1");
@@ -1549,14 +1553,20 @@ BOOL freerdp_settings_set_pointer_len(rdpSettings* settings, FreeRDP_Settings_Ke
 			                                         data, len, sizeof(char));
 		case FreeRDP_RedirectionTargetCertificate:
 			freerdp_certificate_free(settings->RedirectionTargetCertificate);
+			settings->RedirectionTargetCertificate = nullptr;
 
 			if (len > 1)
 			{
 				WLog_ERR(TAG, "FreeRDP_RedirectionTargetCertificate::len must be 0 or 1");
 				return FALSE;
 			}
-			settings->RedirectionTargetCertificate = cnv.v;
-			if (!settings->RedirectionTargetCertificate && (len > 0))
+
+			if (data)
+			{
+				settings->RedirectionTargetCertificate =
+				    freerdp_certificate_clone((const rdpCertificate*)data);
+			}
+			else if (!settings->RedirectionTargetCertificate && (len > 0))
 			{
 				settings->RedirectionTargetCertificate = freerdp_certificate_new();
 				if (!settings->RedirectionTargetCertificate)
@@ -4389,6 +4399,29 @@ static BOOL deserialize_pointer(const WINPR_JSON* json, rdpSettings* settings,
 		case FreeRDP_ReceivedCapabilityData:
 			return caps_data_array_from_json(settings, jval);
 		case FreeRDP_RedirectionTargetCertificate:
+		{
+			size_t len = 0;
+			BOOL valid = FALSE;
+			const char* pem = pem_from_json(jval, &len, &valid);
+			if (!valid)
+				return FALSE;
+			if (!freerdp_settings_set_pointer_len(settings, id, nullptr, len))
+				return FALSE;
+
+			rdpCertificate* cert = nullptr;
+			if (!pem)
+				return TRUE;
+
+			if (strnlen(pem, 2) == 0)
+				cert = freerdp_certificate_new();
+			else
+				cert = freerdp_certificate_new_from_pem(pem);
+			if (!cert)
+				return FALSE;
+			const BOOL rc = freerdp_settings_set_pointer_len(settings, id, cert, 1);
+			freerdp_certificate_free(cert);
+			return rc;
+		}
 		case FreeRDP_RdpServerCertificate:
 		{
 			size_t len = 0;

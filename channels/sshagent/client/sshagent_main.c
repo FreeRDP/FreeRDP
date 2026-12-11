@@ -177,8 +177,8 @@ static DWORD WINAPI sshagent_read_thread(LPVOID data)
 		}
 	}
 
-	close(callback->agent_fd);
-
+	/* Do not close agent_fd here: the channel callbacks still use it, so the
+	 * descriptor must stay reserved until sshagent_on_close() has joined us. */
 	if (status != CHANNEL_RC_OK)
 		setChannelError(callback->rdpcontext, status, "sshagent_read_thread reported an error");
 
@@ -205,7 +205,8 @@ static UINT sshagent_on_data_received(IWTSVirtualChannelCallback* pChannelCallba
 
 	while (bytes_to_write > 0)
 	{
-		const ssize_t bytes_written = write(callback->agent_fd, pos, bytes_to_write);
+		/* The agent might have hung up already, do not raise SIGPIPE then */
+		const ssize_t bytes_written = send(callback->agent_fd, pos, bytes_to_write, MSG_NOSIGNAL);
 
 		if (bytes_written < 0)
 		{
@@ -249,6 +250,7 @@ static UINT sshagent_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 	}
 
 	(void)CloseHandle(callback->thread);
+	close(callback->agent_fd);
 	LeaveCriticalSection(&callback->lock);
 	DeleteCriticalSection(&callback->lock);
 
@@ -318,6 +320,7 @@ static UINT sshagent_on_new_channel_connection(IWTSListenerCallback* pListenerCa
 	{
 		WLog_ERR(TAG, "CreateThread failed!");
 		DeleteCriticalSection(&callback->lock);
+		close(callback->agent_fd);
 		free(callback);
 		return CHANNEL_RC_INITIALIZATION_ERROR;
 	}

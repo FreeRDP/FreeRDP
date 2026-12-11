@@ -599,6 +599,7 @@ typedef struct
 	char* host;
 	UINT16 port;
 	BOOL isProxy;
+	HttpContext* http;
 } RpcClient;
 
 typedef struct
@@ -606,7 +607,6 @@ typedef struct
 	RpcClient* client;
 	rdpTls* tls;
 	rdpCredsspAuth* auth;
-	HttpContext* http;
 	GUID Cookie;
 	rdpRpc* rpc;
 } RpcChannel;

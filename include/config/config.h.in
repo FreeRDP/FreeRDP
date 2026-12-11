@@ -28,6 +28,7 @@
 #cmakedefine WITH_WIN8
 #cmakedefine WITH_AAD
 #cmakedefine WITH_CAIRO
+#cmakedefine WITH_LIBSMB2
 #cmakedefine WITH_SWSCALE
 #cmakedefine WITH_SWSCALE_LOADING
 #cmakedefine WITH_RDPSND_DSOUND
@@ -161,6 +162,13 @@
 #cmakedefine CHANNEL_RDPEI
 #cmakedefine CHANNEL_RDPEI_CLIENT
 #cmakedefine CHANNEL_RDPEI_SERVER
+/** If defined the Core Input channel ([MS-RDPECI]) is available.
+ *
+ *  \since version 3.35.0
+ */
+#cmakedefine CHANNEL_RDPECI
+#cmakedefine CHANNEL_RDPECI_CLIENT
+#cmakedefine CHANNEL_RDPECI_SERVER
 #cmakedefine CHANNEL_RDPGFX
 #cmakedefine CHANNEL_RDPGFX_CLIENT
 #cmakedefine CHANNEL_RDPGFX_SERVER

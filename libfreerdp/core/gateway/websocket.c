@@ -24,6 +24,7 @@
 #define TAG FREERDP_TAG("core.gateway.websocket")
 
 #define RESPONSE_SIZE_LIMIT (64ULL * 1024ULL * 1024ULL)
+#define WEBSOCKET_CONTROL_PAYLOAD_LIMIT 125ULL
 
 /* Number of payload reads without data for the caller (empty, control or unknown frames)
  * after which a websocket_context_read call hands control back. */
@@ -52,8 +53,8 @@ static BOOL Stream_Reset(wStream* s)
 WINPR_ATTR_NODISCARD
 static int websocket_write_all(BIO* bio, const BYTE* data, size_t length);
 
-BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataPacket,
-                                     UINT32 maskingKey)
+WINPR_ATTR_NODISCARD
+static BOOL websocket_context_mask(wStream* sPacket, wStream* sDataPacket, UINT32 maskingKey)
 {
 	const size_t len = Stream_Length(sDataPacket);
 	Stream_ResetPosition(sDataPacket);
@@ -79,6 +80,17 @@ BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataP
 	}
 
 	Stream_SealLength(sPacket);
+	return TRUE;
+}
+
+BOOL websocket_context_mask_and_send(BIO* bio, wStream* sPacket, wStream* sDataPacket,
+                                     UINT32 maskingKey)
+{
+	if (!websocket_context_mask(sPacket, sDataPacket, maskingKey))
+	{
+		Stream_Free(sPacket, TRUE);
+		return FALSE;
+	}
 
 	ERR_clear_error();
 	const size_t size = Stream_Length(sPacket);
@@ -129,27 +141,53 @@ wStream* websocket_context_packet_new(size_t len, WEBSOCKET_OPCODE opcode, UINT3
 	return sWS;
 }
 
-BOOL websocket_context_write_wstream(websocket_context* context, BIO* bio, wStream* sPacket,
+wStream* websocket_context_frame_new(websocket_context* context, wStream* sPacket,
                                      WEBSOCKET_OPCODE opcode)
 {
 	WINPR_ASSERT(context);
+	WINPR_ASSERT(sPacket);
 
 	if (context->closeSent)
-		return FALSE;
-
-	if (opcode == WebsocketCloseOpcode)
-		context->closeSent = TRUE;
-
-	WINPR_ASSERT(bio);
-	WINPR_ASSERT(sPacket);
+		return nullptr;
 
 	const size_t len = Stream_Length(sPacket);
 	uint32_t maskingKey = 0;
 	wStream* sWS = websocket_context_packet_new(len, opcode, &maskingKey);
 	if (!sWS)
+		return nullptr;
+
+	if (!websocket_context_mask(sWS, sPacket, maskingKey))
+	{
+		Stream_Free(sWS, TRUE);
+		return nullptr;
+	}
+
+	/* Whether or not the frame is sent in the end, nothing may follow a close frame. */
+	if (opcode == WebsocketCloseOpcode)
+		context->closeSent = TRUE;
+	return sWS;
+}
+
+BOOL websocket_context_is_closing(const websocket_context* context)
+{
+	WINPR_ASSERT(context);
+	return context->closeSent;
+}
+
+BOOL websocket_context_write_wstream(websocket_context* context, BIO* bio, wStream* sPacket,
+                                     WEBSOCKET_OPCODE opcode)
+{
+	WINPR_ASSERT(bio);
+
+	wStream* sWS = websocket_context_frame_new(context, sPacket, opcode);
+	if (!sWS)
 		return FALSE;
 
-	return websocket_context_mask_and_send(bio, sWS, sPacket, maskingKey);
+	ERR_clear_error();
+	const size_t size = Stream_Length(sWS);
+	const int status = websocket_write_all(bio, Stream_Buffer(sWS), size);
+	Stream_Free(sWS, TRUE);
+	return !((status < 0) || ((size_t)status != size));
 }
 
 int websocket_write_all(BIO* bio, const BYTE* data, size_t length)
@@ -267,10 +305,13 @@ static int websocket_read_wstream(BIO* bio, websocket_context* encodingContext)
 		return 0;
 	}
 
-	if (!Stream_EnsureRemainingCapacity(s, encodingContext->payloadLength))
+	/* This buffer is only used for control frames that must be echoed (ping and close).
+	 * RFC 6455 limits those to 125 bytes, well below the fixed initial capacity, so the
+	 * declared payload length must never trigger an allocation here. */
+	if (Stream_GetRemainingCapacity(s) < encodingContext->payloadLength)
 	{
 		WLog_WARN(TAG,
-		          "wStream::capacity [%" PRIuz "] != encodingContext::paylaodLangth [%" PRIuz "]",
+		          "wStream::capacity [%" PRIuz "] != encodingContext::payloadLength [%" PRIuz "]",
 		          Stream_GetRemainingCapacity(s), encodingContext->payloadLength);
 		return -1;
 	}
@@ -288,6 +329,17 @@ static int websocket_read_wstream(BIO* bio, websocket_context* encodingContext)
 }
 
 WINPR_ATTR_NODISCARD
+static int websocket_discard_payload(BIO* bio, websocket_context* encodingContext)
+{
+	BYTE buffer[1024] = WINPR_C_ARRAY_INIT;
+	const size_t rlen = (encodingContext->payloadLength < sizeof(buffer))
+	                        ? encodingContext->payloadLength
+	                        : sizeof(buffer);
+
+	return websocket_read_data(bio, buffer, rlen, encodingContext);
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL websocket_reply_close(BIO* bio, websocket_context* context, wStream* s)
 {
 	WINPR_ASSERT(bio);
@@ -300,6 +352,13 @@ static BOOL websocket_reply_pong(BIO* bio, websocket_context* context, wStream* 
 {
 	WINPR_ASSERT(bio);
 	WINPR_ASSERT(s);
+
+	/* A write never blocks, what the socket does not accept is queued without limit. Do not
+	 * queue one more answer for every ping received while the peer has not read the previous
+	 * output, [RFC6455] 5.5.3 does not ask for a pong for every ping. */
+	(void)BIO_flush(bio);
+	if (BIO_wpending(bio) > 0)
+		return TRUE;
 
 	if (Stream_GetPosition(s) != 0)
 		return websocket_context_write_wstream(context, bio, s, WebsocketPongOpcode);
@@ -349,12 +408,10 @@ static int websocket_handle_payload(BIO* bio, BYTE* pBuffer, size_t size,
 		break;
 		case WebsocketPongOpcode:
 		{
-			status = websocket_read_wstream(bio, encodingContext);
+			/* We don´t care about pong response data, discard it in bounded chunks. */
+			status = websocket_discard_payload(bio, encodingContext);
 			if (status < 0)
 				return status;
-			/* We don´t care about pong response data, discard. */
-			if (!Stream_Reset(encodingContext->responseStreamBuffer))
-				return -1;
 		}
 		break;
 		case WebsocketCloseOpcode:
@@ -377,11 +434,9 @@ static int websocket_handle_payload(BIO* bio, BYTE* pBuffer, size_t size,
 		default:
 			WLog_WARN(TAG, "Unimplemented websocket opcode %" PRIx8 ". Dropping", effectiveOpcode);
 
-			status = websocket_read_wstream(bio, encodingContext);
+			status = websocket_discard_payload(bio, encodingContext);
 			if (status < 0)
 				return status;
-			if (!Stream_Reset(encodingContext->responseStreamBuffer))
-				return -1;
 			break;
 	}
 	/* return how many bytes have been written to pBuffer.
@@ -414,6 +469,14 @@ int websocket_context_read(websocket_context* encodingContext, BIO* bio, BYTE* p
 					                             : status);
 
 				encodingContext->opcode = buffer[0];
+				if (((encodingContext->opcode & 0x08) != 0) &&
+				    ((encodingContext->opcode & WEBSOCKET_FIN_BIT) == 0))
+				{
+					WLog_WARN(TAG, "fragmented websocket control frame received, aborting");
+					/* fatal, callers must not take a stale retry flag for a blocked read */
+					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
+					return -1;
+				}
 				if (((encodingContext->opcode & 0xf) != WebsocketContinuationOpcode) &&
 				    (encodingContext->opcode & 0xf) < 0x08)
 					encodingContext->fragmentOriginalOpcode = encodingContext->opcode;
@@ -471,6 +534,17 @@ int websocket_context_read(websocket_context* encodingContext, BIO* bio, BYTE* p
 				{
 					WLog_ERR(TAG, "received excessive payload size %" PRIuz ", aborting",
 					         encodingContext->payloadLength);
+					/* fatal, callers must not take a stale retry flag for a blocked read */
+					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
+					return -1;
+				}
+				if (((encodingContext->opcode & 0x08) != 0) &&
+				    (encodingContext->payloadLength > WEBSOCKET_CONTROL_PAYLOAD_LIMIT))
+				{
+					WLog_WARN(TAG,
+					          "websocket control frame payload size %" PRIuz
+					          " exceeds 125, aborting",
+					          encodingContext->payloadLength);
 					/* fatal, callers must not take a stale retry flag for a blocked read */
 					BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 					return -1;

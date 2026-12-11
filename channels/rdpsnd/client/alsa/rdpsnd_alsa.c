@@ -315,6 +315,7 @@ static void rdpsnd_alsa_close(rdpsndDevicePlugin* device)
 	if (!alsa)
 		return;
 
+	rdpsnd_alsa_pcm_close(alsa);
 	rdpsnd_alsa_close_mixer(alsa);
 }
 
@@ -420,6 +421,33 @@ static BOOL rdpsnd_alsa_set_volume(rdpsndDevicePlugin* device, UINT32 value)
 	return TRUE;
 }
 
+/**
+ * A stream that is not running (just opened, or prepared again after an underrun) starts with a
+ * cushion of silence: playback begins at once, and the audio that arrives late from the network
+ * finds 100 ms already queued instead of an empty buffer. Without it the stream started with a
+ * single frame queued (start threshold), ran dry at once and kept recovering for the first
+ * seconds of every sound (pauses and crackles, "underrun occurred").
+ */
+static void rdpsnd_alsa_prefill(rdpsndAlsaPlugin* alsa, size_t frame_size)
+{
+	WINPR_ASSERT(alsa);
+	if (!alsa->pcm_handle || (snd_pcm_state(alsa->pcm_handle) != SND_PCM_STATE_PREPARED))
+		return;
+
+	const snd_pcm_uframes_t frames = alsa->actual_rate / 10;
+	if ((frames == 0) || (frames >= alsa->buffer_size))
+		return;
+
+	BYTE* silence = calloc(frames, frame_size);
+	if (!silence)
+		return;
+	snd_pcm_format_set_silence(
+	    alsa->format, silence,
+	    WINPR_ASSERTING_INT_CAST(unsigned int, frames * alsa->actual_channels));
+	(void)snd_pcm_writei(alsa->pcm_handle, silence, frames);
+	free(silence);
+}
+
 static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_t size)
 {
 	UINT latency = 0;
@@ -431,8 +459,11 @@ static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_
 	if (frame_size == 0)
 		return 0;
 
+	/* Drop partial frames from input data. */
+	size -= size % frame_size;
 	while (offset < size)
 	{
+		rdpsnd_alsa_prefill(alsa, frame_size);
 		snd_pcm_sframes_t status =
 		    snd_pcm_writei(alsa->pcm_handle, &data[offset], (size - offset) / frame_size);
 
@@ -451,12 +482,21 @@ static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_
 	}
 
 	{
-		snd_pcm_sframes_t available = 0;
 		snd_pcm_sframes_t delay = 0;
-		int rc = snd_pcm_avail_delay(alsa->pcm_handle, &available, &delay);
+		const int rc = snd_pcm_delay(alsa->pcm_handle, &delay);
 
-		if ((rc == 0) && (available == 0)) /* Get [ms] from number of samples */
-			latency = (UINT32)MIN(UINT32_MAX, delay * 1000 / alsa->actual_rate);
+		/* The delay is the number of frames already queued for playback. It is
+		 * independent of the space still available for writing: samples do not
+		 * become instantaneous just because the ring buffer is not full. Report
+		 * it whenever there is queued audio, so the server does not underestimate
+		 * the render latency and pace the following samples too late. */
+		if ((rc == 0) && (delay > 0))
+		{
+			const UINT64 latency_ms =
+			    WINPR_ASSERTING_INT_CAST(UINT64, delay) * 1000ull / alsa->actual_rate;
+			latency =
+			    (latency_ms > UINT32_MAX) ? UINT32_MAX : WINPR_ASSERTING_INT_CAST(UINT, latency_ms);
+		}
 	}
 
 	return latency + alsa->latency;

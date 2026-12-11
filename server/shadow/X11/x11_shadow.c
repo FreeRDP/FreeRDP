@@ -47,12 +47,35 @@
 #include <freerdp/codec/region.h>
 
 #include "x11_shadow.h"
+#include "../shadow_subsystem.h"
 
 #define TAG SERVER_TAG("shadow.x11")
 
 // #define USE_SHADOW_BLEND_CURSOR
 WINPR_ATTR_NODISCARD
 static UINT32 x11_shadow_enum_monitors(MONITOR_DEF* monitors, UINT32 maxMonitors);
+static int x11_shadow_subsystem_uninit(rdpShadowSubsystem* sub);
+static void x11_shadow_xshm_uninit(x11ShadowSubsystem* subsystem);
+WINPR_ATTR_NODISCARD
+static int x11_shadow_xshm_init(x11ShadowSubsystem* subsystem);
+
+/* The X11 root window spans the virtual screen. Keep subsystem->width/height
+ * as the root dimensions for capture and only maintain the monitor topology
+ * here; the common shadow code derives the shared surface geometry from it. */
+WINPR_ATTR_NODISCARD
+static BOOL x11_shadow_update_virtual_screen(x11ShadowSubsystem* subsystem)
+{
+	WINPR_ASSERT(subsystem);
+
+	rdpShadowSubsystem* common = &subsystem->common;
+	common->useVirtualScreen = FALSE;
+	if (!shadow_subsystem_update_virtual_screen(common))
+		return FALSE;
+
+	if (common->server && (common->server->selectedMonitor == UINT32_MAX))
+		common->useVirtualScreen = TRUE;
+	return TRUE;
+}
 
 #ifdef WITH_PAM
 
@@ -329,7 +352,7 @@ static BOOL x11_shadow_input_synchronize_event(WINPR_ATTR_UNUSED rdpShadowSubsys
 		/* Reset all indicators currently set */
 		for (unsigned x = 0; x < XkbNumIndicators; x++)
 		{
-			unsigned bit = 1 << x;
+			const unsigned bit = 1u << x;
 			if ((state & bit) == 0)
 				continue;
 			char* name = nameForIndicator(x11->display, x);
@@ -919,11 +942,11 @@ static int x11_shadow_query_cursor(x11ShadowSubsystem* subsystem, BOOL getImage)
 		x = ci->x;
 		y = ci->y;
 
-		if (ci->width > subsystem->cursorMaxWidth)
+		if ((ci->width > subsystem->cursorMaxWidth) || (ci->height > subsystem->cursorMaxHeight))
+		{
+			XFree(ci);
 			return -1;
-
-		if (ci->height > subsystem->cursorMaxHeight)
-			return -1;
+		}
 
 		subsystem->cursorHotX = ci->xhot;
 		subsystem->cursorHotY = ci->yhot;
@@ -1100,21 +1123,24 @@ static int x11_shadow_blend_cursor(x11ShadowSubsystem* subsystem)
 #endif
 
 WINPR_ATTR_NODISCARD
-static BOOL x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
+static int x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 {
-	XWindowAttributes attr;
+	XWindowAttributes attr = WINPR_C_ARRAY_INIT;
 	XLockDisplay(subsystem->display);
-	XGetWindowAttributes(subsystem->display, subsystem->root_window, &attr);
+	const Status rc = XGetWindowAttributes(subsystem->display, subsystem->root_window, &attr);
 	XUnlockDisplay(subsystem->display);
+
+	if (rc == 0)
+		return -1;
 
 	if (attr.width != (INT64)subsystem->width || attr.height != (INT64)subsystem->height)
 	{
-		MONITOR_DEF* virtualScreen = &(subsystem->common.virtualScreen);
-
 		/* Screen size changed. Refresh monitor definitions and trigger screen resize */
 		subsystem->common.numMonitors = x11_shadow_enum_monitors(subsystem->common.monitors, 16);
+		if (!x11_shadow_update_virtual_screen(subsystem))
+			return -1;
 		if (!shadow_screen_resize(subsystem->common.server->screen))
-			return FALSE;
+			return -1;
 
 		WINPR_ASSERT(attr.width > 0);
 		WINPR_ASSERT(attr.height > 0);
@@ -1122,15 +1148,19 @@ static BOOL x11_shadow_check_resize(x11ShadowSubsystem* subsystem)
 		subsystem->width = (UINT32)attr.width;
 		subsystem->height = (UINT32)attr.height;
 
-		virtualScreen->left = 0;
-		virtualScreen->top = 0;
-		virtualScreen->right = attr.width - 1;
-		virtualScreen->bottom = attr.height - 1;
-		virtualScreen->flags = 1;
-		return TRUE;
+		/* The shared-memory pixmap and image are sized for the old root
+		 * window. Recreate them before the next capture; if that fails the
+		 * capture loop can still use the XGetImage fallback. */
+		if (subsystem->use_xshm)
+		{
+			x11_shadow_xshm_uninit(subsystem);
+			if (x11_shadow_xshm_init(subsystem) < 0)
+				subsystem->use_xshm = FALSE;
+		}
+		return 1;
 	}
 
-	return FALSE;
+	return 0;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1288,13 +1318,15 @@ static int x11_shadow_screen_grab(x11ShadowSubsystem* subsystem)
 		XSetErrorHandler(x11_shadow_error_handler_for_capture);
 
 		status = x11_shadow_screen_grab_disp_locked(subsystem, &image, &invalidRect);
+
+		/* Complete the capture requests while the temporary error handler is
+		 * still installed, then restore the default handler and release the
+		 * display lock on every outcome. */
+		XSync(subsystem->display, False);
+		XSetErrorHandler(nullptr);
+		XUnlockDisplay(subsystem->display);
 		if (status < 0)
 			goto fail_capture;
-
-		/* Restore the default error handler */
-		XSetErrorHandler(nullptr);
-		XSync(subsystem->display, False);
-		XUnlockDisplay(subsystem->display);
 	}
 
 	if (status)
@@ -1375,6 +1407,7 @@ static DWORD WINAPI x11_shadow_subsystem_thread(LPVOID arg)
 	wMessagePipe* MsgPipe = nullptr;
 	MsgPipe = subsystem->common.MsgPipe;
 	nCount = 0;
+	events[nCount++] = subsystem->stopEvent;
 	events[nCount++] = subsystem->common.event;
 	events[nCount++] = MessageQueue_Event(MsgPipe->In);
 	subsystem->common.captureFrameRate = 16;
@@ -1387,6 +1420,9 @@ static DWORD WINAPI x11_shadow_subsystem_thread(LPVOID arg)
 		const DWORD dwTimeout =
 		    (DWORD)((cTime > frameTime) ? 0 : MIN(UINT32_MAX, frameTime - cTime));
 		status = WaitForMultipleObjects(nCount, events, FALSE, dwTimeout);
+
+		if (WaitForSingleObject(subsystem->stopEvent, 0) == WAIT_OBJECT_0)
+			break;
 
 		if (WaitForSingleObject(MessageQueue_Event(MsgPipe->In), 0) == WAIT_OBJECT_0)
 		{
@@ -1525,6 +1561,28 @@ static int x11_shadow_xinerama_init(x11ShadowSubsystem* subsystem)
 #endif
 }
 
+#ifdef WITH_XDAMAGE
+static void x11_shadow_xdamage_uninit(x11ShadowSubsystem* subsystem)
+{
+	if (!subsystem || !subsystem->display)
+		return;
+
+#ifdef WITH_XFIXES
+	if (subsystem->xdamage_region)
+	{
+		XFixesDestroyRegion(subsystem->display, subsystem->xdamage_region);
+		subsystem->xdamage_region = None;
+	}
+#endif
+
+	if (subsystem->xdamage)
+	{
+		XDamageDestroy(subsystem->display, subsystem->xdamage);
+		subsystem->xdamage = None;
+	}
+}
+#endif
+
 WINPR_ATTR_NODISCARD
 static int x11_shadow_xdamage_init(x11ShadowSubsystem* subsystem)
 {
@@ -1557,13 +1615,63 @@ static int x11_shadow_xdamage_init(x11ShadowSubsystem* subsystem)
 	subsystem->xdamage_region = XFixesCreateRegion(subsystem->display, nullptr, 0);
 
 	if (!subsystem->xdamage_region)
+	{
+		x11_shadow_xdamage_uninit(subsystem);
 		return -1;
+	}
 
 #endif
 	return 1;
 #else
 	return -1;
 #endif
+}
+
+static void x11_shadow_xshm_uninit(x11ShadowSubsystem* subsystem)
+{
+	if (!subsystem)
+		return;
+
+	if (subsystem->display)
+	{
+#if defined(WITH_XDAMAGE)
+		if (subsystem->xshm_gc)
+		{
+			XFreeGC(subsystem->display, subsystem->xshm_gc);
+			subsystem->xshm_gc = nullptr;
+		}
+#endif
+
+		if (subsystem->fb_pixmap)
+		{
+			XFreePixmap(subsystem->display, subsystem->fb_pixmap);
+			subsystem->fb_pixmap = None;
+		}
+
+		if (subsystem->fb_image && subsystem->fb_shm_attached)
+		{
+			XShmDetach(subsystem->display, &(subsystem->fb_shm_info));
+			subsystem->fb_shm_attached = FALSE;
+		}
+	}
+
+	if (subsystem->fb_image)
+	{
+		XDestroyImage(subsystem->fb_image);
+		subsystem->fb_image = nullptr;
+	}
+
+	if ((subsystem->fb_shm_info.shmaddr != nullptr) &&
+	    (subsystem->fb_shm_info.shmaddr != (char*)-1))
+	{
+		(void)shmdt(subsystem->fb_shm_info.shmaddr);
+		subsystem->fb_shm_info.shmaddr = (char*)-1;
+	}
+
+	if ((subsystem->fb_shm_info.shmid >= 0) && !subsystem->fb_shm_removed)
+		(void)shmctl(subsystem->fb_shm_info.shmid, IPC_RMID, nullptr);
+	subsystem->fb_shm_info.shmid = -1;
+	subsystem->fb_shm_removed = FALSE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1605,6 +1713,7 @@ static int x11_shadow_xshm_init(x11ShadowSubsystem* subsystem)
 	if (subsystem->fb_shm_info.shmid == -1)
 	{
 		WLog_ERR(TAG, "shmget failed");
+		x11_shadow_xshm_uninit(subsystem);
 		return -1;
 	}
 
@@ -1614,14 +1723,20 @@ static int x11_shadow_xshm_init(x11ShadowSubsystem* subsystem)
 	if (subsystem->fb_shm_info.shmaddr == ((char*)-1))
 	{
 		WLog_ERR(TAG, "shmat failed");
+		x11_shadow_xshm_uninit(subsystem);
 		return -1;
 	}
 
 	if (!XShmAttach(subsystem->display, &(subsystem->fb_shm_info)))
+	{
+		x11_shadow_xshm_uninit(subsystem);
 		return -1;
+	}
+	subsystem->fb_shm_attached = TRUE;
 
 	XSync(subsystem->display, False);
-	shmctl(subsystem->fb_shm_info.shmid, IPC_RMID, nullptr);
+	if (shmctl(subsystem->fb_shm_info.shmid, IPC_RMID, nullptr) == 0)
+		subsystem->fb_shm_removed = TRUE;
 	subsystem->fb_pixmap = XShmCreatePixmap(
 	    subsystem->display, subsystem->root_window, subsystem->fb_image->data,
 	    &(subsystem->fb_shm_info), WINPR_ASSERTING_INT_CAST(uint32_t, subsystem->fb_image->width),
@@ -1630,13 +1745,21 @@ static int x11_shadow_xshm_init(x11ShadowSubsystem* subsystem)
 	XSync(subsystem->display, False);
 
 	if (!subsystem->fb_pixmap)
+	{
+		x11_shadow_xshm_uninit(subsystem);
 		return -1;
+	}
 
 	values.subwindow_mode = IncludeInferiors;
 	values.graphics_exposures = False;
 #if defined(WITH_XDAMAGE)
 	subsystem->xshm_gc = XCreateGC(subsystem->display, subsystem->root_window,
 	                               GCSubwindowMode | GCGraphicsExposures, &values);
+	if (!subsystem->xshm_gc)
+	{
+		x11_shadow_xshm_uninit(subsystem);
+		return -1;
+	}
 	XSetFunction(subsystem->display, subsystem->xshm_gc, GXcopy);
 #endif
 	XSync(subsystem->display, False);
@@ -1735,6 +1858,7 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	int pf_count = 0;
 	int vi_count = 0;
 	int nextensions = 0;
+	int status = -1;
 	XVisualInfo xtemplate = WINPR_C_ARRAY_INIT;
 	XPixmapFormatValues* pf = nullptr;
 
@@ -1746,7 +1870,10 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	subsystem->common.numMonitors = x11_shadow_enum_monitors(subsystem->common.monitors, 16);
 	const int rc = x11_shadow_subsystem_base_init(subsystem);
 	if (rc < 0)
-		return rc;
+	{
+		status = rc;
+		goto fail;
+	}
 
 	subsystem->format = (ImageByteOrder(subsystem->display) == LSBFirst) ? PIXEL_FORMAT_BGRA32
 	                                                                     : PIXEL_FORMAT_ARGB32;
@@ -1754,14 +1881,14 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	if ((subsystem->depth != 24) && (subsystem->depth != 32))
 	{
 		WLog_ERR(TAG, "unsupported X11 server color depth: %" PRIu32, subsystem->depth);
-		return -1;
+		goto fail;
 	}
 
 	{
 		char** extensions = XListExtensions(subsystem->display, &nextensions);
 
 		if (!extensions || (nextensions < 0))
-			return -1;
+			goto fail;
 
 		for (int i = 0; i < nextensions; i++)
 		{
@@ -1781,7 +1908,7 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 		if (!pfs)
 		{
 			WLog_ERR(TAG, "XListPixmapFormats failed");
-			return -1;
+			goto fail;
 		}
 
 		for (int i = 0; i < pf_count; i++)
@@ -1809,7 +1936,7 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 		if (!vis)
 		{
 			WLog_ERR(TAG, "XGetVisualInfo failed");
-			return -1;
+			goto fail;
 		}
 
 		for (int i = 0; i < vi_count; i++)
@@ -1833,11 +1960,14 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	    winpr_aligned_calloc(4ULL * subsystem->cursorMaxWidth, subsystem->cursorMaxHeight, 16);
 
 	if (!subsystem->cursorPixels)
-		return -1;
+		goto fail;
 
 	const int rc1 = x11_shadow_query_cursor(subsystem, TRUE);
 	if (rc1 < 0)
-		return rc1;
+	{
+		status = rc1;
+		goto fail;
+	}
 
 	if (subsystem->use_xfixes)
 	{
@@ -1865,25 +1995,45 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 
 	if (!(subsystem->common.event =
 	          CreateFileDescriptorEvent(nullptr, FALSE, FALSE, subsystem->xfds, WINPR_FD_READ)))
-		return -1;
+		goto fail;
 
-	{
-		MONITOR_DEF* virtualScreen = &(subsystem->common.virtualScreen);
-		virtualScreen->left = 0;
-		virtualScreen->top = 0;
-		WINPR_ASSERT(subsystem->width <= INT32_MAX);
-		WINPR_ASSERT(subsystem->height <= INT32_MAX);
-		virtualScreen->right = (INT32)subsystem->width - 1;
-		virtualScreen->bottom = (INT32)subsystem->height - 1;
-		virtualScreen->flags = 1;
-		WLog_INFO(TAG,
-		          "X11 Extensions: XFixes: %" PRId32 " Xinerama: %" PRId32 " XDamage: %" PRId32
-		          " XShm: %" PRId32 "",
-		          subsystem->use_xfixes, subsystem->use_xinerama, subsystem->use_xdamage,
-		          subsystem->use_xshm);
-	}
+	if (!x11_shadow_update_virtual_screen(subsystem))
+		goto fail;
+
+	WLog_INFO(TAG,
+	          "X11 Extensions: XFixes: %" PRId32 " Xinerama: %" PRId32 " XDamage: %" PRId32
+	          " XShm: %" PRId32 "",
+	          subsystem->use_xfixes, subsystem->use_xinerama, subsystem->use_xdamage,
+	          subsystem->use_xshm);
 
 	return 1;
+
+fail:
+	/* The subsystem entry points have no partial-init state. Reuse the
+	 * idempotent teardown so a failure here cannot depend on the caller
+	 * remembering to destroy half-initialized X11 resources. */
+	(void)x11_shadow_subsystem_uninit(sub);
+	return status;
+}
+
+static void x11_shadow_capture_thread_stop(x11ShadowSubsystem* subsystem)
+{
+	WINPR_ASSERT(subsystem);
+	if (subsystem->stopEvent)
+		(void)SetEvent(subsystem->stopEvent);
+
+	if (subsystem->thread)
+	{
+		(void)WaitForSingleObject(subsystem->thread, INFINITE);
+		(void)CloseHandle(subsystem->thread);
+		subsystem->thread = nullptr;
+	}
+
+	if (subsystem->stopEvent)
+	{
+		(void)CloseHandle(subsystem->stopEvent);
+		subsystem->stopEvent = nullptr;
+	}
 }
 
 static int x11_shadow_subsystem_uninit(rdpShadowSubsystem* sub)
@@ -1893,16 +2043,25 @@ static int x11_shadow_subsystem_uninit(rdpShadowSubsystem* sub)
 	if (!subsystem)
 		return -1;
 
-	if (subsystem->display)
-	{
-		XCloseDisplay(subsystem->display);
-		subsystem->display = nullptr;
-	}
+	/* Normally the capture thread is joined in Stop, before the server core
+	 * releases screen and capture state. Keep this idempotent fallback for
+	 * partial init/error lifetimes that never reached Stop. */
+	x11_shadow_capture_thread_stop(subsystem);
 
 	if (subsystem->common.event)
 	{
 		(void)CloseHandle(subsystem->common.event);
 		subsystem->common.event = nullptr;
+	}
+
+	if (subsystem->display)
+	{
+#if defined(WITH_XDAMAGE)
+		x11_shadow_xdamage_uninit(subsystem);
+#endif
+		x11_shadow_xshm_uninit(subsystem);
+		XCloseDisplay(subsystem->display);
+		subsystem->display = nullptr;
 	}
 
 	if (subsystem->cursorPixels)
@@ -1922,10 +2081,20 @@ static int x11_shadow_subsystem_start(rdpShadowSubsystem* sub)
 	if (!subsystem)
 		return -1;
 
-	if (!(subsystem->thread =
-	          CreateThread(nullptr, 0, x11_shadow_subsystem_thread, (void*)subsystem, 0, nullptr)))
+	if (subsystem->thread)
+		return 1; /* already started */
+
+	subsystem->stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	if (!subsystem->stopEvent)
+		return -1;
+
+	subsystem->thread =
+	    CreateThread(nullptr, 0, x11_shadow_subsystem_thread, (void*)subsystem, 0, nullptr);
+	if (!subsystem->thread)
 	{
 		WLog_ERR(TAG, "Failed to create thread");
+		(void)CloseHandle(subsystem->stopEvent);
+		subsystem->stopEvent = nullptr;
 		return -1;
 	}
 
@@ -1940,15 +2109,7 @@ static int x11_shadow_subsystem_stop(rdpShadowSubsystem* sub)
 	if (!subsystem)
 		return -1;
 
-	if (subsystem->thread)
-	{
-		if (MessageQueue_PostQuit(subsystem->common.MsgPipe->In, 0))
-			(void)WaitForSingleObject(subsystem->thread, INFINITE);
-
-		(void)CloseHandle(subsystem->thread);
-		subsystem->thread = nullptr;
-	}
-
+	x11_shadow_capture_thread_stop(subsystem);
 	return 1;
 }
 
@@ -1970,6 +2131,8 @@ static rdpShadowSubsystem* x11_shadow_subsystem_new(void)
 	subsystem->common.RelMouseEvent = x11_shadow_input_rel_mouse_event;
 	subsystem->common.ExtendedMouseEvent = x11_shadow_input_extended_mouse_event;
 	subsystem->composite = FALSE;
+	subsystem->fb_shm_info.shmid = -1;
+	subsystem->fb_shm_info.shmaddr = (char*)-1;
 	subsystem->use_xshm = FALSE; /* temporarily disabled */
 	subsystem->use_xfixes = TRUE;
 	subsystem->use_xdamage = FALSE;

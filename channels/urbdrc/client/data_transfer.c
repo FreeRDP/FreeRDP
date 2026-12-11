@@ -315,9 +315,7 @@ static UINT urbdrc_process_io_control(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* 
 	UINT32 InputBufferSize = 0;
 	UINT32 OutputBufferSize = 0;
 	UINT32 RequestId = 0;
-	UINT32 usbd_status = USBD_STATUS_SUCCESS;
 	wStream* out = nullptr;
-	int success = 0;
 	URBDRC_PLUGIN* urbdrc = nullptr;
 
 	if (!callback || !s || !udevman || !pdev)
@@ -342,11 +340,8 @@ static UINT urbdrc_process_io_control(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* 
 	Stream_Read_UINT32(s, OutputBufferSize);
 	Stream_Read_UINT32(s, RequestId);
 
-	if (OutputBufferSize > UINT32_MAX - 4)
-		return ERROR_INVALID_DATA;
-
 	InterfaceId = ((STREAM_ID_PROXY << 30) | pdev->get_ReqCompletion(pdev));
-	out = urb_create_iocompletion(InterfaceId, MessageId, RequestId, OutputBufferSize + 4);
+	out = urb_create_iocompletion(InterfaceId, MessageId, RequestId, OutputBufferSize);
 
 	if (!out)
 		return ERROR_OUTOFMEMORY;
@@ -365,17 +360,9 @@ static UINT urbdrc_process_io_control(IUDEVICE* pdev, GENERIC_CHANNEL_CALLBACK* 
 
 		case IOCTL_INTERNAL_USB_GET_PORT_STATUS: /** 0x00220013 */
 			WLog_Print(urbdrc->log, WLOG_DEBUG, "ioctl: IOCTL_INTERNAL_USB_GET_PORT_STATUS");
-			success = pdev->query_device_port_status(pdev, &usbd_status, &OutputBufferSize,
-			                                         Stream_Pointer(out));
 
-			if (success)
+			if (OutputBufferSize >= 4)
 			{
-				if (!Stream_SafeSeek(out, OutputBufferSize))
-				{
-					Stream_Free(out, TRUE);
-					return ERROR_INVALID_DATA;
-				}
-
 				if (pdev->isExist(pdev) == 0)
 					Stream_Write_UINT32(out, 0);
 				else

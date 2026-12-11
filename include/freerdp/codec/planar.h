@@ -74,6 +74,27 @@ extern "C"
 	                         UINT32 nDstHeight, BOOL vFlip));
 #endif
 
+	/** @brief Decode a planar encoded data stream
+	 *
+	 *  @param planar A planar context to use, must not be NULL
+	 *  @param pSrcData A pointer to the encoded data stream
+	 *  @param SrcSize The size in bytes of the encoded data stream
+	 *  @param nSrcWidth The (decoded) image width in pixels
+	 *  @param nSrcHeight The (decodec) image height in pixels
+	 *  @param pDstData A pointer to the target buffer to copy the image to
+	 *  @param DstFormat The \ref FREERDP_COLOR_FORMAT the destination buffer uses
+	 *  @param nDstStep The byte size of a line in the destination buffer. If 0 \ref nDstWidth *
+	 * bpp(DstFormat)  is assumed.
+	 *  @param nXDst The X pixel offset in the destination buffer
+	 *  @param nYDst The Y pixel offset in the destination buffer
+	 *  @param nDstWidth The width in pixel of the destination buffer
+	 *  @param nDstHeight The height in pixel of the destination buffer
+	 *  @param vFlip Assume top down or bottom up images
+	 *
+	 *  @return TRUE for success, FALSE for any error
+	 *
+	 *  @since version 3.33.3
+	 */
 	WINPR_ATTR_NODISCARD
 	FREERDP_API BOOL freerdp_bitmap_decompress_planar(
 	    BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT planar, const BYTE* WINPR_RESTRICT pSrcData,

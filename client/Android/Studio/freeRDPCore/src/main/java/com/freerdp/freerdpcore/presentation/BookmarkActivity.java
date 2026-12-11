@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AlertDialog;
@@ -55,6 +56,14 @@ public class BookmarkActivity
 		viewModel.getSaveCompleteEvent().observe(this, isComplete -> {
 			if (isComplete)
 				finish();
+		});
+
+		viewModel.getImportFailedEvent().observe(this, failed -> {
+			if (failed)
+			{
+				Toast.makeText(this, R.string.import_failed, Toast.LENGTH_SHORT).show();
+				finish();
+			}
 		});
 
 		viewModel.getBookmarkLiveData().observe(this, bookmark -> {

@@ -25,6 +25,7 @@
 #include "win_rdp.h"
 
 #include "win_wds.h"
+#include "win_wds_port.h"
 
 /**
  * Windows Desktop Sharing API:
@@ -520,9 +521,9 @@ int win_shadow_wds_wnd_init(winShadowSubsystem* subsystem)
 	wndClassEx.lpszClassName = _T("ShadowWndClass");
 	wndClassEx.hIconSm = nullptr;
 
-	if (!RegisterClassEx(&wndClassEx))
+	if (!RegisterClassEx(&wndClassEx) && (GetLastError() != ERROR_CLASS_ALREADY_EXISTS))
 	{
-		WLog_ERR(TAG, "RegisterClassEx failure");
+		WLog_ERR(TAG, "RegisterClassEx failure: 0x%08lX", GetLastError());
 		return -1;
 	}
 
@@ -539,7 +540,7 @@ int win_shadow_wds_wnd_init(winShadowSubsystem* subsystem)
 	return 1;
 }
 
-int win_shadow_wds_init(winShadowSubsystem* subsystem)
+static int win_shadow_wds_init_inner(winShadowSubsystem* subsystem)
 {
 	int status = -1;
 
@@ -564,6 +565,7 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		WLog_ERR(TAG, "OleInitialize() failure");
 		return -1;
 	}
+	subsystem->wdsOleInitialized = TRUE;
 
 	hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
@@ -572,6 +574,7 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		WLog_ERR(TAG, "CoInitialize() failure");
 		return -1;
 	}
+	subsystem->wdsComInitialized = TRUE;
 
 	hr = CoCreateInstance(&CLSID_RDPSession, nullptr, CLSCTX_ALL, &IID_IRDPSRAPISharingSession,
 	                      (void**)&(subsystem->pSharingSession));
@@ -591,7 +594,9 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		return -1;
 	}
 
-	pCPC->lpVtbl->FindConnectionPoint(pCPC, &DIID__IRDPSessionEvents, &pCP);
+	hr = pCPC->lpVtbl->FindConnectionPoint(pCPC, &DIID__IRDPSessionEvents, &pCP);
+	pCPC->lpVtbl->Release(pCPC);
+	pCPC = nullptr;
 
 	if (FAILED(hr))
 	{
@@ -602,10 +607,13 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		return -1;
 	}
 
-	DWORD dwCookie = 0;
+	subsystem->pConnectionPoint = pCP;
+	pCP = nullptr;
 	subsystem->pSessionEvents = &Shadow_IRDPSessionEvents;
 	subsystem->pSessionEvents->lpVtbl->AddRef(subsystem->pSessionEvents);
-	hr = pCP->lpVtbl->Advise(pCP, (IUnknown*)subsystem->pSessionEvents, &dwCookie);
+	hr = subsystem->pConnectionPoint->lpVtbl->Advise(subsystem->pConnectionPoint,
+	                                                 (IUnknown*)subsystem->pSessionEvents,
+	                                                 &subsystem->sessionEventCookie);
 
 	if (FAILED(hr))
 	{
@@ -672,13 +680,16 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		return -1;
 	}
 
+	const DWORD serverPort = subsystem->base.server ? subsystem->base.server->port : 0;
+	const long wdsPort = win_shadow_wds_port_id(serverPort);
+
 	bstrPropertyName = SysAllocString(L"PortId");
 #if defined(NONAMELESSUNION)
 	varPropertyValue.n1.n2.vt = VT_I4;
-	varPropertyValue.n1.n2.n3.intVal = 40000;
+	varPropertyValue.n1.n2.n3.intVal = wdsPort;
 #else
 	varPropertyValue.vt = VT_I4;
-	varPropertyValue.intVal = 40000;
+	varPropertyValue.intVal = wdsPort;
 #endif
 	hr = subsystem->pSessionProperties->lpVtbl->put_Property(subsystem->pSessionProperties,
 	                                                         bstrPropertyName, varPropertyValue);
@@ -689,6 +700,9 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 		WLog_ERR(TAG, "IRDPSRAPISessionProperties::put_Property(PortId) failure: 0x%08lX", hr);
 		return -1;
 	}
+
+	WLog_INFO(TAG, "WDS rdpencom PortId=%ld (shadow port=%lu)", wdsPort,
+	          subsystem->base.server ? (unsigned long)subsystem->base.server->port : 0ul);
 
 	bstrPropertyName = SysAllocString(L"DrvConAttach");
 #if defined(NONAMELESSUNION)
@@ -717,7 +731,6 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 	varPropertyValue.vt = VT_I4;
 	// varPropertyValue.intVal = 0; // AF_UNSPEC
 	varPropertyValue.intVal = 2; // AF_INET
-	// varPropertyValue.intVal = 23; // AF_INET6
 #endif
 	hr = subsystem->pSessionProperties->lpVtbl->put_Property(subsystem->pSessionProperties,
 	                                                         bstrPropertyName, varPropertyValue);
@@ -828,8 +841,42 @@ int win_shadow_wds_init(winShadowSubsystem* subsystem)
 	return 1;
 }
 
+int win_shadow_wds_init(winShadowSubsystem* subsystem)
+{
+	const int status = win_shadow_wds_init_inner(subsystem);
+	if (status < 0)
+		win_shadow_wds_uninit(subsystem);
+	return status;
+}
+
 int win_shadow_wds_uninit(winShadowSubsystem* subsystem)
 {
+	/* Stop and free the loopback client before tearing down the WDS session,
+	 * window and events it depends on. */
+	if (subsystem->shw)
+	{
+		win_shadow_rdp_uninit(subsystem);
+		subsystem->shw = nullptr;
+	}
+
+	if (subsystem->pConnectionPoint)
+	{
+		if (subsystem->sessionEventCookie)
+		{
+			subsystem->pConnectionPoint->lpVtbl->Unadvise(subsystem->pConnectionPoint,
+			                                              subsystem->sessionEventCookie);
+			subsystem->sessionEventCookie = 0;
+		}
+		subsystem->pConnectionPoint->lpVtbl->Release(subsystem->pConnectionPoint);
+		subsystem->pConnectionPoint = nullptr;
+	}
+
+	if (subsystem->pSessionEvents)
+	{
+		subsystem->pSessionEvents->lpVtbl->Release(subsystem->pSessionEvents);
+		subsystem->pSessionEvents = nullptr;
+	}
+
 	if (subsystem->pSharingSession)
 	{
 		subsystem->pSharingSession->lpVtbl->Close(subsystem->pSharingSession);
@@ -885,10 +932,18 @@ int win_shadow_wds_uninit(winShadowSubsystem* subsystem)
 		subsystem->hWnd = nullptr;
 	}
 
-	if (subsystem->shw)
+	/* CoInitializeEx and OleInitialize both count successful S_FALSE results
+	 * as initialization references. Balance the explicit CoInitializeEx first,
+	 * then the OleInitialize that itself initialized COM. */
+	if (subsystem->wdsComInitialized)
 	{
-		win_shadow_rdp_uninit(subsystem);
-		subsystem->shw = nullptr;
+		CoUninitialize();
+		subsystem->wdsComInitialized = FALSE;
+	}
+	if (subsystem->wdsOleInitialized)
+	{
+		OleUninitialize();
+		subsystem->wdsOleInitialized = FALSE;
 	}
 
 	return 1;

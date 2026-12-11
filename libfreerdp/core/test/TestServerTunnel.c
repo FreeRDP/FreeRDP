@@ -192,6 +192,27 @@ static BOOL a_soft_sync_response_nobody_asked_for_is_ignored(void)
 	return TRUE;
 }
 
+/* The migration response is part of the tunnel handshake. Before its timeout the channel drain
+ * continues; once it expires the drain fails, which ends the connection and releases the backlog
+ * with the channel manager. */
+static BOOL a_soft_sync_response_timeout_ends_the_connection(void)
+{
+	tunnelFixture f;
+	TEST(fixture_init(&f));
+	(void)InterlockedIncrement(&f.tunnel.tunnelReady);
+
+	TEST(wts_soft_sync(&f.vcm));
+	TEST(f.tunnel.softSyncState == SOFT_SYNC_STATE_SENT);
+	TEST(f.tunnel.softSyncRequestStart != 0);
+	TEST(wts_tunnel_start_soft_sync_if_due(&f.vcm));
+
+	f.tunnel.softSyncRequestStart -= SOFT_SYNC_RESPONSE_TIMEOUT_MS + 1;
+	TEST(!wts_tunnel_start_soft_sync_if_due(&f.vcm));
+
+	fixture_free(&f);
+	return TRUE;
+}
+
 /* A client may write on the tunnel as soon as it has sent its Soft-Sync Response on TCP, and
  * the tunnel can be the faster of the two. What arrives before the Response waits; past
  * SOFT_SYNC_HOLD_BACKLOG the tunnel is asked to take no more, and what was already on its way
@@ -232,6 +253,8 @@ int TestServerTunnel(int argc, char* argv[])
 	if (!soft_sync_leaves_a_lost_tunnel_alone())
 		return -1;
 	if (!a_soft_sync_response_nobody_asked_for_is_ignored())
+		return -1;
+	if (!a_soft_sync_response_timeout_ends_the_connection())
 		return -1;
 	if (!tunnel_data_ahead_of_the_response_waits())
 		return -1;

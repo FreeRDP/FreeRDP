@@ -66,6 +66,7 @@ static UINT rail_send(RailServerContext* context, wStream* s, size_t length)
 WINPR_ATTR_NODISCARD
 static UINT rail_server_send_pdu(RailServerContext* context, wStream* s, UINT16 orderType)
 {
+	UINT status = ERROR_INVALID_DATA;
 	char buffer[128] = WINPR_C_ARRAY_INIT;
 
 	WINPR_ASSERT(context);
@@ -79,11 +80,12 @@ static UINT rail_server_send_pdu(RailServerContext* context, wStream* s, UINT16 
 		goto fail;
 	WLog_DBG(TAG, "Sending %s PDU, length: %" PRIuz "",
 	         rail_get_order_type_string_full(orderType, buffer, sizeof(buffer)), orderLength);
-	return rail_send(context, s, orderLength);
+
+	status = rail_send(context, s, orderLength);
 
 fail:
 	Stream_Free(s, TRUE);
-	return ERROR_INVALID_DATA;
+	return status;
 }
 
 static void rail_write_local_move_size_order(wStream* s,
@@ -1275,6 +1277,13 @@ static UINT rail_recv_client_text_scale_order(RailServerContext* context, wStrea
 		return ERROR_INVALID_DATA;
 
 	Stream_Read_UINT32(s, TextScaleFactor);
+	if ((TextScaleFactor < 100) || (TextScaleFactor > 225))
+	{
+		WLog_ERR(TAG, "invalid TextScaleFactor %" PRIu32 ", must be in range [100, 225]",
+		         TextScaleFactor);
+		return ERROR_INVALID_DATA;
+	}
+
 	IFCALLRET(context->ClientTextScale, error, context, TextScaleFactor);
 
 	if (error)
@@ -1578,14 +1587,53 @@ static UINT rail_server_read_pdu_header(wStream* s, UINT16* pOrderType, UINT16* 
 	return CHANNEL_RC_OK;
 }
 
-static UINT rail_server_handle_message_completed(RailServerContext* context, wStream* s,
-                                                 UINT16 orderType, UINT16 orderLength)
+WINPR_ATTR_NODISCARD
+static UINT rail_server_check_feature_gate(RailServerContext* context, UINT16 orderType)
+{
+	DWORD requiredFlag = 0;
+
+	WINPR_ASSERT(context);
+
+	switch (orderType)
+	{
+		case TS_RAIL_ORDER_SNAP_ARRANGE:
+			requiredFlag = TS_RAIL_ORDER_HANDSHAKE_EX_FLAGS_SNAP_ARRANGE_SUPPORTED;
+			break;
+		case TS_RAIL_ORDER_TEXTSCALEINFO:
+			requiredFlag = TS_RAIL_ORDER_HANDSHAKE_EX_FLAGS_TEXT_SCALE_SUPPORTED;
+			break;
+		case TS_RAIL_ORDER_CARETBLINKINFO:
+			requiredFlag = TS_RAIL_ORDER_HANDSHAKE_EX_FLAGS_CARET_BLINK_SUPPORTED;
+			break;
+		default:
+			return CHANNEL_RC_OK;
+	}
+
+	RailServerPrivate* priv = context->priv;
+	if (priv && ((priv->channelFlags & requiredFlag) != 0))
+		return CHANNEL_RC_OK;
+
+	char buffer[128] = WINPR_C_ARRAY_INIT;
+	WLog_WARN(TAG, "rejecting %s PDU, support was not advertised in HandshakeEx",
+	          rail_get_order_type_string_full(orderType, buffer, sizeof(buffer)));
+	return ERROR_INVALID_DATA;
+}
+
+#if !defined(BUILD_TESTING_INTERNAL)
+static
+#endif
+    UINT rail_server_handle_message_completed(RailServerContext* context, wStream* s,
+                                              UINT16 orderType, UINT16 orderLength)
 {
 	{
 		char buffer[128] = WINPR_C_ARRAY_INIT;
 		WLog_DBG(TAG, "Received %s PDU, length:%" PRIu16 "",
 		         rail_get_order_type_string_full(orderType, buffer, sizeof(buffer)), orderLength);
 	}
+
+	const UINT gateError = rail_server_check_feature_gate(context, orderType);
+	if (gateError != CHANNEL_RC_OK)
+		return gateError;
 
 	switch (orderType)
 	{

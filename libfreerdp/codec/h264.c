@@ -37,8 +37,10 @@
 
 #define TAG FREERDP_TAG("codec")
 
+/* codedWidth is the width of the picture the encoder codes, at least the frame width */
 WINPR_ATTR_NODISCARD
-static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height)
+static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height,
+                              UINT32 codedWidth)
 {
 	BOOL isNull = FALSE;
 	UINT32 pheight = height;
@@ -53,12 +55,16 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 		if (pad > 0)
 			width += 16 - pad;
 	}
+	codedWidth = MAX(codedWidth, width);
+	stride = MAX(stride, codedWidth);
 
 	/* Add padding lines. Allows relaxing bounds checks in decoder functions */
 	stride += 32 - stride % 16;
 	pheight += 32 - pheight % 16;
 
-	const size_t nPlanes = h264->hwAccel ? 2 : 3;
+	/* The buffers hold I420 whatever the subsystem: yuv420_context_encode and
+	 * yuv444_context_encode write three planes, and every Compress takes them. */
+	const size_t nPlanes = 3;
 
 	for (size_t x = 0; x < nPlanes; x++)
 	{
@@ -71,22 +77,10 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 	if (stride == 0)
 		return FALSE;
 
-	if (isNull || (width != h264->width) || (height != h264->height) ||
-	    (stride != h264->iStride[0]))
+	if (isNull || (codedWidth != h264->width) || (width != h264->frameWidth) ||
+	    (height != h264->height) || (stride != h264->iStride[0]))
 	{
-		UINT32 iStride[3] = WINPR_C_ARRAY_INIT;
-		if (h264->hwAccel) /* NV12 */
-		{
-			iStride[0] = stride;
-			iStride[1] = stride;
-			iStride[2] = 0;
-		}
-		else /* I420 */
-		{
-			iStride[0] = stride;
-			iStride[1] = (stride + 1) / 2;
-			iStride[2] = (stride + 1) / 2;
-		}
+		const UINT32 iStride[3] = { stride, (stride + 1) / 2, (stride + 1) / 2 };
 
 		for (size_t x = 0; x < nPlanes; x++)
 		{
@@ -106,7 +100,8 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 			return FALSE;
 		/* Only update the strides after the buffers were successfully allocated */
 		memcpy(h264->iStride, iStride, sizeof(h264->iStride));
-		h264->width = width;
+		h264->width = codedWidth;
+		h264->frameWidth = width;
 		h264->height = height;
 		h264->firstLumaFrameDone = FALSE;
 	}
@@ -116,7 +111,121 @@ static BOOL yuv_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, U
 
 BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT32 height)
 {
-	return yuv_ensure_buffer(h264, stride, width, height);
+	return yuv_ensure_buffer(h264, stride, width, height, width);
+}
+
+void h264_i420_picture_free(H264_I420_PICTURE* picture)
+{
+	if (!picture)
+		return;
+	winpr_aligned_free(picture->data);
+	const H264_I420_PICTURE empty = WINPR_C_ARRAY_INIT;
+	*picture = empty;
+}
+
+/* Lays the planes out for width x height, padded like yuv_ensure_buffer: the conversion
+ * primitives may touch a few columns and rows beyond the picture. Grows only. */
+WINPR_ATTR_NODISCARD
+static BOOL h264_i420_picture_ensure(H264_I420_PICTURE* picture, UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(picture);
+
+	if ((width == 0) || (height == 0) || (width > UINT16_MAX) || (height > UINT16_MAX))
+		return FALSE;
+
+	const size_t lumaStride = (width + 15ull) / 16ull * 16ull + 32ull;
+	const size_t chromaStride = lumaStride / 2ull;
+	const size_t lumaRows = (height + 1ull) / 2ull * 2ull + 32ull;
+	const size_t chromaRows = lumaRows / 2ull;
+	const size_t lumaSize = lumaStride * lumaRows;
+	const size_t chromaSize = chromaStride * chromaRows;
+	const size_t size = lumaSize + 2ull * chromaSize;
+
+	if (picture->capacity < size)
+	{
+		BYTE* data = winpr_aligned_calloc(size, 1, 32);
+		if (!data)
+			return FALSE;
+		winpr_aligned_free(picture->data);
+		picture->data = data;
+		picture->capacity = size;
+	}
+
+	picture->plane[0] = picture->data;
+	picture->plane[1] = picture->data + lumaSize;
+	picture->plane[2] = picture->data + lumaSize + chromaSize;
+	picture->stride[0] = (UINT32)lumaStride;
+	picture->stride[1] = (UINT32)chromaStride;
+	picture->stride[2] = (UINT32)chromaStride;
+	return TRUE;
+}
+
+/* Splits n Cb/Cr pairs into the two chroma planes */
+static void h264_deinterleave_row(const BYTE* WINPR_RESTRICT uv, BYTE* WINPR_RESTRICT u,
+                                  BYTE* WINPR_RESTRICT v, size_t n)
+{
+	for (size_t x = 0; x < n; x++)
+	{
+		u[x] = uv[2 * x];
+		v[x] = uv[2 * x + 1];
+	}
+}
+
+BOOL h264_i420_picture_from_nv12(H264_I420_PICTURE* WINPR_RESTRICT picture,
+                                 const BYTE* WINPR_RESTRICT pY, UINT32 yStride,
+                                 const BYTE* WINPR_RESTRICT pUV, UINT32 uvStride, UINT32 width,
+                                 UINT32 height)
+{
+	if (!picture || !pY || !pUV)
+		return FALSE;
+
+	const size_t chromaWidth = (width + 1ull) / 2ull;
+	const size_t chromaHeight = (height + 1ull) / 2ull;
+	if ((yStride < width) || (uvStride < 2ull * chromaWidth))
+		return FALSE;
+
+	if (!h264_i420_picture_ensure(picture, width, height))
+		return FALSE;
+
+	for (size_t y = 0; y < height; y++)
+		memcpy(&picture->plane[0][y * picture->stride[0]], &pY[y * yStride], width);
+
+	for (size_t y = 0; y < chromaHeight; y++)
+		h264_deinterleave_row(&pUV[y * uvStride], &picture->plane[1][y * picture->stride[1]],
+		                      &picture->plane[2][y * picture->stride[2]], chromaWidth);
+	return TRUE;
+}
+
+void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT32 stride[3],
+                           UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(!h264->Compressor);
+	WINPR_ASSERT(plane);
+	WINPR_ASSERT(stride);
+
+	for (size_t x = 0; x < 3; x++)
+	{
+		h264->pYUVData[x] = plane[x];
+		h264->iStride[x] = stride[x];
+	}
+	h264->YUVWidth = width;
+	h264->YUVHeight = height;
+	h264->yuv444 = FALSE;
+}
+
+void h264_clear_decoded(H264_CONTEXT* h264)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(!h264->Compressor);
+
+	for (size_t x = 0; x < 3; x++)
+	{
+		h264->pYUVData[x] = nullptr;
+		h264->iStride[x] = 0;
+	}
+	h264->YUVWidth = 0;
+	h264->YUVHeight = 0;
 }
 
 WINPR_ATTR_NODISCARD
@@ -147,6 +256,52 @@ static BOOL areRectsValid(wLog* log, UINT32 width, UINT32 height, const RECTANGL
 		const RECTANGLE_16* rect = &rects[x];
 		if (!isRectValid(log, x, width, height, rect))
 			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The most region rectangles of a frame isRegionWorkValid does not bound: the most 3.34.0 to
+ * 3.34.2 accept */
+#define H264_MAX_UNBOUNDED_RECTS 1080
+
+/* How many times over more region rectangles may touch the 16x16 blocks of the destination, see
+ * isRegionWorkValid */
+#define H264_MAX_REGION_COVERAGE 4ull
+
+/**
+ * Bound the work the region rectangles of a frame make the colour conversion do.
+ *
+ * MS-RDPEGFX does not limit the number of rectangles of a RDPGFX_H264_METABLOCK. They may overlap,
+ * and be as thin as a pixel: converting costs per rectangle as well as per pixel. Beyond
+ * H264_MAX_UNBOUNDED_RECTS of them, count the 16x16 blocks each one touches, and allow them to
+ * touch the blocks of width x height up to H264_MAX_REGION_COVERAGE times over. This bounds both
+ * their number and the pixels they make the conversion write. The rectangles must be within
+ * width x height (areRectsValid).
+ */
+WINPR_ATTR_NODISCARD
+static BOOL isRegionWorkValid(wLog* log, UINT32 width, UINT32 height, const RECTANGLE_16* rects,
+                              UINT32 count)
+{
+	WINPR_ASSERT(rects || (count == 0));
+
+	if (count <= H264_MAX_UNBOUNDED_RECTS)
+		return TRUE;
+
+	const UINT64 max = H264_MAX_REGION_COVERAGE * ((width + 15ull) / 16) * ((height + 15ull) / 16);
+	UINT64 blocks = 0;
+	for (size_t x = 0; x < count; x++)
+	{
+		const RECTANGLE_16* rect = &rects[x];
+		blocks += (((rect->right + 15ull) / 16) - (rect->left / 16)) *
+		          (((rect->bottom + 15ull) / 16) - (rect->top / 16));
+		if (blocks > max)
+		{
+			WLog_Print(log, WLOG_WARN,
+			           "%" PRIu32 " rectangles touch the 16x16 blocks of %" PRIu32 "x%" PRIu32
+			           " pixels more than %llu times over",
+			           count, width, height, H264_MAX_REGION_COVERAGE);
+			return FALSE;
+		}
 	}
 	return TRUE;
 }
@@ -210,6 +365,24 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
 	return TRUE;
 }
 
+/* A failure is what remains unless the decode gets to its end */
+static void h264_last_decode_begin(H264_CONTEXT* h264)
+{
+	WINPR_ASSERT(h264);
+	const FREERDP_DECODE_RESULT result = { .status = FREERDP_DECODE_FAILED,
+		                                   .backend =
+		                                       h264->subsystem ? h264->subsystem->name : nullptr };
+	h264->lastDecode = result;
+}
+
+BOOL h264_context_get_last_decode(const H264_CONTEXT* h264, FREERDP_DECODE_RESULT* result)
+{
+	if (!h264 || !result)
+		return FALSE;
+	*result = h264->lastDecode;
+	return TRUE;
+}
+
 INT32 avc420_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, BYTE* pDstData,
                         DWORD DstFormat, UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight,
                         const RECTANGLE_16* regionRects, UINT32 numRegionRects)
@@ -226,16 +399,26 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 	int status = 0;
 	const BYTE* pYUVData[3];
 
-	if (!h264 || h264->Compressor)
+	if (!h264)
+		return -1001;
+
+	h264_last_decode_begin(h264);
+
+	if (h264->Compressor)
 		return -1001;
 
 	if (!areRectsValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
 		return -1013;
+	if (!isRegionWorkValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
+		return -1017;
 
 	status = log_decompress(h264, pSrcData, SrcSize, regionRects, numRegionRects);
 
 	if (status == 0)
+	{
+		h264->lastDecode.status = FREERDP_DECODE_NO_PICTURE;
 		return 1;
+	}
 
 	if (status < 0)
 		return status;
@@ -244,6 +427,7 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 	{
 		if (!yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
 			return -1002;
+		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
 		return 1;
 	}
 
@@ -254,6 +438,7 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 	                           pDstData, nDstStep, regionRects, numRegionRects))
 		return -1002;
 
+	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
 	return 1;
 }
 
@@ -440,7 +625,7 @@ INT32 h264_get_yuv_buffer(H264_CONTEXT* h264, UINT32 nSrcStride, UINT32 nSrcWidt
 	if (!h264 || !h264->Compressor || !h264->subsystem || !h264->subsystem->Compress)
 		return -1;
 
-	if (!yuv_ensure_buffer(h264, nSrcStride, nSrcWidth, nSrcHeight))
+	if (!yuv_ensure_buffer(h264, nSrcStride, nSrcWidth, nSrcHeight, nSrcWidth))
 		return -1;
 
 	for (size_t x = 0; x < 3; x++)
@@ -566,7 +751,15 @@ INT32 avc420_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		pcYUVData[x] = pYUVData[x];
 
 	rc = h264->subsystem->Compress(h264, pcYUVData, h264->iStride, ppDstData, pDstSize);
-	if (rc >= 0)
+	if ((rc == 0) && h264->compressDropped)
+	{
+		/* A rate-control drop must not advance the input-reference buffers: the
+		 * encoder reference is still the last frame it actually received. Return 2
+		 * so callers can requeue the damage instead of mistaking it for no change. */
+		h264->encodingBuffer = !h264->encodingBuffer;
+		rc = 2;
+	}
+	else if (rc >= 0)
 		h264->firstLumaFrameDone = TRUE;
 
 fail:
@@ -595,7 +788,16 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	if (!h264->subsystem->Compress)
 		return -1;
 
-	if (!avc420_ensure_buffer(h264, nSrcStep, nSrcWidth, nSrcHeight))
+	/* Clients read the V half of the AVC444v2 auxiliary view at half the 32 aligned width
+	 * (MS-RDPEGFX 3.3.8.3.3, the combine in yuv.c), and Windows servers code such frames at that
+	 * width: a 1360 pixel wide desktop as 1376. Coding the frame width put V at half of it,
+	 * and every colour of a frame whose width is not a multiple of 32 came out wrong. Code the
+	 * aligned width; yuv444_context_encode fills the columns beyond the frame. The region
+	 * rectangles stay inside the frame, so clients show only its columns. */
+	const UINT32 codedWidth = (version == 2) ? ((nSrcWidth + 31u) & ~31u) : nSrcWidth;
+	if ((nSrcWidth > UINT16_MAX) || (codedWidth > UINT16_MAX))
+		return -1;
+	if (!yuv_ensure_buffer(h264, nSrcStep, nSrcWidth, nSrcHeight, codedWidth))
 		return -1;
 
 	if (!avc444_ensure_buffer(h264, nSrcHeight))
@@ -634,7 +836,7 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 	if (!detect_changes(h264->firstLumaFrameDone, h264->QP, &aligned, pYUV444Data, pOldYUV444Data,
 	                    h264->iStride, 0, meta))
 		goto fail;
-	/* in AVC444v2 the auxiliary view is laid out by the frame width, not by screen position */
+	/* in AVC444v2 the auxiliary view is laid out by the coded width, not by screen position */
 	if (!detect_changes(h264->firstChromaFrameDone, h264->QP, &aligned, pYUVData, pOldYUVData,
 	                    h264->iStride, (version == 2) ? h264->width : 0, auxMeta))
 		goto fail;
@@ -658,12 +860,21 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		goto fail;
 	}
 
+	/* AVC444 compresses luma and chroma as two inputs through the same encoder.
+	 * Dropping only one of them would advance one reference sequence but not the
+	 * other. Keep the MF frame-drop backstop scoped to AVC420 until AVC444 can
+	 * make an all-or-nothing decision for the pair; adaptive QP still applies. */
+	h264->compressDropDisabled = TRUE;
+
 	if ((*op == 0) || (*op == 1))
 	{
 		const BYTE* pcYUV444Data[3] = { pYUV444Data[0], pYUV444Data[1], pYUV444Data[2] };
 
 		if (h264->subsystem->Compress(h264, pcYUV444Data, h264->iStride, &coded, &codedSize) < 0)
+		{
+			h264->compressDropDisabled = FALSE;
 			goto fail;
+		}
 		h264->firstLumaFrameDone = TRUE;
 		memcpy(h264->lumaData, coded, codedSize);
 		*ppDstData = h264->lumaData;
@@ -675,12 +886,16 @@ INT32 avc444_compress(H264_CONTEXT* h264, const BYTE* pSrcData, DWORD SrcFormat,
 		const BYTE* pcYUVData[3] = { pYUVData[0], pYUVData[1], pYUVData[2] };
 
 		if (h264->subsystem->Compress(h264, pcYUVData, h264->iStride, &coded, &codedSize) < 0)
+		{
+			h264->compressDropDisabled = FALSE;
 			goto fail;
+		}
 		h264->firstChromaFrameDone = TRUE;
 		*ppAuxDstData = coded;
 		*pAuxDstSize = codedSize;
 	}
 
+	h264->compressDropDisabled = FALSE;
 	rc = 1;
 fail:
 	if (rc < 0)
@@ -772,7 +987,8 @@ WINPR_ATTR_NODISCARD
 static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize,
                                  BYTE* pDstData, UINT32 DstFormat, UINT32 nDstStep,
                                  WINPR_ATTR_UNUSED UINT32 nDstWidth, UINT32 nDstHeight,
-                                 const RECTANGLE_16* rects, UINT32 nrRects, avc444_frame_type type)
+                                 const RECTANGLE_16* rects, UINT32 nrRects, avc444_frame_type type,
+                                 BOOL* picture)
 {
 	const BYTE* pYUVData[3] = WINPR_C_ARRAY_INIT;
 	BYTE* pYUVDstData[3] = WINPR_C_ARRAY_INIT;
@@ -795,9 +1011,13 @@ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 	pYUVDstData[0] = ppYUVDstData[0];
 	pYUVDstData[1] = ppYUVDstData[1];
 	pYUVDstData[2] = ppYUVDstData[2];
-	return (yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
-	                              pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
-	                              nrRects));
+	if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
+	                           pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
+	                           nrRects))
+		return FALSE;
+
+	*picture = TRUE;
+	return TRUE;
 }
 
 #if defined(AVC444_FRAME_STAT)
@@ -823,16 +1043,26 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
                         UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight, UINT32 codecId)
 {
 	INT32 status = -1;
+	BOOL picture = FALSE;
 	avc444_frame_type chroma =
 	    (codecId == RDPGFX_CODECID_AVC444) ? AVC444_CHROMAv1 : AVC444_CHROMAv2;
 
-	if (!h264 || !regionRects || !pSrcData || !pDstData || h264->Compressor)
+	if (!h264)
+		return -1001;
+
+	h264_last_decode_begin(h264);
+
+	if (!regionRects || !pSrcData || !pDstData || h264->Compressor)
 		return -1001;
 
 	if (!areRectsValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
 		return -1013;
 	if (!areRectsValid(h264->log, nDstWidth, nDstHeight, auxRegionRects, numAuxRegionRect))
 		return -1014;
+	if (!isRegionWorkValid(h264->log, nDstWidth, nDstHeight, regionRects, numRegionRects))
+		return -1017;
+	if (!isRegionWorkValid(h264->log, nDstWidth, nDstHeight, auxRegionRects, numAuxRegionRect))
+		return -1018;
 
 	switch (op)
 	{
@@ -840,11 +1070,11 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
 		         * Chroma420 in stream 2 */
 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
 			                          nDstWidth, nDstHeight, regionRects, numRegionRects,
-			                          AVC444_LUMA))
+			                          AVC444_LUMA, &picture))
 				status = -1;
 			else if (!avc444_process_rects(h264, pAuxSrcData, AuxSrcSize, pDstData, DstFormat,
 			                               nDstStep, nDstWidth, nDstHeight, auxRegionRects,
-			                               numAuxRegionRect, chroma))
+			                               numAuxRegionRect, chroma, &picture))
 				status = -1;
 			else
 				status = 0;
@@ -853,7 +1083,8 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
 
 		case 2: /* Chroma420 in stream 1 */
 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
-			                          nDstWidth, nDstHeight, regionRects, numRegionRects, chroma))
+			                          nDstWidth, nDstHeight, regionRects, numRegionRects, chroma,
+			                          &picture))
 				status = -1;
 			else
 				status = 0;
@@ -863,7 +1094,7 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
 		case 1: /* YUV420 in stream 1 */
 			if (!avc444_process_rects(h264, pSrcData, SrcSize, pDstData, DstFormat, nDstStep,
 			                          nDstWidth, nDstHeight, regionRects, numRegionRects,
-			                          AVC444_LUMA))
+			                          AVC444_LUMA, &picture))
 				status = -1;
 			else
 				status = 0;
@@ -873,6 +1104,9 @@ INT32 avc444_decompress(H264_CONTEXT* h264, BYTE op, const RECTANGLE_16* regionR
 		default: /* WTF? */
 			break;
 	}
+
+	if (status == 0)
+		h264->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
 
 #if defined(AVC444_FRAME_STAT)
 
@@ -1025,6 +1259,7 @@ BOOL h264_context_reset(H264_CONTEXT* h264, UINT32 width, UINT32 height)
 
 	h264_buffers_free(h264);
 	h264->width = width;
+	h264->frameWidth = width;
 	h264->height = height;
 
 	if (!h264_context_init(h264))
@@ -1352,7 +1587,7 @@ BOOL freerdp_codec_supported(WINPR_ATTR_UNUSED rdpContext* context, FreeRDP_Code
                              BOOL encoder)
 {
 	if (!InitOnceExecuteOnce(&codecSupportStatusOnce, codec_support_status_init, nullptr, nullptr))
-		FALSE;
+		return FALSE;
 	size_t index = encoder ? 1 : 0;
 	return codecSupportStatus[codecFlagToIndex(codec)][index];
 }

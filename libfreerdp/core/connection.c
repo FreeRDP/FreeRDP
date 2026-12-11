@@ -31,6 +31,7 @@
 #include "peer.h"
 
 #include "connection.h"
+#include "remote_shadow.h"
 #include "transport.h"
 
 #include <winpr/crt.h>
@@ -47,6 +48,7 @@
 #include "../crypto/privatekey.h"
 #include "../crypto/certificate.h"
 #include "gateway/arm.h"
+#include "gateway/gateway.h"
 
 #include "utils.h"
 
@@ -364,12 +366,17 @@ BOOL rdp_client_connect(rdpRdp* rdp)
 		}
 	}
 
-	const char* hostname = settings->ServerHostname;
-	if (!hostname)
+	if (!settings->ServerHostname)
 	{
 		WLog_ERR(TAG, "Missing hostname, can not connect to nullptr target");
 		return FALSE;
 	}
+
+	/* every shadow connection needs a fresh invitation naming a fresh listener */
+	if (!remote_shadow_prepare_connect(rdp->context))
+		return FALSE;
+
+	const char* hostname = settings->ServerHostname;
 
 	const UINT32 port = settings->ServerPort;
 	WINPR_ASSERT(port <= UINT32_MAX);
@@ -508,7 +515,7 @@ BOOL rdp_client_connect(rdpRdp* rdp)
 	return activated;
 }
 
-BOOL rdp_client_disconnect(rdpRdp* rdp)
+static BOOL rdp_client_disconnect_internal(rdpRdp* rdp, rdpGateway** redirectGateway)
 {
 	rdpContext* context = nullptr;
 
@@ -522,6 +529,9 @@ BOOL rdp_client_disconnect(rdpRdp* rdp)
 	 * transport and fastpath they use. */
 	if (!rdp_client_transition_to_state(rdp, CONNECTION_STATE_INITIAL))
 		return FALSE;
+
+	if (redirectGateway)
+		*redirectGateway = transport_take_gateway_for_redirect(rdp->transport);
 
 	if (rdp->nego)
 	{
@@ -549,11 +559,16 @@ BOOL rdp_client_disconnect(rdpRdp* rdp)
 	return TRUE;
 }
 
-BOOL rdp_client_disconnect_and_clear(rdpRdp* rdp)
+BOOL rdp_client_disconnect(rdpRdp* rdp)
+{
+	return rdp_client_disconnect_internal(rdp, nullptr);
+}
+
+static BOOL rdp_client_disconnect_and_clear_internal(rdpRdp* rdp, rdpGateway** redirectGateway)
 {
 	rdpContext* context = nullptr;
 
-	if (!rdp_client_disconnect(rdp))
+	if (!rdp_client_disconnect_internal(rdp, redirectGateway))
 		return FALSE;
 
 	WINPR_ASSERT(rdp);
@@ -567,6 +582,11 @@ BOOL rdp_client_disconnect_and_clear(rdpRdp* rdp)
 	context->LastError = FREERDP_ERROR_SUCCESS;
 	clearChannelError(context);
 	return utils_reset_abort(rdp);
+}
+
+BOOL rdp_client_disconnect_and_clear(rdpRdp* rdp)
+{
+	return rdp_client_disconnect_and_clear_internal(rdp, nullptr);
 }
 
 static BOOL rdp_client_reconnect_channels(rdpRdp* rdp, BOOL redirect)
@@ -658,13 +678,13 @@ static BOOL rdp_client_redirect_try_netbios(rdpSettings* settings)
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL rdp_client_redirect_int(rdpRdp* rdp)
+static BOOL rdp_client_redirect_int(rdpRdp* rdp, rdpGateway** redirectGateway)
 {
 	WINPR_ASSERT(rdp);
 
 	BOOL status = 0;
 
-	if (!rdp_client_disconnect_and_clear(rdp))
+	if (!rdp_client_disconnect_and_clear_internal(rdp, redirectGateway))
 		return FALSE;
 
 	/* Only disconnect & close the channels here.
@@ -731,6 +751,12 @@ static BOOL rdp_client_redirect_int(rdpRdp* rdp)
 	if (!ok)
 		return FALSE;
 
+	if (*redirectGateway)
+	{
+		transport_stage_gateway_redirect(rdp->transport, *redirectGateway);
+		*redirectGateway = nullptr;
+	}
+
 	rdp->redirectionCount++;
 	status = rdp_client_connect(rdp);
 
@@ -750,7 +776,11 @@ BOOL rdp_client_redirect(rdpRdp* rdp)
 		return FALSE;
 	}
 	rdp->is_redirecting = TRUE;
-	const BOOL rc = rdp_client_redirect_int(rdp);
+	/* A gateway taken for reuse but not staged, because the redirection failed before
+	 * connecting again, is still ours. */
+	rdpGateway* redirectGateway = nullptr;
+	const BOOL rc = rdp_client_redirect_int(rdp, &redirectGateway);
+	gateway_free(redirectGateway);
 	rdp->is_redirecting = FALSE;
 	return rc;
 }
@@ -833,10 +863,18 @@ BOOL rdp_client_reconnect(rdpRdp* rdp)
 	/* When the broker redirected us, rdp_client_redirect() already reloaded and reconnected the
 	 * channels (rdp_check_fds() runs it from inside rdp_client_connect()); doing it a second time
 	 * fails with CHANNEL_RC_ALREADY_OPEN and makes the whole attempt fail. RedirectionFlags can't
-	 * tell: ARM sets them during the connect without any redirection. */
+	 * tell: ARM sets them during the connect without any redirection.
+	 *
+	 * That only holds once PostConnect has run. When freerdp_connect() retries a lost connection
+	 * it has not: rdp_client_redirect() then leaves PostConnect and the channels to its caller and
+	 * freerdp_connect() leaves them to this reconnect, so they have to be done here. */
 	const BOOL redirected = rdp->redirectionCount != redirectionCount;
-	if (status && !redirected)
-		status = rdp_client_reconnect_channels(rdp, viaBroker);
+	WINPR_ASSERT(rdp->context);
+	WINPR_ASSERT(rdp->context->instance);
+	const BOOL needPostConnect =
+	    rdp->context->instance->ConnectionCallbackState == CLIENT_STATE_PRECONNECT_PASSED;
+	if (status && (!redirected || needPostConnect))
+		status = rdp_client_reconnect_channels(rdp, FALSE);
 
 	return status;
 }
