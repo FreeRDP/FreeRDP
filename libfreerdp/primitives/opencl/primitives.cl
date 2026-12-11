@@ -91,6 +91,18 @@ void write_pixel(__global uchar* dest, short Y, short U, short V, int r, int g, 
 		            chroma444(bufU, strideU, x, y), chroma444(bufV, strideV, x, y), r, g, b); \
 	}
 
+/* nv12_to_<format>_1b: one plane of interleaved U/V pairs (U first) of half the height */
+#define NV12_KERNEL(format, r, g, b)                                                              \
+	__kernel void nv12_to_##format##_1b(__global const uchar* bufY, unsigned strideY,             \
+	                                    __global const uchar* bufUV, unsigned strideUV,           \
+	                                    __global uchar* dest, unsigned strideDest)                \
+	{                                                                                             \
+		const unsigned x = get_global_id(0);                                                      \
+		const unsigned y = get_global_id(1);                                                      \
+		__global const uchar* uv = bufUV + (y / 2) * strideUV + (x / 2) * 2;                      \
+		write_pixel(dest + strideDest * y + x * 4, bufY[y * strideY + x], uv[0], uv[1], r, g, b); \
+	}
+
 /* the byte offsets of R, G and B per byte order; an X format takes the kernel of its A twin,
  * as no kernel writes the fourth byte */
 #define ALL_FORMATS(KERNEL) \
@@ -101,3 +113,4 @@ void write_pixel(__global uchar* dest, short Y, short U, short V, int r, int g, 
 
 ALL_FORMATS(YUV420_KERNEL)
 ALL_FORMATS(YUV444_KERNEL)
+ALL_FORMATS(NV12_KERNEL)
