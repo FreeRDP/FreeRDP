@@ -178,6 +178,11 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 	if (!freerdp_settings_set_bool(context->settings, FreeRDP_SynchronousDynamicChannels, TRUE))
 		goto fail;
 
+	/* Soft-Sync Requests are ignored unless negotiated */
+	if (!freerdp_settings_set_uint32(context->settings, FreeRDP_MultitransportFlags,
+	                                 TRANSPORT_TYPE_UDP_FECR | SOFTSYNC_TCP_TO_UDP))
+		goto fail;
+
 	{
 		PVIRTUALCHANNELENTRYEX entryEx =
 		    WINPR_FUNC_PTR_CAST(freerdp_channels_load_static_addin_entry(
