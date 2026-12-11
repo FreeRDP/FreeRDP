@@ -5,6 +5,7 @@
 #include "../Win/win_shadow_cliprdr_range.h"
 
 #define MIB (1024u * 1024u)
+#define MIB64 (1024ull * 1024ull)
 #define GIB (1024ull * 1024ull * 1024ull)
 
 static BOOL expect_len(UINT64 fileSize, UINT64 offset, UINT32 requested, UINT32 expected,
@@ -48,8 +49,8 @@ int TestShadowClipRange(int argc, char* argv[])
 	/* Large reads inside a large file are served in full, as a 16 MiB
 	 * stream read from client_cliprdr_file_win32.c expects. */
 	ok &= expect_len(10 * GIB, 0, 16 * MIB, 16 * MIB, "large file, 16 MiB request");
-	ok &= expect_len(32ull * MIB, 4ull * MIB, 16 * MIB, 16 * MIB, "16 MiB request after 4 MiB");
-	ok &= expect_len(20ull * MIB, 16ull * MIB, 16 * MIB, 4 * MIB, "16 MiB request, short tail");
+	ok &= expect_len(32 * MIB64, 4 * MIB64, 16 * MIB, 16 * MIB, "16 MiB request after 4 MiB");
+	ok &= expect_len(20 * MIB64, 16 * MIB64, 16 * MIB, 4 * MIB, "16 MiB request, short tail");
 	ok &= expect_len(10 * GIB, 5 * GIB, 65536, 65536, "large file, offset above 4 GiB");
 
 	/* Oversized requests for a large file are capped at 16 MiB per reply. */
