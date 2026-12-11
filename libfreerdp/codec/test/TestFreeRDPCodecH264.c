@@ -1089,6 +1089,116 @@ fail:
 	return rc;
 }
 
+#if defined(WITH_MEDIA_FOUNDATION)
+static DWORD WINAPI busyThread(LPVOID arg)
+{
+	LONG* stop = arg;
+	/* an interlocked read on every turn would make the threads fight over its cache line */
+	while (InterlockedCompareExchange(stop, 0, 0) == 0)
+	{
+		for (volatile UINT32 x = 0; x < 100000; x++)
+		{
+		}
+	}
+	return 0;
+}
+
+/* Media Foundation's decoder works on threads of its own, and ProcessOutput does not wait for
+ * them: asked while the picture is still being decoded, it answers that it needs more input.
+ * Under CPU load that happens to a few new decoders in a hundred, on their first frame, and
+ * that picture then came out with the second frame, the second with the third, and so on.
+ * With half the processors kept busy (with all of them every thread switch waits, and the race
+ * is gone), new decoders decode an IDR and a P frame twice, each compared with its picture.
+ * It stops after 100 decoders or 3 seconds: it catches the race most of the time, not always. */
+WINPR_ATTR_NODISCARD
+static BOOL testDecodeUnderLoad(void)
+{
+	BOOL rc = FALSE;
+	const UINT32 stride = 64 * 4;
+	const RECTANGLE_16 rect = { 0, 0, 64, 64 };
+	const BYTE* frames[] = { avc444_idr, avc444_p };
+	const UINT32 sizes[] = { sizeof(avc444_idr), sizeof(avc444_p) };
+	BYTE expected[ARRAYSIZE(frames)][64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	BYTE dst[64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	LONG stop = 0;
+	HANDLE threads[64] = WINPR_C_ARRAY_INIT;
+	size_t count = 0;
+	H264_CONTEXT* h264 = h264_context_new(FALSE);
+
+	if (!h264 || !h264_context_reset(h264, 64, 64))
+		goto fail;
+	/* the race is Media Foundation's: on N editions, or Windows Server without the Media
+	 * Foundation feature, another decoder was chosen */
+	if (!h264->subsystem || (strcmp(h264->subsystem->name, "MediaFoundation") != 0))
+	{
+		(void)fprintf(stderr, "[%s] skipping, Media Foundation does not decode here\n", __func__);
+		rc = TRUE;
+		goto fail;
+	}
+	/* the same background everywhere: BGRX leaves the X byte alone */
+	memset(expected, 0xA5, sizeof(expected));
+	for (size_t f = 0; f < ARRAYSIZE(frames); f++)
+	{
+		if (avc420_decompress(h264, frames[f], sizes[f], expected[f], PIXEL_FORMAT_BGRX32, stride,
+		                      64, 64, &rect, 1) < 0)
+			goto fail;
+	}
+	/* the two pictures differ, else a picture shown late would go unnoticed */
+	if (memcmp(expected[0], expected[1], sizeof(expected[0])) == 0)
+		goto fail;
+	h264_context_free(h264);
+	h264 = nullptr;
+
+	{
+		SYSTEM_INFO info = WINPR_C_ARRAY_INIT;
+		GetSystemInfo(&info);
+		count = MIN(ARRAYSIZE(threads), MAX(1, info.dwNumberOfProcessors / 2));
+	}
+	for (size_t x = 0; x < count; x++)
+		threads[x] = CreateThread(nullptr, 0, busyThread, &stop, 0, nullptr);
+
+	const UINT64 end = GetTickCount64() + 3000;
+	for (size_t decoder = 0; (decoder < 100) && (GetTickCount64() < end); decoder++)
+	{
+		h264 = h264_context_new(FALSE);
+		if (!h264 || !h264_context_reset(h264, 64, 64))
+			goto stopLoad;
+		for (size_t n = 0; n < 4; n++)
+		{
+			const size_t f = n % ARRAYSIZE(frames);
+			memset(dst, 0xA5, sizeof(dst));
+			if ((avc420_decompress(h264, frames[f], sizes[f], dst, PIXEL_FORMAT_BGRX32, stride, 64,
+			                       64, &rect, 1) < 0) ||
+			    (memcmp(dst, expected[f], sizeof(dst)) != 0))
+			{
+				(void)fprintf(stderr, "[%s] decoder %" PRIuz ", frame %" PRIuz ": %s\n", __func__,
+				              decoder, n,
+				              (memcmp(dst, expected[1 - f], sizeof(dst)) == 0)
+				                  ? "the picture of the frame before"
+				                  : "not its picture");
+				goto stopLoad;
+			}
+		}
+		h264_context_free(h264);
+		h264 = nullptr;
+	}
+	rc = TRUE;
+
+stopLoad:
+	(void)InterlockedExchange(&stop, 1);
+	for (size_t x = 0; x < count; x++)
+	{
+		if (!threads[x])
+			continue;
+		(void)WaitForSingleObject(threads[x], INFINITE);
+		(void)CloseHandle(threads[x]);
+	}
+fail:
+	h264_context_free(h264);
+	return rc;
+}
+#endif
+
 #if defined(WITH_APPLE_VIDEOTOOLBOX)
 /* VideoToolbox writes SPS/PPS first, each with a four-byte Annex B start code. */
 WINPR_ATTR_NODISCARD
@@ -1439,7 +1549,8 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 		return -1;
 	if (!testDecode(FALSE))
 		return -1;
-#if defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_H264_WEBCODECS)
+#if defined(WITH_APPLE_VIDEOTOOLBOX) || defined(WITH_H264_WEBCODECS) || \
+    defined(WITH_MEDIA_FOUNDATION)
 	if (!testDecode(TRUE))
 		return -1;
 #endif
@@ -1454,6 +1565,10 @@ int TestFreeRDPCodecH264(int argc, char* argv[])
 
 	if (!testDecodeAvc444(RDPGFX_CODECID_AVC444) || !testDecodeAvc444(RDPGFX_CODECID_AVC444v2))
 		return -1;
+#if defined(WITH_MEDIA_FOUNDATION)
+	if (!testDecodeUnderLoad())
+		return -1;
+#endif
 
 #if defined(WITH_MEDIA_FOUNDATION)
 	/* Windows ships the Media Foundation H.264 encoder, but not every edition: N editions
