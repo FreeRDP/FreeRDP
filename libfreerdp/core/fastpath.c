@@ -1132,6 +1132,24 @@ BOOL fastpath_send_multiple_input_pdu(rdpFastPath* fastpath, wStream* s, size_t 
 	if (iNumEvents > 15)
 		goto fail;
 
+	/* A dynamic channel that carries the input ([MS-RDPECI]) takes the same events, which then
+	 * do not go on the main channel; see freerdp_input_set_channel. */
+	{
+		const size_t start = 3 + fastpath_get_sec_bytes(rdp);
+		const size_t end = Stream_GetPosition(s);
+		BOOL sent = FALSE;
+		if ((end > start) && rdp->input)
+		{
+			const BOOL res = input_send_on_channel(rdp->input, Stream_Buffer(s) + start,
+			                                       end - start, iNumEvents, &sent);
+			if (sent)
+			{
+				rc = res;
+				goto fail;
+			}
+		}
+	}
+
 	{
 		size_t length = Stream_GetPosition(s);
 

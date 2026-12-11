@@ -63,6 +63,8 @@
 #include <freerdp/channels/ainput.h>
 #endif
 
+#include <freerdp/channels/rdpeci.h>
+
 #include <freerdp/channels/audin.h>
 #include <freerdp/channels/echo.h>
 
@@ -6760,6 +6762,10 @@ BOOL freerdp_client_load_addins(rdpChannels* channels, rdpSettings* settings)
 #endif
 #ifdef CHANNEL_VIDEO_CLIENT
 		{ FreeRDP_SupportVideoOptimized, VIDEO_CHANNEL_NAME, nullptr },
+#endif
+#ifdef CHANNEL_RDPECI_CLIENT
+		/* keyboard and mouse on a dynamic channel, which can move to a multitransport tunnel */
+		{ FreeRDP_SupportMultitransportUdp, RDPECI_CHANNEL_NAME, nullptr },
 #endif
 #ifdef CHANNEL_RDPEAR_CLIENT
 		{ FreeRDP_RemoteCredentialGuard, RDPEAR_CHANNEL_NAME, nullptr },

@@ -42,6 +42,11 @@ typedef struct
 	UINT16 lastX;
 	UINT16 lastY;
 	wLog* log;
+
+	/* The dynamic channel that carries the input, see freerdp_input_set_channel. Set under
+	 * channelLock; a send holds a reference of its own. */
+	CRITICAL_SECTION channelLock;
+	struct rdp_input_channel* channel;
 } rdp_input_internal;
 
 WINPR_ATTR_NODISCARD
@@ -66,6 +71,13 @@ FREERDP_LOCAL int input_process_events(rdpInput* input);
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL input_register_client_callbacks(rdpInput* input);
+
+/* Sends fast-path input events on the dynamic channel that carries the input, see
+ * freerdp_input_set_channel. *sent FALSE if there is none or it did not take them: they then go
+ * on the main channel. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL input_send_on_channel(rdpInput* input, const BYTE* events, size_t length,
+                                         size_t count, BOOL* sent);
 
 FREERDP_LOCAL void input_free(rdpInput* input);
 
