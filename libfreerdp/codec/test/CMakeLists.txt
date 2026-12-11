@@ -15,6 +15,7 @@ set(TESTS
     TestFreeRDPCodecPlanarBuffers.c
     TestFreeRDPCodecCopy.c
     TestFreeRDPCodecYuv.c
+    TestFreeRDPCodecYuvNV12.c
     TestFreeRDPCodecCursor.c
     TestFreeRDPCodecClear.c
     TestFreeRDPCodecInterleaved.c
