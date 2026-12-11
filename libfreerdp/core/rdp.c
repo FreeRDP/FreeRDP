@@ -488,6 +488,38 @@ fail:
 	return nullptr;
 }
 
+BOOL rdp_recv_disconnect_ultimatum(rdpRdp* rdp, int reason)
+{
+	WINPR_ASSERT(rdp);
+	rdpContext* context = rdp->context;
+	WINPR_ASSERT(context);
+	context->disconnectUltimatum = reason;
+
+	if (rdp->errorInfo == ERRINFO_SUCCESS)
+	{
+		/**
+		 * Some servers like Windows Server 2008 R2 do not send the error info pdu
+		 * when the user logs off like they should. Map DisconnectProviderUltimatum
+		 * to a ERRINFO_LOGOFF_BY_USER when the errinfo code is ERRINFO_SUCCESS.
+		 */
+		UINT32 errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
+		if (reason == Disconnect_Ultimatum_provider_initiated)
+			errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
+		else if (reason == Disconnect_Ultimatum_user_requested)
+			errorInfo = ERRINFO_LOGOFF_BY_USER;
+
+		if (!rdp_set_error_info(rdp, errorInfo))
+			return FALSE;
+	}
+
+	WLog_Print(rdp->log, WLOG_DEBUG, "DisconnectProviderUltimatum: reason: %d", reason);
+	utils_abort_connect(rdp);
+	TerminateEventArgs e = WINPR_C_ARRAY_INIT;
+	EventArgsInit(&e, "freerdp");
+	e.code = 0;
+	return PubSub_OnTerminate(rdp->pubSub, context, &e) >= 0;
+}
+
 BOOL rdp_set_error_info(rdpRdp* rdp, UINT32 errorInfo)
 {
 	BOOL rc = TRUE;
@@ -625,37 +657,9 @@ BOOL rdp_read_header(rdpRdp* rdp, wStream* s, UINT16* length, UINT16* channelId)
 	if (MCSPDU == DomainMCSPDU_DisconnectProviderUltimatum)
 	{
 		int reason = 0;
-		TerminateEventArgs e = WINPR_C_ARRAY_INIT;
-
 		if (!mcs_recv_disconnect_provider_ultimatum(rdp->mcs, s, &reason))
 			return FALSE;
-
-		rdpContext* context = rdp->context;
-		WINPR_ASSERT(context);
-		context->disconnectUltimatum = reason;
-
-		if (rdp->errorInfo == ERRINFO_SUCCESS)
-		{
-			/**
-			 * Some servers like Windows Server 2008 R2 do not send the error info pdu
-			 * when the user logs off like they should. Map DisconnectProviderUltimatum
-			 * to a ERRINFO_LOGOFF_BY_USER when the errinfo code is ERRINFO_SUCCESS.
-			 */
-			UINT32 errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
-			if (reason == Disconnect_Ultimatum_provider_initiated)
-				errorInfo = ERRINFO_RPC_INITIATED_DISCONNECT;
-			else if (reason == Disconnect_Ultimatum_user_requested)
-				errorInfo = ERRINFO_LOGOFF_BY_USER;
-
-			if (!rdp_set_error_info(rdp, errorInfo))
-				return FALSE;
-		}
-
-		WLog_Print(rdp->log, WLOG_DEBUG, "DisconnectProviderUltimatum: reason: %d", reason);
-		utils_abort_connect(rdp);
-		EventArgsInit(&e, "freerdp");
-		e.code = 0;
-		return PubSub_OnTerminate(rdp->pubSub, context, &e) >= 0;
+		return rdp_recv_disconnect_ultimatum(rdp, reason);
 	}
 
 	if (!Stream_CheckAndLogRequiredLengthWLog(rdp->log, s, 5))

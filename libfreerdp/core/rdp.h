@@ -355,6 +355,11 @@ WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL rdp_decrypt(rdpRdp* rdp, wStream* s, UIN
 
 FREERDP_LOCAL BOOL rdp_set_error_info(rdpRdp* rdp, UINT32 errorInfo);
 
+/** The server's Disconnect Provider Ultimatum, from the main channel or from conctrl (0x07):
+ *  keeps reason, maps it to an error info when the server sent none, and ends the connection. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdp_recv_disconnect_ultimatum(rdpRdp* rdp, int reason);
+
 WINPR_ATTR_NODISCARD FREERDP_LOCAL BOOL rdp_send_error_info(rdpRdp* rdp);
 
 void rdp_free_rc4_encrypt_keys(rdpRdp* rdp);

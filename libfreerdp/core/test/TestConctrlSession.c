@@ -103,6 +103,33 @@ static BOOL test_conctrl(rdpContext* context)
 	return TRUE;
 }
 
+/* conctrl 0x07 (Disconnect Provider Ultimatum) after Set Error Info 0x1C: the connection ends at
+ * once and keeps the idle reason. */
+static BOOL test_disconnect_ultimatum(rdpContext* context)
+{
+	rdpRdp* rdp = context->rdp;
+	const BYTE errorInfo[] = { 0x0b, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00 };
+	const BYTE ultimatum[] = { 0x07, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 };
+	if (freerdp_shall_disconnect_context(context) ||
+	    !conctrl_recv_bridged(rdp->conctrl, errorInfo, sizeof(errorInfo),
+	                          CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST, sizeof(errorInfo)) ||
+	    !conctrl_recv_bridged(rdp->conctrl, ultimatum, sizeof(ultimatum),
+	                          CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST, sizeof(ultimatum)))
+		return FALSE;
+	rdp_run_deferred(rdp);
+	if (!freerdp_shall_disconnect_context(context) || (rdp->errorInfo != 0x1C) ||
+	    (context->disconnectUltimatum != Disconnect_Ultimatum_provider_initiated))
+	{
+		(void)fprintf(stderr,
+		              "Disconnect Provider Ultimatum on conctrl: ended %d, 0x%08" PRIx32
+		              ", reason %d\n",
+		              freerdp_shall_disconnect_context(context), rdp->errorInfo,
+		              context->disconnectUltimatum);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* A released connection drops writes, and the session counts as active. */
 static BOOL test_release(rdpContext* context)
 {
@@ -174,6 +201,8 @@ int TestConctrlSession(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[
 	if (!test_conctrl(context))
 		goto out;
 	if (!test_release(context))
+		goto out;
+	if (!test_disconnect_ultimatum(context))
 		goto out;
 	rc = 0;
 

@@ -76,6 +76,7 @@ enum
 	CONCTRL_PDU_SHUTDOWN_MAIN_CHANNEL = 0x03,
 	CONCTRL_PDU_SHUTDOWN_MAIN_CHANNEL_RESPONSE = 0x04,
 	CONCTRL_PDU_HEARTBEAT = 0x06,
+	CONCTRL_PDU_DISCONNECT_ULTIMATUM = 0x07,
 	CONCTRL_PDU_SET_ERROR_INFO = 0x0b,
 	CONCTRL_PDU_LOGON_INFO = 0x10,
 	CONCTRL_PDU_AUTO_RECONNECT_COOKIE = 0x12,
@@ -438,6 +439,28 @@ static BOOL conctrl_recv_error_info(rdpConctrl* conctrl, wStream* s)
 	return rdp_set_error_info(conctrl->rdp, errorInfo);
 }
 
+/* The main channel's Disconnect Provider Ultimatum ([MS-RDPBCGR] 2.2.2.3), as conctrl carries it
+ * once the session runs on UDP: a u32 MCS reason, 1 (provider-initiated) after an idle limit.
+ * Windows App ends the connection at once ("Received disconnect provider request"); without
+ * this the host just goes silent and the session only ends on the RDP-UDP timeout, 22 s later.
+ * The reason for the user came before it, in Set Error Info (0x0b), and is kept. */
+WINPR_ATTR_NODISCARD
+static BOOL conctrl_recv_disconnect_ultimatum(rdpConctrl* conctrl, wStream* s)
+{
+	WINPR_ASSERT(conctrl);
+
+	if (!Stream_CheckAndLogRequiredLength(TAG, s, 4))
+		return FALSE;
+	const UINT32 reason = Stream_Get_UINT32(s);
+	WLog_INFO(TAG, "the host ends the session (Disconnect Provider Ultimatum, reason %" PRIu32 ")",
+	          reason);
+	/* the MCS reasons are 0 to 4; anything else is taken as the host's own decision */
+	const int mcsReason = (reason <= Disconnect_Ultimatum_channel_purged)
+	                          ? (int)reason
+	                          : Disconnect_Ultimatum_provider_initiated;
+	return rdp_recv_disconnect_ultimatum(conctrl->rdp, mcsReason);
+}
+
 /* ARC_SC_PRIVATE_PACKET ([MS-RDPBCGR] 2.2.4.2), which the main channel carries in the Save Session
  * Info PDU before the switch to UDP. Kept where an auto-reconnect looks for it, so a reconnect
  * resumes the session instead of signing in again. Its random bits are never logged. */
@@ -583,6 +606,8 @@ static BOOL conctrl_process(rdpConctrl* conctrl, wStream* s)
 			return TRUE;
 		case CONCTRL_PDU_SET_ERROR_INFO:
 			return conctrl_recv_error_info(conctrl, s);
+		case CONCTRL_PDU_DISCONNECT_ULTIMATUM:
+			return conctrl_recv_disconnect_ultimatum(conctrl, s);
 		case CONCTRL_PDU_AUTO_RECONNECT_COOKIE:
 			return conctrl_recv_auto_reconnect_cookie(conctrl, s);
 		case CONCTRL_PDU_LOGON_INFO:
