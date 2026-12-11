@@ -504,7 +504,8 @@ rdpMonitor SdlWindow::query(SDL_Window* window, SDL_DisplayID id, bool forceAsPr
 	                   forceAsPrimary);
 }
 
-/* Dummy windows report wrong sizes on Wayland and X11, use the display. */
+/* Dummy windows report wrong sizes on Wayland and X11. Windows display data does not
+ * depend on a placed window either, so use the display for these drivers. */
 static rdpMonitor queryDisplay(SDL_DisplayID id, bool forceAsPrimary)
 {
 	SDL_Rect r = {};
@@ -1004,7 +1005,7 @@ static SDL_Window* createDummy(SDL_DisplayID id)
 
 rdpMonitor SdlWindow::query(SDL_DisplayID id, bool forceAsPrimary)
 {
-	if (sdl::utils::isWaylandDriver() || sdl::utils::isX11Driver())
+	if (sdl::utils::isWaylandDriver() || sdl::utils::isX11Driver() || sdl::utils::isWindowsDriver())
 		return queryDisplay(id, forceAsPrimary);
 
 	std::unique_ptr<SDL_Window, void (*)(SDL_Window*)> window(createDummy(id), SDL_DestroyWindow);
