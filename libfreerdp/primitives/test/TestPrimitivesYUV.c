@@ -11,6 +11,8 @@
 
 #include <winpr/wlog.h>
 #include <winpr/crypto.h>
+#include <winpr/synch.h>
+#include <winpr/thread.h>
 #include <freerdp/primitives.h>
 #include <freerdp/utils/profiler.h>
 
@@ -1448,6 +1450,178 @@ fail:
 	return rc;
 }
 
+typedef struct
+{
+	primitives_t* prims;
+	HANDLE start;
+	BOOL use444;
+	const BYTE* yuv[3];
+	UINT32 yuvStep[3];
+	BYTE* dst;
+	UINT32 dstStep;
+	prim_size_t roi;
+	pstatus_t status;
+} concurrent_region;
+
+static pstatus_t convert_region(const concurrent_region* r)
+{
+	WINPR_ASSERT(r);
+	if (r->use444)
+		return r->prims->YUV444ToRGB_8u_P3AC4R(r->yuv, r->yuvStep, r->dst, r->dstStep,
+		                                       PIXEL_FORMAT_BGRX32, &r->roi);
+	return r->prims->YUV420ToRGB_8u_P3AC4R(r->yuv, r->yuvStep, r->dst, r->dstStep,
+	                                       PIXEL_FORMAT_BGRX32, &r->roi);
+}
+
+static DWORD WINAPI convert_region_thread(LPVOID arg)
+{
+	concurrent_region* r = arg;
+	WINPR_ASSERT(r);
+	(void)WaitForSingleObject(r->start, INFINITE);
+	r->status = convert_region(r);
+	return 0;
+}
+
+/* yuv.c converts a picture in tiles on a thread pool: regions side by side, at the same time.
+ * A conversion must leave every byte outside its region alone, those of the regions beside it
+ * included, so converting the regions all at once must give what converting them one after
+ * the other gives. */
+WINPR_ATTR_NODISCARD
+static BOOL compare_concurrent_regions(DWORD type, BOOL use444)
+{
+	enum
+	{
+		TILE = 64,
+		TILES = 4,
+		PASSES = 8
+	};
+	BOOL rc = FALSE;
+	const UINT32 width = TILE * TILES;
+	const UINT32 height = TILE;
+	const UINT32 shift = use444 ? 0 : 1;
+	const UINT32 yuvStep[3] = { width, width >> shift, width >> shift };
+	const UINT32 yuvRows[3] = { height, height >> shift, height >> shift };
+	const UINT32 dstStep = 4 * width;
+	const size_t dstSize = 1ull * dstStep * height;
+	BYTE* yuv[3] = WINPR_C_ARRAY_INIT;
+	BYTE* initial = nullptr;
+	BYTE* expected = nullptr;
+	BYTE* dst = nullptr;
+	HANDLE start = nullptr;
+	HANDLE threads[TILES] = WINPR_C_ARRAY_INIT;
+	concurrent_region regions[TILES] = WINPR_C_ARRAY_INIT;
+
+	primitives_t* prims = primitives_get_by_type(type);
+	if (!prims)
+	{
+		printf("primitives type %" PRIu32 " not supported, skipping\n", type);
+		return TRUE;
+	}
+
+	for (size_t x = 0; x < ARRAYSIZE(yuv); x++)
+	{
+		const size_t size = 1ull * yuvRows[x] * yuvStep[x];
+		yuv[x] = malloc(size);
+		if (!yuv[x] || (winpr_RAND(yuv[x], size) < 0))
+			goto fail;
+	}
+
+	initial = malloc(dstSize);
+	expected = malloc(dstSize);
+	dst = malloc(dstSize);
+	if (!initial || !expected || !dst || (winpr_RAND(initial, dstSize) < 0))
+		goto fail;
+
+	for (size_t x = 0; x < TILES; x++)
+	{
+		concurrent_region* r = &regions[x];
+		const size_t left = 1ull * x * TILE;
+		r->prims = prims;
+		r->use444 = use444;
+		r->yuv[0] = yuv[0] + left;
+		r->yuv[1] = yuv[1] + (left >> shift);
+		r->yuv[2] = yuv[2] + (left >> shift);
+		memcpy(r->yuvStep, yuvStep, sizeof(r->yuvStep));
+		r->dstStep = dstStep;
+		r->roi.width = TILE;
+		r->roi.height = TILE;
+	}
+
+	/* one region after the other */
+	memcpy(expected, initial, dstSize);
+	for (size_t x = 0; x < TILES; x++)
+	{
+		regions[x].dst = expected + 4ull * x * TILE;
+		if (convert_region(&regions[x]) != PRIMITIVES_SUCCESS)
+			goto fail;
+	}
+
+	start = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+	if (!start)
+		goto fail;
+
+	for (size_t pass = 0; pass < PASSES; pass++)
+	{
+		/* all at once */
+		BOOL created = TRUE;
+		memcpy(dst, initial, dstSize);
+		(void)ResetEvent(start);
+		for (size_t x = 0; x < TILES; x++)
+		{
+			regions[x].start = start;
+			regions[x].dst = dst + 4ull * x * TILE;
+			regions[x].status = -1;
+			threads[x] = CreateThread(nullptr, 0, convert_region_thread, &regions[x], 0, nullptr);
+			if (!threads[x])
+				created = FALSE;
+		}
+
+		(void)SetEvent(start);
+		for (size_t x = 0; x < TILES; x++)
+		{
+			if (!threads[x])
+				continue;
+			(void)WaitForSingleObject(threads[x], INFINITE);
+			(void)CloseHandle(threads[x]);
+			threads[x] = nullptr;
+		}
+
+		if (!created)
+			goto fail;
+
+		for (size_t x = 0; x < TILES; x++)
+		{
+			if (regions[x].status != PRIMITIVES_SUCCESS)
+				goto fail;
+		}
+
+		for (size_t x = 0; x < dstSize; x++)
+		{
+			if (dst[x] != expected[x])
+			{
+				printf("[%s] type %" PRIu32 ", %s, pass %" PRIuz ": byte %" PRIuz
+				       " of pixel %" PRIuz ",%" PRIuz " is 0x%02" PRIx8 ", not 0x%02" PRIx8 "\n",
+				       __func__, type, use444 ? "YUV444" : "YUV420", pass, x % 4, (x % dstStep) / 4,
+				       x / dstStep, dst[x], expected[x]);
+				goto fail;
+			}
+		}
+	}
+
+	rc = TRUE;
+fail:
+	printf("%s [type %" PRIu32 ", %s] finished with %s\n", __func__, type,
+	       use444 ? "YUV444" : "YUV420", rc ? "SUCCESS" : "FAILURE");
+	if (start)
+		(void)CloseHandle(start);
+	for (size_t x = 0; x < ARRAYSIZE(yuv); x++)
+		free(yuv[x]);
+	free(initial);
+	free(expected);
+	free(dst);
+	return rc;
+}
+
 /* Check the result of generic matches the optimized routine.
  *
  */
@@ -2058,6 +2232,8 @@ int TestPrimitivesYUV(int argc, char* argv[])
 		}
 
 		if (!compare_yuv420_to_rgb(roi, type))
+			goto end;
+		if (!compare_concurrent_regions(type, FALSE) || !compare_concurrent_regions(type, TRUE))
 			goto end;
 		if (!compare_rgb_to_yuv420(roi, type))
 			goto end;

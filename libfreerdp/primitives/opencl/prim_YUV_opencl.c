@@ -213,10 +213,14 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 		return FALSE;
 	}
 
-	/* Transfer result to host */
-	const size_t size = cl_plane_size(ctx->dstStep, 4ull * ctx->roi.width, ctx->roi.height);
-	ret = clEnqueueReadBuffer(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, 0, size, pDst, 0,
-	                          nullptr, nullptr);
+	/* Transfer the region's rows to the host and nothing between them: the device buffer holds
+	 * the bytes between them as they were when it was created, and other threads may have
+	 * written their own regions there since (yuv.c converts tiles side by side at once). */
+	const size_t origin[3] = { 0, 0, 0 };
+	const size_t region[3] = { 4ull * ctx->roi.width, ctx->roi.height, 1 };
+	ret =
+	    clEnqueueReadBufferRect(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, origin, origin, region,
+	                            ctx->dstStep, 0, ctx->dstStep, 0, pDst, 0, nullptr, nullptr);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to read back buffer");
