@@ -1028,7 +1028,7 @@ static BOOL input_skip(const rdpInput* input, WINPR_FORMAT_ARG const char* fmt, 
 	const BOOL suspended = freerdp_settings_get_bool(context->settings, FreeRDP_SuspendInput);
 	const BOOL connected = freerdp_is_active_state(context);
 	const BOOL skip = suspended || !connected;
-	const DWORD loglevel = WLOG_DEBUG;
+	const DWORD loglevel = WLOG_TRACE;
 
 	if (skip && WLog_IsLevelActive(in->log, loglevel))
 	{
