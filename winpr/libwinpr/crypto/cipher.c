@@ -682,7 +682,7 @@ BOOL winpr_Cipher_SetPadding(WINPR_CIPHER_CTX* ctx, BOOL enabled)
 	EVP_CIPHER_CTX_set_padding(ctx->ectx, enabled);
 #elif defined(WITH_MBEDTLS)
 	mbedtls_cipher_padding_t option = enabled ? MBEDTLS_PADDING_PKCS7 : MBEDTLS_PADDING_NONE;
-	if (mbedtls_cipher_set_padding_mode((mbedtls_cipher_context_t*)ctx, option) != 0)
+	if (mbedtls_cipher_set_padding_mode(ctx->mctx, option) != 0)
 		return FALSE;
 #else
 	return FALSE;
