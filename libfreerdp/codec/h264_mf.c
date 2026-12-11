@@ -152,6 +152,7 @@ typedef struct
 	BOOL nv12; /* decoder output is NV12 (interleaved chroma) instead of IYUV */
 	LONGLONG decSampleTime;
 	BOOL hevcAudSent; /* the last input ended with the access unit delimiter of the next frame */
+	BOOL pictureLate; /* a picture missed MF_PICTURE_TIMEOUT_MS, see mf_fetch_picture */
 
 	/* encoder state: the media types are set on the first frame and again on a size change */
 	BOOL encStreaming;
@@ -351,10 +352,13 @@ static HRESULT mf_process_output(H264_CONTEXT_MF* sys)
 	WINPR_ASSERT(sys->transform);
 
 	buffer.pSample = sys->outputSample;
-	const HRESULT hr =
-	    sys->transform->lpVtbl->ProcessOutput(sys->transform, 0, 1, &buffer, &status);
+	HRESULT hr = sys->transform->lpVtbl->ProcessOutput(sys->transform, 0, 1, &buffer, &status);
 	if (buffer.pEvents)
 		buffer.pEvents->lpVtbl->Release(buffer.pEvents);
+	/* success without a picture in the sample is no output either */
+	if (SUCCEEDED(hr) &&
+	    ((buffer.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE))
+		hr = MF_E_TRANSFORM_NEED_MORE_INPUT;
 	return hr;
 }
 
@@ -375,6 +379,26 @@ static size_t mf_hevc_aud_length(const BYTE* data, size_t length)
 	if ((sc == 0) || (length < sc + 3) || (((data[sc] >> 1) & 0x3F) != 35))
 		return 0;
 	return sc + 3;
+}
+
+/* How long mf_fetch_picture waits for the picture of an input, see there. */
+#define MF_PICTURE_TIMEOUT_MS 200
+
+/* @return whether the Annex B data holds a coded picture: a slice NAL, H.264 types 1 to 5 or
+ * HEVC types 0 to 31 */
+WINPR_ATTR_NODISCARD
+static BOOL mf_holds_picture(const BYTE* data, size_t length, BOOL hevc)
+{
+	for (size_t x = 0; x + 3 < length; x++)
+	{
+		if ((data[x] != 0) || (data[x + 1] != 0) || (data[x + 2] != 1))
+			continue;
+		const BYTE type = hevc ? ((data[x + 3] >> 1) & 0x3F) : (data[x + 3] & 0x1F);
+		if (hevc ? (type < 32) : ((type >= 1) && (type <= 5)))
+			return TRUE;
+		x += 3;
+	}
+	return FALSE;
 }
 
 /* The decoder announced a new output format: select an output type for it and size the planes.
@@ -533,6 +557,74 @@ fail:
 	return rc;
 }
 
+/* Fetches the decoder's output into h264's planes. @return 1 with a picture, 0 without, -1 on
+ * error.
+ *
+ * The decoder works on threads of its own, and ProcessOutput does not wait for them: asked
+ * while a picture is still being decoded, it answers MF_E_TRANSFORM_NEED_MORE_INPUT (seen under
+ * CPU load). That picture then came out of the next call, in place of the next one, and every
+ * later frame showed the picture before it. In low latency mode every picture comes out, so with
+ * wait set (the input held a picture), ask again until the picture with inputTime arrives;
+ * pictures of earlier inputs that become ready meanwhile are taken on the way. After
+ * MF_PICTURE_TIMEOUT_MS the decoder is not waited for any more until one of its pictures
+ * arrives in time again: the late one comes out with a later frame. A decoder that refused low
+ * latency mode (mf_init lets an HEVC one) and holds every picture back costs that one timeout. */
+WINPR_ATTR_NODISCARD
+static int mf_fetch_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, LONGLONG inputTime, BOOL wait)
+{
+	int rc = 0;
+	const UINT64 deadline = GetTickCount64() + MF_PICTURE_TIMEOUT_MS;
+
+	while (GetTickCount64() < deadline)
+	{
+		const HRESULT hr = mf_process_output(sys);
+
+		if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
+		{
+			/* the decoder still holds the picture, fetched next with the new output type */
+			if (FAILED(mf_stream_change(h264, sys)))
+				return -1;
+			continue;
+		}
+
+		if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
+		{
+			if (!wait)
+				return rc;
+			Sleep(1);
+			continue;
+		}
+
+		if (FAILED(hr))
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "ProcessOutput failure: 0x%08" PRIX32 "", hr);
+			return -1;
+		}
+
+		if (!mf_copy_picture(h264, sys))
+			return -1;
+		rc = 1;
+
+		LONGLONG pictureTime = 0;
+		if (FAILED(sys->outputSample->lpVtbl->GetSampleTime(sys->outputSample, &pictureTime)) ||
+		    (pictureTime >= inputTime))
+		{
+			/* the picture of this input: the decoder delivers in time */
+			sys->pictureLate = FALSE;
+			return rc;
+		}
+	}
+
+	if (wait)
+	{
+		WLog_Print(h264->log, WLOG_WARN,
+		           "no picture after %d ms, not waiting for the decoder until it is in time again",
+		           MF_PICTURE_TIMEOUT_MS);
+		sys->pictureLate = TRUE;
+	}
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RESTRICT pSrcData,
                          UINT32 SrcSize)
@@ -569,6 +661,12 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 			return -1;
 		appendLength = sizeof(sHevcAud);
 	}
+
+	/* some decoders (HEVC) want time stamps, RDP has none: count in 30 fps steps (100ns units).
+	 * A picture carries the time of the input its access unit started in, so an input without
+	 * a picture (parameter sets sent ahead of the frame) shares the time of the next input. */
+	const BOOL holdsPicture = mf_holds_picture(src, srcLength, h264->hevc);
+	const LONGLONG inputTime = sys->decSampleTime;
 
 	HRESULT hr = sys->MFCreateMemoryBuffer(srcLength + appendLength, &inputBuffer);
 
@@ -621,10 +719,10 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		goto error;
 	}
 
-	/* some decoders (HEVC) want time stamps, RDP has none: count in 30 fps steps (100ns units) */
-	(void)inputSample->lpVtbl->SetSampleTime(inputSample, sys->decSampleTime);
+	(void)inputSample->lpVtbl->SetSampleTime(inputSample, inputTime);
 	(void)inputSample->lpVtbl->SetSampleDuration(inputSample, 333333);
-	sys->decSampleTime += 333333;
+	if (holdsPicture)
+		sys->decSampleTime += 333333;
 
 	hr = sys->transform->lpVtbl->ProcessInput(sys->transform, 0, inputSample, 0);
 
@@ -643,27 +741,7 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		goto error;
 	}
 
-	hr = mf_process_output(sys);
-
-	if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
-	{
-		hr = mf_stream_change(h264, sys);
-		if (FAILED(hr))
-			goto error;
-
-		/* the decoder still holds the frame, fetch it with the new output type */
-		hr = mf_process_output(sys);
-	}
-
-	if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
-		rc = 0;
-	else if (FAILED(hr))
-	{
-		WLog_Print(h264->log, WLOG_ERROR, "ProcessOutput failure: 0x%08" PRIX32 "", hr);
-		goto error;
-	}
-	else if (mf_copy_picture(h264, sys))
-		rc = 1;
+	rc = mf_fetch_picture(h264, sys, inputTime, holdsPicture && !sys->pictureLate);
 
 error:
 	if (inputSample)
