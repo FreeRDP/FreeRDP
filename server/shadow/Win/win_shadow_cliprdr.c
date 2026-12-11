@@ -22,6 +22,7 @@
 #include <winpr/assert.h>
 
 #include "win_shadow_cliprdr.h"
+#include "win_shadow_cliprdr_range.h"
 
 #if defined(CHANNEL_CLIPRDR_SERVER)
 
@@ -905,16 +906,20 @@ static UINT srv_client_file_contents_request(CliprdrServerContext* ctx,
 		}
 		else if (req->dwFlags & FILECONTENTS_RANGE)
 		{
-			HANDLE f = CreateFileW(cf->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-			                       nullptr, OPEN_EXISTING, 0, nullptr);
+			const UINT64 pos = ((UINT64)req->nPositionHigh << 32) | req->nPositionLow;
+			const UINT32 want = win_shadow_clip_range_length(cf->size, pos, req->cbRequested);
+			HANDLE f = INVALID_HANDLE_VALUE;
+			if (want > 0)
+				f = CreateFileW(cf->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+				                OPEN_EXISTING, 0, nullptr);
 			if (f != INVALID_HANDLE_VALUE)
 			{
 				LARGE_INTEGER off;
-				off.QuadPart = ((LONGLONG)req->nPositionHigh << 32) | req->nPositionLow;
-				SetFilePointerEx(f, off, nullptr, FILE_BEGIN);
-				buf = (BYTE*)malloc(req->cbRequested);
+				off.QuadPart = (LONGLONG)pos;
+				if (SetFilePointerEx(f, off, nullptr, FILE_BEGIN))
+					buf = (BYTE*)malloc(want);
 				DWORD rd = 0;
-				if (buf && ReadFile(f, buf, req->cbRequested, &rd, nullptr) && rd)
+				if (buf && ReadFile(f, buf, want, &rd, nullptr) && rd)
 				{
 					resp.common.msgFlags = CB_RESPONSE_OK;
 					resp.common.dataLen = rd;
