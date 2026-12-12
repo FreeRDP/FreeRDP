@@ -382,6 +382,9 @@ class SdlRailWindow
 	SDL_Rect _tileKept = { 0, 0, 0, 0 }; /* local size and server size last reported for a tile */
 	bool _resizeAnchorRight = false;  /* anchor stale frame to the right edge (left-side resize) */
 	bool _resizeAnchorBottom = false; /* anchor stale frame to the bottom edge (top-side resize) */
+	/* Size last asked of SDL, and a size the compositor gave that is not reported yet. */
+	SDL_Point _askedPoints = { 0, 0 };
+	SDL_Point _unseenPixels = { 0, 0 };
 	/* Timeout deadline for anchored frames during resize completion. */
 	uint64_t _awaitingFrameUntil = 0;
 	/* Deadline for the server's post-restore rect; 0 when none is awaited. */
