@@ -2183,6 +2183,26 @@ end:
 void tls_print_new_certificate_warn(rdpCertificateStore* store, const char* hostname, UINT16 port,
                                     const char* type, const char* fingerprint)
 {
+	/* nothing is stored for this server yet (a first connection, or a cleared store): a new
+	 * certificate, not a changed one; that warning is tls_print_certificate_error()'s */
+	char* path = freerdp_certificate_store_get_cert_path(store, hostname, port);
+
+	WLog_WARN(TAG, "No certificate is stored for %s:%" PRIu16 " yet: a first connection to it?",
+	          hostname, port);
+	WLog_WARN(TAG, "The fingerprint of the certificate the server sent is %s", fingerprint);
+	WLog_WARN(TAG, "Check it with the server's owner; once accepted, it is stored in %s",
+	          path ? path : "the certificate store");
+	WLog_WARN(TAG, "The check for a new certificate: %s",
+	          (type && (type[0] != '\0')) ? type : "ask the user");
+
+	free(path);
+}
+
+void tls_print_certificate_error(rdpCertificateStore* store,
+                                 WINPR_ATTR_UNUSED rdpCertificateData* stored_data,
+                                 const char* hostname, UINT16 port, const char* fingerprint)
+{
+	/* a certificate is stored for this server and the one it sent now differs */
 	char* path = freerdp_certificate_store_get_cert_path(store, hostname, port);
 
 	WLog_ERR(TAG, "The host key for %s:%" PRIu16 " has changed", hostname, port);
@@ -2192,27 +2212,6 @@ void tls_print_new_certificate_warn(rdpCertificateStore* store, const char* host
 	WLog_ERR(TAG, "IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!");
 	WLog_ERR(TAG, "Someone could be eavesdropping on you right now (man-in-the-middle attack)!");
 	WLog_ERR(TAG, "It is also possible that a host key has just been changed.");
-	WLog_ERR(TAG, "The fingerprint for the host key sent by the remote host is %s", fingerprint);
-	WLog_ERR(TAG, "Please contact your system administrator.");
-	WLog_ERR(TAG, "Add correct host key in %s to get rid of this message.", path);
-	WLog_ERR(TAG, "Host key for %s has changed and you have requested %s checking.", hostname,
-	         type);
-	WLog_ERR(TAG, "Host key verification failed.");
-
-	free(path);
-}
-
-void tls_print_certificate_error(rdpCertificateStore* store,
-                                 WINPR_ATTR_UNUSED rdpCertificateData* stored_data,
-                                 const char* hostname, UINT16 port, const char* fingerprint)
-{
-	char* path = freerdp_certificate_store_get_cert_path(store, hostname, port);
-
-	WLog_ERR(TAG, "New host key for %s:%" PRIu16, hostname, port);
-	WLog_ERR(TAG, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
-	WLog_ERR(TAG, "@    WARNING: NEW HOST IDENTIFICATION!     @");
-	WLog_ERR(TAG, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
-
 	WLog_ERR(TAG, "The fingerprint for the host key sent by the remote host is %s", fingerprint);
 	WLog_ERR(TAG, "Please contact your system administrator.");
 	WLog_ERR(TAG, "Add correct host key in %s to get rid of this message.", path);
