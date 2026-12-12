@@ -400,6 +400,7 @@ class SdlRailWindow
 	SDL_Point _requestedRel = { 0, 0 };
 	/* Caller holds _gfxLock. */
 	[[nodiscard]] SDL_Point sizeInPoints(const SDL_Point& pixels);
+	[[nodiscard]] float pixelDensity() const;
 	float _density = 1.0f;   /* pixels per point when the size was last applied */
 	SDL_Point _sizePixels{}; /* the size we applied, in server pixels ... */
 	SDL_Point _sizePoints{}; /* ... and in points */
