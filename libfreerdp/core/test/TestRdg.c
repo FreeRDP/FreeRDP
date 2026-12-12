@@ -884,6 +884,63 @@ fail:
 	return rc;
 }
 
+static BOOL test_channel_response_udp_cookie(void)
+{
+	BOOL rc = FALSE;
+	SimGateway* gw = sim_gateway_new(TRUE, FALSE);
+	CHECK(gw);
+
+	const BYTE cookie[] = {
+		0xDE, 0xAD, 0xBE, 0xEF, 0x10, 0x20, 0x30, 0x40, 0x55, 0x66, 0x77, 0x88
+	};
+	const UINT16 udpPort = 3391;
+
+	/* First reopen: server returns channelId + udpPort + authnCookie */
+	CHECK(add_reply(add_step(gw, CLOSE_CHANNEL), CLOSE_RESPONSE, 0));
+	GatewayStep* createStep = add_step(gw, CHANNEL_CREATE);
+	CHECK(createStep);
+	{
+		const size_t total = 8u + 8u + 4u + 2u + 2u + sizeof(cookie);
+		CHECK(total <= sizeof(createStep->reply));
+		wStream buffer = WINPR_C_ARRAY_INIT;
+		wStream* s = Stream_StaticInit(&buffer, createStep->reply, total);
+		CHECK(s);
+		Stream_Write_UINT16(s, CHANNEL_RESPONSE);
+		Stream_Write_UINT16(s, 0);
+		Stream_Write_UINT32(s, (UINT32)total);
+		Stream_Write_UINT32(s, 0);    /* S_OK */
+		Stream_Write_UINT16(s, 0x07); /* CHANNELID | AUTHNCOOKIE | UDPPORT */
+		Stream_Write_UINT16(s, 0);    /* reserved */
+		Stream_Write_UINT32(s, 42);   /* channelId */
+		Stream_Write_UINT16(s, udpPort);
+		Stream_Write_UINT16(s, (UINT16)sizeof(cookie));
+		Stream_Write(s, cookie, sizeof(cookie));
+		createStep->length = total;
+	}
+
+	CHECK(gateway_reopen_for_redirect(gw->gateway, "target.example", 3389, 1000));
+	CHECK(gw->rdg->udpPort == udpPort);
+	CHECK(gw->rdg->udpAuthnCookie != nullptr);
+	CHECK(gw->rdg->udpAuthnCookieLength == sizeof(cookie));
+	CHECK(memcmp(gw->rdg->udpAuthnCookie, cookie, sizeof(cookie)) == 0);
+
+	/* Second reopen without UDP fields must clear the old cookie/port */
+	BIO* front = gateway_get_front_bio_and_take_ownership(gw->gateway);
+	CHECK(front);
+	CHECK(sim_gateway_detach(gw, front));
+	CHECK(add_reply(add_step(gw, CLOSE_CHANNEL), CLOSE_RESPONSE, 0));
+	CHECK(add_reply(add_step(gw, CHANNEL_CREATE), CHANNEL_RESPONSE, 0));
+	CHECK(gateway_reopen_for_redirect(gw->gateway, "target2.example", 3389, 1000));
+	CHECK(gw->rdg->udpPort == 0);
+	CHECK(gw->rdg->udpAuthnCookie == nullptr);
+	CHECK(gw->rdg->udpAuthnCookieLength == 0);
+
+	rc = TRUE;
+fail:
+	sim_gateway_free(gw);
+	return rc;
+}
+
 static int run_all(void)
 {
 	if (!test_reuse_always_enabled())
@@ -893,6 +950,8 @@ static int run_all(void)
 	if (!test_redirect_other_gateway())
 		return -1;
 	if (!test_websocket_closing())
+		return -1;
+	if (!test_channel_response_udp_cookie())
 		return -1;
 	return test_cases();
 }

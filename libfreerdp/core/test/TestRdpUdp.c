@@ -2711,6 +2711,101 @@ fail:
 
 /* ---------------------------------------------------------------------------------------- */
 
+/* [MS-RDPEUDP] 2.2.2.7 / [RFC4340] 11.4.2: version 1/2 ACK vectors run descending from
+ * snSourceAck (newest) down to ackVectorStart (oldest). Verify both encoding of a receive gap
+ * and decoding of a peer ACK vector with a missing sequence. */
+static BOOL v1_ack_vector_is_descending_from_source_ack(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	BYTE wire[256] = WINPR_C_ARRAY_INIT;
+	CHECK(ctx_connect_v2(&ctx));
+	g_serverTime = GetTickCount64() * 1000000ULL;
+	rdpudp_set_clock(ctx.udp, server_clock, nullptr);
+	/* Drain the initial handshake ACK */
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	/* Receive 0x1001, drop 0x1002, receive 0x1003 and 0x1004 */
+	CHECK(inject_v1_data(&ctx, 0x1001, (const BYTE*)"a", 1));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+	CHECK(inject_v1_data(&ctx, 0x1003, (const BYTE*)"c", 1));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+	CHECK(inject_v1_data(&ctx, 0x1004, (const BYTE*)"d", 1));
+
+	const size_t len = server_recv(&ctx, wire, sizeof(wire), 200);
+	CHECK(len >= 16);
+	{
+		wStream sbuf = WINPR_C_ARRAY_INIT;
+		wStream* s = Stream_StaticConstInit(&sbuf, wire, len);
+		CHECK(Stream_Get_UINT32_BE(s) == 0x1004u); /* snSourceAck */
+		(void)Stream_Get_UINT16_BE(s);
+		const UINT16 flags = Stream_Get_UINT16_BE(s);
+		CHECK((flags & FLAG_ACK) != 0);
+		CHECK(Stream_Get_UINT16_BE(s) == 3u); /* uAckVectorSize */
+		/* Descending from 0x1004: [0x1004..0x1003 RECEIVED (0x01)],
+		 * [0x1002 NOT_YET_RECEIVED (0xC0)], [0x1001 RECEIVED (0x00)] */
+		CHECK(Stream_Get_UINT8(s) == 0x01u);
+		CHECK(Stream_Get_UINT8(s) == 0xC0u);
+		CHECK(Stream_Get_UINT8(s) == 0x00u);
+	}
+
+	/* Verify decoding: send 3 client packets (seq0, seq0+1, seq0+2) and ACK seq0 & seq0+2 while
+	 * marking seq0+1 as NOT_YET_RECEIVED in descending order from seq0+2. */
+	const UINT32 seq0 = rdpudp_get_initial_sequence(ctx.udp) + 1u;
+	CHECK(rdpudp_send(ctx.udp, (const BYTE*)"1", 1));
+	CHECK(rdpudp_send(ctx.udp, (const BYTE*)"2", 1));
+	CHECK(rdpudp_send(ctx.udp, (const BYTE*)"3", 1));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	BYTE ackPkt[16] = WINPR_C_ARRAY_INIT;
+	wStream abuf = WINPR_C_ARRAY_INIT;
+	wStream* as = Stream_StaticInit(&abuf, ackPkt, sizeof(ackPkt));
+	Stream_Write_UINT32_BE(as, seq0 + 2u); /* snSourceAck */
+	Stream_Write_UINT16_BE(as, 64);        /* uReceiveWindowSize */
+	Stream_Write_UINT16_BE(as, FLAG_ACK);
+	Stream_Write_UINT16_BE(as, 3); /* uAckVectorSize */
+	Stream_Write_UINT8(as, 0x00);  /* seq0+2 RECEIVED */
+	Stream_Write_UINT8(as, 0xC0);  /* seq0+1 NOT_YET_RECEIVED */
+	Stream_Write_UINT8(as, 0x00);  /* seq0   RECEIVED */
+	Stream_Zero(as, 3);            /* pad (2 + 3) to DWORD boundary */
+	CHECK(rdpudp_receive(ctx.udp, ackPkt, Stream_GetPosition(as)));
+
+	/* Advance past v2 RTO (500 ms): only seq0+1 should be retransmitted */
+	g_serverTime += 600ULL * 1000000ULL;
+	CHECK(rdpudp_check(ctx.udp));
+	const size_t rlen = server_recv(&ctx, wire, sizeof(wire), 200);
+	CHECK(rlen >= 20);
+	{
+		wStream sbuf = WINPR_C_ARRAY_INIT;
+		wStream* s = Stream_StaticConstInit(&sbuf, wire, rlen);
+		Stream_Seek(s, 6);
+		const UINT16 flags = Stream_Get_UINT16_BE(s);
+		CHECK((flags & FLAG_DATA) != 0);
+		if (flags & FLAG_ACK)
+		{
+			const UINT16 vecSize = Stream_Get_UINT16_BE(s);
+			const size_t pad = (4u - ((2u + vecSize) % 4u)) % 4u;
+			Stream_Seek(s, vecSize + pad);
+		}
+		if (flags & 0x0100u) /* RDPUDP_FLAG_ACK_OF_ACKS */
+			Stream_Seek(s, 4);
+		(void)Stream_Get_UINT32_BE(s); /* snCoded */
+		const UINT32 snSourceStart = Stream_Get_UINT32_BE(s);
+		CHECK(snSourceStart == seq0 + 1u);
+	}
+	/* No other packet should have been retransmitted */
+	CHECK(server_recv(&ctx, wire, sizeof(wire), 0) == 0);
+
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
 typedef struct
 {
 	const char* name;
@@ -2728,6 +2823,7 @@ static const TestCase cases[] = {
 	  chunks_behind_a_gap_are_bounded_in_total_bytes },
 	{ "v2_chunks_behind_a_gap_are_bounded_in_total_bytes",
 	  v2_chunks_behind_a_gap_are_bounded_in_total_bytes },
+	{ "v1_ack_vector_is_descending_from_source_ack", v1_ack_vector_is_descending_from_source_ack },
 	{ "ack_of_acks_advances_the_window_without_touching_the_stream",
 	  ack_of_acks_advances_the_window_without_touching_the_stream },
 	{ "ack_of_acks_on_its_own_is_answered", ack_of_acks_on_its_own_is_answered },
