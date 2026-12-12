@@ -252,6 +252,7 @@ void SdlRailWindow::releaseWindow()
 		return;
 	WLog_DBG(TAG, "release id=0x%08" PRIx32 " %s%s", static_cast<uint32_t>(_id), role(),
 	         _deleted ? "" : " (SDL parent gone, re-created on next pass)");
+	_probe.reset();
 	_win.reset();
 	_appIdDirty = !_appId.empty();
 	/* Back to the "never created" state: create() + first frame + map run again. */
@@ -516,6 +517,27 @@ bool SdlRailWindow::takeUnconfirmedReport(SDL_Rect& rect)
 	rect = _reported.back();
 	_reported.clear();
 	return true;
+}
+
+SDL_DisplayID SdlRailWindow::display(bool* changed) const
+{
+	const SDL_DisplayID display = sdl_wayland_probe_display(_probe.get(), changed);
+	if (!_win || (changed && !*changed))
+		return 0;
+	return (display != 0) ? display : SDL_GetDisplayForWindow(_win->window());
+}
+
+/* Wayland: SDL names the last output the window entered, its resize band included. */
+void SdlRailWindow::placeProbe()
+{
+	if (!_win || _isPopup || railPlatformCaps().supportsWindowPositions)
+		return;
+	SDL_Point size{};
+	if (!SDL_GetWindowSize(_win->window(), &size.x, &size.y))
+		return;
+	if (!_probe)
+		_probe.reset(sdl_wayland_probe_create(_win->window()));
+	sdl_wayland_probe_place(_probe.get(), size.x / 2, size.y / 2);
 }
 
 void SdlRailWindow::noteDisplayChange()
@@ -1634,6 +1656,8 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 {
 	if (!reconcile(parent, parentRect))
 		return false;
+	/* A subsurface position is applied with the next commit of the window. */
+	placeProbe();
 
 	auto ok = false;
 	auto legacy = false;

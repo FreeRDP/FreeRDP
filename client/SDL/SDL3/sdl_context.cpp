@@ -177,6 +177,7 @@ int SdlContext::join()
 
 void SdlContext::cleanup()
 {
+	_rail.cleanup();
 	std::unique_lock lock(_critical);
 	_windows.clear();
 	_dialog.destroy();
@@ -1529,6 +1530,9 @@ bool SdlContext::handleEvent(const SDL_DisplayEvent& ev)
 	if (ev.type == SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED)
 		_rail.noteUsableBoundsChanged(ev.displayID);
 #endif
+
+	if ((ev.type == SDL_EVENT_DISPLAY_ADDED) || (ev.type == SDL_EVENT_DISPLAY_REMOVED))
+		_rail.noteDisplaysChanged();
 
 	switch (ev.type)
 	{

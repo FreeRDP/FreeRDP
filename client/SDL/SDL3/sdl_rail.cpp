@@ -56,6 +56,30 @@ SdlRail::~SdlRail()
 	railPlatformSetNativeLoopHandler({});
 }
 
+void SdlRail::cleanup()
+{
+	std::unique_lock lock(_windowsLock);
+	std::vector<std::pair<size_t, SdlRailWindow*>> release;
+	const auto add = [&release](SdlRailWindow& win)
+	{
+		if (!win.window())
+			return;
+		size_t depth = 0;
+		for (SDL_Window* p = SDL_GetWindowParent(win.window()); p; p = SDL_GetWindowParent(p))
+			depth++;
+		release.emplace_back(depth, &win);
+	};
+	for (auto& [wid, win] : _windows)
+		add(win);
+	for (auto& [wid, win] : _deadWindows)
+		add(win);
+	/* SDL destroys child windows with their parent: deepest child first. */
+	std::sort(release.begin(), release.end(),
+	          [](const auto& a, const auto& b) { return a.first > b.first; });
+	for (auto& [depth, win] : release)
+		win->releaseWindow();
+}
+
 SdlRail* SdlRail::get(rdpContext* context)
 {
 	auto sdl = get_context(context);
@@ -1366,11 +1390,34 @@ void SdlRail::handleDisplayChanged(SDL_WindowID id, SDL_DisplayID display)
 	appWindow->noteDisplayChange();
 }
 
+void SdlRail::noteDisplaysChanged()
+{
+	if (railPlatformCaps().supportsWindowPositions)
+		return;
+	std::unique_lock lock(_windowsLock);
+	for (auto& [wid, win] : _windows)
+	{
+		if (!win.isPopup() && win.window())
+			win.noteDisplayChange();
+	}
+	if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
+		WLog_WARN(TAG, "sdl_push_user_event failed");
+}
+
 void SdlRail::followDisplay(SdlRailWindow* appWindow, bool now)
 {
+	bool changed = false;
+	const SDL_DisplayID content = appWindow->display(&changed);
+	if (changed)
+	{
+		WLog_DBG(TAG, "content of id=0x%08" PRIx32 " on display %" PRIu32 " (window: %" PRIu32 ")",
+		         static_cast<uint32_t>(appWindow->id()), content,
+		         SDL_GetDisplayForWindow(appWindow->window()));
+		appWindow->noteDisplayChange();
+	}
 	if (!appWindow->takeDisplayChange(now))
 		return;
-	const SDL_DisplayID display = SDL_GetDisplayForWindow(appWindow->window());
+	const SDL_DisplayID display = appWindow->display();
 	if (display == 0)
 		return;
 	/* The end of the server move loop would undo it. */
@@ -1484,9 +1531,8 @@ void SdlRail::clampIntoDesktop(const SdlRailWindow& appWindow, int& x, int& y, i
 	SDL_Rect area = { origin.x, origin.y, dw, dh };
 	/* Wayland: keep the window on its monitor if it fits. */
 	SDL_Rect mon{};
-	if (!railPlatformCaps().supportsWindowPositions &&
-	    monitorRect(SDL_GetDisplayForWindow(appWindow.window()), mon) && (s.w <= mon.w) &&
-	    (s.h <= mon.h))
+	if (!railPlatformCaps().supportsWindowPositions && monitorRect(appWindow.display(), mon) &&
+	    (s.w <= mon.w) && (s.h <= mon.h))
 		area = mon;
 	x += std::clamp(s.x, area.x, area.x + std::max(0, area.w - s.w)) - s.x;
 	y += std::clamp(s.y, area.y, area.y + std::max(0, area.h - s.h)) - s.y;
