@@ -222,7 +222,7 @@ void SdlRailWindow::adoptLocalGeometry(const SDL_Rect& rect)
 		armDeadline(_reportCheckAt, kReportConfirmMs);
 	}
 	_windowRect = rect;
-	_geometryDirty = false;
+	_geometryDirty = _sizeAroundContent;
 	/* A resize drag ends here; the server surface still has the pre-drag size. */
 	_awaitingFrameUntil =
 	    (_localMoveActive && _localMoveIsResize) ? (SDL_GetTicks() + kAwaitServerFrameMs) : 0;
@@ -724,11 +724,20 @@ static SDL_Rect stripInsets(const SDL_Rect& r, const SDL_Rect& i)
 	return { r.x + i.x, r.y + i.y, r.w - i.x - i.w, r.h - i.y - i.h };
 }
 
+/* A new window has its final pixel density this long after it was shown. */
+static constexpr Uint64 kDensitySettleMs = 1000;
+
+static int toPixels(int points, float density)
+{
+	return static_cast<int>(std::lroundf(static_cast<float>(points) * density));
+}
+
 /* Caller holds _gfxLock. */
 SDL_Point SdlRailWindow::sizeInPoints(const SDL_Point& pixels)
 {
 	_density = windowDensity(_win->window());
 	_sizePixels = pixels;
+	_sizeBand = { _appliedInsets.x + _appliedInsets.w, _appliedInsets.y + _appliedInsets.h };
 	_sizePoints = { std::max(1, toPoints(pixels.x, _density)),
 		            std::max(1, toPoints(pixels.y, _density)) };
 	_densityChanged = false;
@@ -745,13 +754,47 @@ SDL_Point SdlRailWindow::localSize()
 		return {};
 	const bool sameW = (points.x == _sizePoints.x);
 	const bool sameH = (points.y == _sizePoints.y);
-	if (sameW && sameH && (std::fabs(windowDensity(_win->window()) - _density) > 0.001f))
+	const float density = windowDensity(_win->window());
+	/* The compositor tells the scale of a new window only after it is shown. */
+	const bool settled =
+	    _userDragged || ((_shownAt != 0) && (SDL_GetTicks() - _shownAt >= kDensitySettleMs));
+	const bool changed = std::fabs(density - _density) > 0.001f;
+	/* The band is not part of the server's window and is not scaled. */
+	const int bandW = _appliedInsets.x + _appliedInsets.w;
+	const int bandH = _appliedInsets.y + _appliedInsets.h;
+	if (changed && settled && !_serverScales && !_isPopup)
 	{
+		/* Moved to a monitor with another scale: the compositor keeps the size in points, the
+		 * size in pixels is new. Setting the old pixel size again would change the size in
+		 * points, and with it the monitor the compositor picks the scale from. */
+		const float ratio = density / _density;
+		const auto scaled = [ratio](int value)
+		{ return static_cast<int>(std::lroundf(static_cast<float>(value) * ratio)); };
+		const int oldW = sameW ? _sizePixels.x : toPixels(points.x, _density);
+		const int oldH = sameH ? _sizePixels.y : toPixels(points.y, _density);
+		_sizePixels.x = scaled(oldW - _sizeBand.x) + bandW;
+		_sizePixels.y = scaled(oldH - _sizeBand.y) + bandH;
+		/* The band has another width in points now: the window is sized again around the
+		 * content once the new size is adopted. */
+		if ((bandW != _sizeBand.x) || (bandH != _sizeBand.y))
+			_sizeAroundContent = true;
+		_sizeBand = { bandW, bandH };
+		_sizePoints = points;
+		_density = density;
+		return _sizePixels;
+	}
+	if (changed && sameW && sameH)
+	{
+		/* The density a new window was sized with was a guess: apply the size again. */
 		_densityChanged = true;
 		_geometryDirty = true;
 	}
 	/* A side we set keeps the size we set: rounding to points loses up to a pixel. */
-	return { sameW ? _sizePixels.x : pixels.x, sameH ? _sizePixels.y : pixels.y };
+	if (sameW)
+		pixels.x = _sizePixels.x - _sizeBand.x + bandW;
+	if (sameH)
+		pixels.y = _sizePixels.y - _sizeBand.y + bandH;
+	return pixels;
 }
 
 bool SdlRailWindow::takeDensityChange()
@@ -1043,6 +1086,8 @@ bool SdlRailWindow::create(SDL_Window* parent, const SDL_Rect& parentRect)
 	}
 	_win->resizeable(styleResizable());
 	{
+		_shownAt = 0;
+		_userDragged = false;
 		const SDL_Point points = sizeInPoints({ vis.w, vis.h });
 		SDL_Point current{};
 		if (SDL_GetWindowSize(_win->window(), &current.x, &current.y) &&
@@ -1306,6 +1351,7 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 			}
 		}
 		_geometryDirty = false;
+		_sizeAroundContent = false;
 		/* Echo filtering is only tracked for top-level app windows. */
 		_geomApplyPending = applied && !_isPopup;
 	}
@@ -1371,6 +1417,8 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				          static_cast<uint32_t>(_id), SDL_GetError());
 		}
 		SDL_ShowWindow(_win->window());
+		if (_shownAt == 0)
+			_shownAt = SDL_GetTicks();
 	}
 	return true;
 }
@@ -1635,6 +1683,8 @@ bool SdlRailWindow::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		_mapped = true;
 		WLog_DBG(TAG, "map id=0x%08" PRIx32 " %s", static_cast<uint32_t>(_id), role());
 		SDL_ShowWindow(_win->window());
+		if (_shownAt == 0)
+			_shownAt = SDL_GetTicks();
 		/* Reassert target position after show to override stale events. */
 		if (_isPopup && parent)
 		{

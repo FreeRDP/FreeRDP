@@ -666,10 +666,12 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 	_deadWindows.clear();
 
 	bool tileMaximized = false;
+	const bool serverScales = serverScalesMonitors();
 	/* App windows first so popup parents exist before their popups. */
 	for (auto& it : _windows)
 	{
 		auto& win = it.second;
+		win.setServerScales(serverScales);
 		if (win.isPopup())
 			continue;
 		/* Parent owned dialogs to owner. */
@@ -1318,6 +1320,8 @@ SDL_Window* SdlRail::beginLocalMove(uint32_t windowId, uint16_t moveType)
 	WLog_DBG(TAG, "local move start id=0x%08" PRIx32 " driver=%s type=%" PRIu16 " %s", windowId,
 	         SDL_GetCurrentVideoDriver(), moveType, isMove ? "move" : "resize");
 	const bool started = railPlatformBeginDrag(appWindow->window(), moveType);
+	if (started)
+		appWindow->noteUserDrag();
 	/* Latch and drive the local frame; a Wayland move needs neither (the compositor owns it). */
 	if (started && (!compositor || !isMove))
 	{
@@ -1395,6 +1399,27 @@ bool SdlRail::monitorRect(SDL_DisplayID display, SDL_Rect& rect) const
 			rect = { mon->x, mon->y, mon->width, mon->height };
 			return true;
 		}
+	}
+	return false;
+}
+
+bool SdlRail::serverScalesMonitors() const
+{
+	const auto* settings = _context->common()->context.settings;
+	if (!freerdp_settings_get_bool(settings, FreeRDP_HasMonitorAttributes))
+		return false;
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	UINT32 scale = 0;
+	for (UINT32 x = 0; x < count; x++)
+	{
+		const auto* mon = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
+		if (!mon)
+			continue;
+		if (scale == 0)
+			scale = mon->attributes.desktopScaleFactor;
+		else if (scale != mon->attributes.desktopScaleFactor)
+			return true;
 	}
 	return false;
 }
