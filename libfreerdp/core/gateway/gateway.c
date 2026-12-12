@@ -189,17 +189,19 @@ static BOOL gateway_rdg_reopen_for_redirect(void* backend, WINPR_ATTR_UNUSED con
 	return rdg_reopen_channel(backend);
 }
 
-static const rdpGatewayOps gateway_rdg_ops = { GATEWAY_TYPE_RDG,
-                                               gateway_rdg_new,
-                                               gateway_rdg_free,
-                                               gateway_rdg_connect,
-                                               gateway_rdg_take_front_bio,
-                                               gateway_rdg_get_event_handles,
-                                               gateway_rdg_get_udp_info,
-                                               nullptr,
-                                               gateway_rdg_redirect_settings_eligible,
-                                               gateway_rdg_detach_for_redirect,
-                                               gateway_rdg_reopen_for_redirect };
+static const rdpGatewayOps gateway_rdg_ops = {
+	GATEWAY_TYPE_RDG,
+	gateway_rdg_new,
+	gateway_rdg_free,
+	gateway_rdg_connect,
+	gateway_rdg_take_front_bio,
+	gateway_rdg_get_event_handles,
+	gateway_rdg_get_udp_info,
+	nullptr,
+	gateway_rdg_redirect_settings_eligible,
+	gateway_rdg_detach_for_redirect,
+	gateway_rdg_reopen_for_redirect,
+};
 
 /* --- TSG (RPC) --- */
 

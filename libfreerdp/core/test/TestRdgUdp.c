@@ -211,10 +211,10 @@ static BOOL generate_self_signed_cert(X509** outCert, EVP_PKEY** outKey, BYTE** 
 	X509_NAME* name = X509_NAME_new();
 	if (!name)
 		goto fail;
-	const BOOL nameOk =
-	    (X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"gw.test.local",
-		                            -1, -1, 0) == 1) &&
-	    (X509_set_subject_name(x509, name) == 1) && (X509_set_issuer_name(x509, name) == 1);
+	const unsigned char cn[] = "gw.test.local";
+	BOOL nameOk = X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, cn, -1, -1, 0) == 1;
+	nameOk = nameOk && (X509_set_subject_name(x509, name) == 1);
+	nameOk = nameOk && (X509_set_issuer_name(x509, name) == 1);
 	X509_NAME_free(name);
 	if (!nameOk)
 		goto fail;

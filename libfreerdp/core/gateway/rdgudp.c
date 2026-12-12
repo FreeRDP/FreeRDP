@@ -443,9 +443,9 @@ static BOOL rdgudp_send_connect_fragments(rdpRdgUdp* rdgudp)
 	Stream_Write(req, rdgudp->authnCookie, cookieLen);
 	Stream_SealLength(req);
 
+	const size_t maxFrag = RDGUDP_MAX_CONNECT_REQ_FRAGMENT_SIZE;
 	const UINT16 fragmentCount =
-	    WINPR_ASSERTING_INT_CAST(UINT16, (reqLen + RDGUDP_MAX_CONNECT_REQ_FRAGMENT_SIZE - 1u) /
-		                                     RDGUDP_MAX_CONNECT_REQ_FRAGMENT_SIZE);
+	    WINPR_ASSERTING_INT_CAST(UINT16, (reqLen + maxFrag - 1u) / maxFrag);
 	const size_t maxUdpPacketSize = RDGUDP_INITIAL_MTU - RDGUDP_LAYER_2_OVERHEAD;
 	const BYTE* reqData = Stream_ConstBuffer(req);
 
@@ -454,7 +454,7 @@ static BOOL rdgudp_send_connect_fragments(rdpRdgUdp* rdgudp)
 	for (UINT16 fragId = 0; fragId < fragmentCount; fragId++)
 	{
 		const size_t remaining = reqLen - offset;
-		const UINT16 fragLen = (UINT16)MIN(remaining, (size_t)RDGUDP_MAX_CONNECT_REQ_FRAGMENT_SIZE);
+		const UINT16 fragLen = (UINT16)MIN(remaining, maxFrag);
 		const UINT16 pktLen = (UINT16)(RDGUDP_FRAGMENT_HDR_LEN + fragLen);
 		size_t wireLen = RDGUDP_HEADER_LEN + pktLen;
 
