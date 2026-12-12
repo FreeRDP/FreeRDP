@@ -1029,7 +1029,7 @@ static BOOL kerberos_rd_tgt_req(WinPrAsn1Decoder* dec, char** target)
 		rc = kerberos_rd_tgt_req_tag2(&dec2, buf, len);
 		if (rc)
 		{
-			const size_t res = WinPrAsn1DecReadContextualTag(dec, &tag, dec);
+			const size_t res = WinPrAsn1DecReadContextualTag(dec, &tag, &dec2);
 			if (res == 0)
 				checkForTag3 = FALSE;
 		}
