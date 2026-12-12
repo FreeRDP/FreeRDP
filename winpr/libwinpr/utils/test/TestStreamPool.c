@@ -2,6 +2,9 @@
 #include <winpr/crt.h>
 #include <winpr/stream.h>
 #include <winpr/collections.h>
+#include <winpr/synch.h>
+#include <winpr/sysinfo.h>
+#include <winpr/thread.h>
 
 #define BUFFER_SIZE 16384
 
@@ -51,6 +54,96 @@ out:
 	StreamPool_Free(pool);
 	free(backing);
 	return success;
+}
+
+/* One pool, used from several threads at once, as a dynamic channel's is (the channel thread
+ * takes and returns, the main loop returns what it sent, the virtual channel thread takes what
+ * it received). Two threads take bursts and return them, so the arrays grow and shrink; two take
+ * and return one at a time. Nothing of the pool may be read outside its lock: a check of
+ * "in use <= capacity" read before the lock saw the capacity before a burst grew it and the count
+ * after (#14568: sdl-freerdp aborted on ((pool->uSize <= pool->uCapacity)) during a session). */
+#define STRESS_THREADS 4
+#define STRESS_MS 3000
+#define STRESS_BURST_MAX 256
+
+typedef struct
+{
+	wStreamPool* pool;
+	size_t id;
+	UINT64 ops;
+	BOOL failed;
+} StressArg;
+
+static DWORD WINAPI stress_thread(LPVOID arg)
+{
+	StressArg* a = arg;
+	wStream* held[STRESS_BURST_MAX] = WINPR_C_ARRAY_INIT;
+	UINT32 seed = (UINT32)(a->id * 2654435761u + 1u);
+	const UINT64 end = GetTickCount64() + STRESS_MS;
+	while (GetTickCount64() < end)
+	{
+		seed = seed * 1103515245u + 12345u;
+		const size_t n = (a->id < 2) ? (1 + (seed >> 16) % STRESS_BURST_MAX) : 1;
+		for (size_t x = 0; x < n; x++)
+		{
+			held[x] = StreamPool_Take(a->pool, 64 + (x % 4) * 512);
+			if (!held[x])
+			{
+				a->failed = TRUE;
+				return 1;
+			}
+			Stream_Write_UINT8(held[x], (BYTE)x);
+		}
+		for (size_t x = 0; x < n; x++)
+		{
+			/* half by the stream's reference count, half straight back to the pool */
+			if (x % 2)
+				Stream_Release(held[n - 1 - x]);
+			else
+				StreamPool_Return(a->pool, held[n - 1 - x]);
+			held[n - 1 - x] = nullptr;
+		}
+		a->ops += 2 * n;
+	}
+	return 0;
+}
+
+static BOOL test_threads(void)
+{
+	wStreamPool* pool = StreamPool_New(TRUE, 64);
+	if (!pool)
+		return FALSE;
+	StressArg args[STRESS_THREADS] = WINPR_C_ARRAY_INIT;
+	HANDLE threads[STRESS_THREADS] = WINPR_C_ARRAY_INIT;
+	BOOL ok = TRUE;
+	for (size_t x = 0; x < STRESS_THREADS; x++)
+	{
+		args[x].pool = pool;
+		args[x].id = x;
+		threads[x] = CreateThread(nullptr, 0, stress_thread, &args[x], 0, nullptr);
+		if (!threads[x])
+			ok = FALSE;
+	}
+	UINT64 ops = 0;
+	for (size_t x = 0; x < STRESS_THREADS; x++)
+	{
+		if (!threads[x])
+			continue;
+		(void)WaitForSingleObject(threads[x], INFINITE);
+		(void)CloseHandle(threads[x]);
+		ok = ok && !args[x].failed;
+		ops += args[x].ops;
+	}
+	if (StreamPool_UsedCount(pool) != 0)
+	{
+		(void)fprintf(stderr, "threads: %" PRIuz " streams still in use\n",
+		              StreamPool_UsedCount(pool));
+		ok = FALSE;
+	}
+	printf("threads: %d threads, %" PRIu64 " takes and returns in %d ms\n", STRESS_THREADS, ops,
+	       STRESS_MS);
+	StreamPool_Free(pool);
+	return ok;
 }
 
 int TestStreamPool(int argc, char* argv[])
@@ -127,6 +220,9 @@ int TestStreamPool(int argc, char* argv[])
 	StreamPool_Free(pool);
 
 	if (!TestStreamPool_StaticShrink())
+		return 1;
+
+	if (!test_threads())
 		return 1;
 
 	return 0;
