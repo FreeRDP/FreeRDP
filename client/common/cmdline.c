@@ -4911,15 +4911,13 @@ static BOOL parse_gateway_options(rdpSettings* settings, const COMMAND_LINE_ARGU
 				allowHttpOpts = FALSE;
 			}
 
-			if (option_equals(argval, "udp"))
+			if (option_equals(argval, "udp") || option_starts_with("udp:", argval))
 			{
-				if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayUdpTransport, TRUE))
+				const PARSE_ON_OFF_RESULT bval = parse_on_off_option(argval);
+				if (bval == PARSE_FAIL)
 					goto fail;
-				validOption = TRUE;
-			}
-			else if (option_equals(argval, "no-udp"))
-			{
-				if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayUdpTransport, FALSE))
+				if (!freerdp_settings_set_bool(settings, FreeRDP_GatewayUdpTransport,
+				                               bval != PARSE_OFF))
 					goto fail;
 				validOption = TRUE;
 			}

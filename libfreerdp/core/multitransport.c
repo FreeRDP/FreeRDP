@@ -399,7 +399,7 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 		if (!freerdp_settings_get_bool(settings, FreeRDP_GatewayUdpTransport))
 		{
 			WLog_INFO(TAG,
-			          "declining UDP, gateway UDP transport is disabled (/gateway:...,no-udp)");
+			          "declining UDP, gateway UDP transport is disabled (/gateway:...,udp:off)");
 			return multitransport_decline(multi, reqId);
 		}
 		if (!transport_get_gateway_udp_info(rdp->transport, &gatewayUdp))
