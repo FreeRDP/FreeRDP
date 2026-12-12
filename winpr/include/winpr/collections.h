@@ -951,6 +951,11 @@ extern "C"
 
 	typedef void (*pEventHandler)(void* context, const wEventArgs* e);
 
+	/** @brief Typed event handler invoker callback
+	 *  @since version 3.35.0
+	 */
+	typedef void (*pEventInvoker)(pEventHandler handler, void* context, const wEventArgs* e);
+
 #ifdef __cplusplus
 #define WINPR_EVENT_CAST(t, val) reinterpret_cast<t>(val)
 #else
@@ -983,18 +988,41 @@ extern "C"
 		return PubSub_OnEvent(pubSub, #name, context, &e->e);                              \
 	}
 
-#define DEFINE_EVENT_SUBSCRIBE(name)                               \
-	WINPR_ATTR_NODISCARD static inline int PubSub_Subscribe##name( \
-	    wPubSub* pubSub, p##name##EventHandler EventHandler)       \
-	{                                                              \
-		return PubSub_Subscribe(pubSub, #name, EventHandler);      \
+#define DEFINE_EVENT_SUBSCRIBE(name)                                                 \
+	static inline void PubSub_Invoke##name(pEventHandler handler, void* context,     \
+	                                       const wEventArgs* e)                      \
+	{                                                                                \
+		WINPR_PRAGMA_DIAG_PUSH                                                       \
+		WINPR_PRAGMA_DIAG_IGNORED_CAST_FUNCTION_TYPE                                 \
+		p##name##EventHandler fn = WINPR_EVENT_CAST(p##name##EventHandler, handler); \
+		WINPR_PRAGMA_DIAG_POP                                                        \
+		if (fn)                                                                      \
+		{                                                                            \
+			WINPR_PRAGMA_DIAG_PUSH                                                   \
+			WINPR_PRAGMA_DIAG_IGNORED_CAST_ALIGN                                     \
+			fn(context, WINPR_EVENT_CAST(const name##EventArgs*, e));                \
+			WINPR_PRAGMA_DIAG_POP                                                    \
+		}                                                                            \
+	}                                                                                \
+	WINPR_ATTR_NODISCARD static inline int PubSub_Subscribe##name(                   \
+	    wPubSub* pubSub, p##name##EventHandler EventHandler)                         \
+	{                                                                                \
+		WINPR_PRAGMA_DIAG_PUSH                                                       \
+		WINPR_PRAGMA_DIAG_IGNORED_CAST_FUNCTION_TYPE                                 \
+		pEventHandler fn = WINPR_EVENT_CAST(pEventHandler, EventHandler);            \
+		WINPR_PRAGMA_DIAG_POP                                                        \
+		return PubSub_SubscribeEx(pubSub, #name, fn, PubSub_Invoke##name);           \
 	}
 
 #define DEFINE_EVENT_UNSUBSCRIBE(name)                                             \
 	static inline int PubSub_Unsubscribe##name(wPubSub* pubSub,                    \
 	                                           p##name##EventHandler EventHandler) \
 	{                                                                              \
-		return PubSub_Unsubscribe(pubSub, #name, EventHandler);                    \
+		WINPR_PRAGMA_DIAG_PUSH                                                     \
+		WINPR_PRAGMA_DIAG_IGNORED_CAST_FUNCTION_TYPE                               \
+		pEventHandler fn = WINPR_EVENT_CAST(pEventHandler, EventHandler);          \
+		WINPR_PRAGMA_DIAG_POP                                                      \
+		return PubSub_Unsubscribe(pubSub, #name, fn);                              \
 	}
 
 #define DEFINE_EVENT_BEGIN(name) \
@@ -1033,6 +1061,18 @@ extern "C"
 
 	WINPR_ATTR_NODISCARD
 	WINPR_API int PubSub_Subscribe(wPubSub* pubSub, const char* EventName, ...);
+
+	/** @brief Subscribe an event handler with an optional typed invoker
+	 *  @param pubSub A pointer to the pubSub instance
+	 *  @param EventName The event name to subscribe to
+	 *  @param EventHandler The event handler function pointer
+	 *  @param Invoker Optional typed invoker callback, or \b nullptr for \ref pEventHandler
+	 *  @return \b 0 on success, \b -1 on error
+	 *  @since version 3.35.0
+	 */
+	WINPR_ATTR_NODISCARD
+	WINPR_API int PubSub_SubscribeEx(wPubSub* pubSub, const char* EventName,
+	                                 pEventHandler EventHandler, pEventInvoker Invoker);
 
 	WINPR_API int PubSub_Unsubscribe(wPubSub* pubSub, const char* EventName, ...);
 
