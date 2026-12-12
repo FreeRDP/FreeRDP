@@ -2545,7 +2545,7 @@ bool SdlContext::rendererFrame(Uint64 id, const BYTE* data, UINT32 width, UINT32
 			try
 			{
 				auto& ptr = r.pixels.at(offset);
-				std::ignore = r.pixels.at(end);
+				std::ignore = r.pixels.at(end - 1);
 				memcpy(&ptr, &data[dataoffset], row);
 			}
 			catch (std::out_of_range& ex)
