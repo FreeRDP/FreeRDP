@@ -2183,7 +2183,20 @@ bool SdlContext::redraw(bool suppress) const
 
 	auto gdi = context()->gdi;
 	WINPR_ASSERT(gdi);
-	return gdi_send_suppress_output(gdi, suppress);
+	/* the connection being made again (an iPhone app back from the background, its connection
+	 * gone meanwhile): nothing to tell, the new connection starts with the screen on; the
+	 * drawing goes by the window's state */
+	if (freerdp_get_state(context()) < CONNECTION_STATE_ACTIVE)
+	{
+		gdi->suppressOutput = suppress;
+		return true;
+	}
+	/* only a hint to save the link: a connection that cannot take it is the connection loop's
+	 * to reconnect or end, never this window event's */
+	if (!gdi_send_suppress_output(gdi, suppress))
+		WLog_Print(_log, WLOG_WARN, "the server could not be told to %s the screen's updates",
+		           suppress ? "stop" : "resume");
+	return true;
 }
 
 void SdlContext::setConnected(bool val)
