@@ -2086,14 +2086,20 @@ BOOL pf_channel_rdpdr_server_handle(pServerContext* ps, UINT16 channelId, const 
 			break;
 		case STATE_SERVER_CHANNEL_RUNNING:
 #if defined(WITH_PROXY_EMULATE_SMARTCARD)
-			if (!pf_channel_smartcard_client_emulate(pc) ||
-			    !filter_smartcard_device_list_announce_request(rdpdr, s))
+		{
+			BOOL rc = FALSE;
+			pClientContext* pc = proxy_data_get_client_context(ps->pdata);
+			const BOOL emu = pf_channel_smartcard_client_emulate(pc);
+			proxy_data_return_client_context(ps->pdata, pc);
+			if (!emu || !filter_smartcard_device_list_announce_request(rdpdr, s))
 			{
-				if (!pf_channel_rdpdr_client_pass_message(ps, pc, channelId, channel_name, s))
-					return FALSE;
+				rc = pf_channel_rdpdr_client_pass_message(ps, channelId, channel_name, s);
 			}
 			else
-				return pf_channel_smartcard_server_handle(ps, s);
+				rc = pf_channel_smartcard_server_handle(ps, s);
+
+			return rc;
+		}
 #else
 			if (!pf_channel_rdpdr_client_pass_message(ps, channelId, channel_name, s))
 				return FALSE;
