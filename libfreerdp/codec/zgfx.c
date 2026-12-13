@@ -418,12 +418,14 @@ int zgfx_decompress(ZGFX_CONTEXT* zgfx, const BYTE* pSrcData, UINT32 SrcSize, BY
 	wStream* stream = Stream_New((BYTE*)pSrcData, SrcSize);
 
 	WINPR_ASSERT(zgfx);
-	WINPR_ASSERT(stream);
 	WINPR_ASSERT(ppDstData);
 	WINPR_ASSERT(pDstSize);
 
 	*ppDstData = NULL;
 	*pDstSize = 0;
+
+	if (!stream)
+		return -1;
 
 	if (Stream_GetRemainingLength(stream) < 1)
 		goto fail;
