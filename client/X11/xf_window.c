@@ -1469,6 +1469,19 @@ void xf_ClearWindowVisibilityRects(xfContext* xfc, xfAppWindow* appWindow)
 #endif
 }
 
+static void xf_AppWindowCopyPixmapArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y,
+                                       int width, int height)
+{
+	if ((appWindow->pixmap == 0) || (appWindow->gc == nullptr) || (x < 0) || (y < 0) ||
+	    (width <= 0) || (height <= 0))
+		return;
+
+	LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle, appWindow->gc,
+	                   x, y, WINPR_ASSERTING_INT_CAST(uint32_t, width),
+	                   WINPR_ASSERTING_INT_CAST(uint32_t, height), x, y);
+	LogDynAndXFlush(xfc->log, xfc->display);
+}
+
 BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, int width,
                          int height)
 {
@@ -1487,18 +1500,12 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 	if (appWindow->surfaceId < UINT16_MAX)
 	{
 		/* need a full window update */
-		if (appWindow->is_mapped && appWindow->surfaceStale)
-			return TRUE;
-		/* The pixmap holds what xf_AppUpdateWindowFromSurface() painted last. */
-		else if (!appWindow->surfaceStale && (appWindow->pixmap != 0) &&
-		         (appWindow->gc != nullptr) && (x >= 0) && (y >= 0) && (width > 0) && (height > 0))
-		{
-			LogDynAndXCopyArea(xfc->log, xfc->display, appWindow->pixmap, appWindow->handle,
-			                   appWindow->gc, x, y, WINPR_ASSERTING_INT_CAST(uint32_t, width),
-			                   WINPR_ASSERTING_INT_CAST(uint32_t, height), x, y);
-			LogDynAndXFlush(xfc->log, xfc->display);
-		}
-		return FALSE;
+		const BOOL redraw = appWindow->is_mapped && appWindow->surfaceStale;
+		/* The pixmap holds what xf_AppUpdateWindowFromSurface() painted last. Keep showing
+		 * that frame while the full repaint is pending instead of leaving the area empty. */
+		if (!appWindow->surfaceStale || appWindow->pixmapHasFrame)
+			xf_AppWindowCopyPixmapArea(xfc, appWindow, x, y, width, height);
+		return redraw;
 	}
 
 	/*
@@ -1510,7 +1517,13 @@ BOOL xf_UpdateWindowArea(xfContext* xfc, xfAppWindow* appWindow, int x, int y, i
 	 */
 	const rdpGdi* gdi = xfc->common.context.gdi;
 	if (gdi && gdi->gfx)
+	{
+		/* No surface is mapped (any more). A window that showed a frame keeps it until the
+		 * server maps a new surface, a new window stays empty. */
+		if (appWindow->pixmapHasFrame)
+			xf_AppWindowCopyPixmapArea(xfc, appWindow, x, y, width, height);
 		return FALSE;
+	}
 
 	ax = x + appWindow->windowOffsetX;
 	ay = y + appWindow->windowOffsetY;
@@ -1774,6 +1787,11 @@ UINT xf_AppUpdateWindowFromSurface(xfContext* xfc, gdiGfxSurface* surface, BOOL 
 		                   WINPR_ASSERTING_INT_CAST(uint32_t, h), dstX, dstY);
 	}
 
+	/* The whole window has been painted from the surface, the pixmap holds a frame that can be
+	 * shown until the next one, see xf_UpdateWindowArea(). */
+	if (rects == &fullRect)
+		appWindow->pixmapHasFrame = TRUE;
+
 	rc = CHANNEL_RC_OK;
 fail:
 	/* The invalid region has been painted, reset it like xf_OutputUpdate does for
@@ -1833,18 +1851,39 @@ BOOL xf_AppWindowResize(xfContext* xfc, xfAppWindow* appWindow)
 	    (appWindow->pixmapHeight == height))
 		return TRUE;
 
-	if (appWindow->pixmap != 0)
-		LogDynAndXFreePixmap(xfc->log, xfc->display, appWindow->pixmap);
-
+	const Pixmap oldPixmap = appWindow->pixmap;
 	WINPR_ASSERT(xfc->depth != 0);
 	appWindow->pixmap = LogDynAndXCreatePixmap(xfc->log, xfc->display, xfc->drawable, width, height,
 	                                           WINPR_ASSERTING_INT_CAST(uint32_t, xfc->depth));
+
+	/* A new pixmap has undefined content, start it transparent like the window background. */
+	const BOOL cleared = (appWindow->pixmap != 0) && (appWindow->gc != nullptr);
+	if (cleared)
+	{
+		LogDynAndXSetForeground(xfc->log, xfc->display, appWindow->gc, 0);
+		LogDynAndXFillRectangle(xfc->log, xfc->display, appWindow->pixmap, appWindow->gc, 0, 0,
+		                        width, height);
+	}
+
+	if (oldPixmap != 0)
+	{
+		/* Keep the last frame until the surface is painted in the new size. The window has
+		 * NorthWest bit gravity, the X server keeps the same area on screen. */
+		if (appWindow->pixmapHasFrame && cleared)
+			LogDynAndXCopyArea(xfc->log, xfc->display, oldPixmap, appWindow->pixmap, appWindow->gc,
+			                   0, 0, MIN(appWindow->pixmapWidth, width),
+			                   MIN(appWindow->pixmapHeight, height), 0, 0);
+		else
+			appWindow->pixmapHasFrame = FALSE;
+		LogDynAndXFreePixmap(xfc->log, xfc->display, oldPixmap);
+	}
+
 	appWindow->pixmapWidth = width;
 	appWindow->pixmapHeight = height;
 	xf_AppWindowDestroyImage(appWindow);
 
-	/* The new pixmap has undefined content, the next paint from the surface has to cover the
-	 * whole window. */
+	/* The new pixmap does not hold a frame in the new size, the next paint from the surface has
+	 * to cover the whole window. */
 	if (appWindow->surfaceId < UINT16_MAX)
 		appWindow->surfaceStale = TRUE;
 

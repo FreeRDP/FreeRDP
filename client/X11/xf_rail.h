@@ -116,6 +116,9 @@ struct xf_app_window
 	/* Surface updates were skipped while the X window was unmapped, the next
 	 * paint has to cover the whole window. */
 	BOOL surfaceStale;
+	/* The pixmap holds a frame painted from a GFX surface. It is shown until the next frame
+	 * can be painted, also while surfaceStale is set or no surface is mapped. */
+	BOOL pixmapHasFrame;
 	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
 	UINT64 lastWndSizeUpdate;
 

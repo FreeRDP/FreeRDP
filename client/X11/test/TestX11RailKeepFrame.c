@@ -225,6 +225,7 @@ int main(int argc, char** argv)
 	 * window never got one: opaque junk shows if anything is painted from its pixmap. */
 	XSetForeground(display, app.gc, new_window ? JUNK : FRAME);
 	XFillRectangle(display, app.pixmap, app.gc, 0, 0, W0, H0);
+	app.pixmapHasFrame = !new_window && !surface_paint;
 	XMapWindow(display, app.handle);
 	pump(&context, &app);
 	if (!exposes || !app.is_mapped)
