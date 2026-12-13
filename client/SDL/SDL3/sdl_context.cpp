@@ -1528,6 +1528,18 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 				return false;
 			updateWindowInfo();
 			break;
+		case SDL_EVENT_WINDOW_RESTORED:
+			/* SDL draws nothing into a hidden window on iOS and Android (an app in the
+			 * background), the repaint of a resize it got meanwhile included: its picture from
+			 * the client's own copy at once, the server's next frames follow */
+			if (isConnected())
+			{
+				if (!window->fill())
+					return false;
+				if (!drawToWindow(*window))
+					return false;
+			}
+			break;
 		case SDL_EVENT_WINDOW_MOVED:
 		{
 			auto r = window->rect();
