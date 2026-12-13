@@ -48,3 +48,28 @@ foreach(
   endif()
   set_tests_properties(TestX11RailGfxExpose-${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
 endforeach()
+
+add_executable(TestX11RailKeepFrame TestX11RailKeepFrame.c)
+target_link_libraries(TestX11RailKeepFrame PRIVATE xfreerdp-client)
+foreach(
+  mode
+  resize-grow
+  resize-expose
+  stale-expose
+  surface-unmapped
+  remap
+  remap-clean
+  remap-no-surface
+  new-window
+  surface-paint
+)
+  if(XVFB_RUN_EXECUTABLE)
+    add_test(NAME TestX11RailKeepFrame-${mode}
+             COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 320x240x24 -nolisten tcp"
+                     $<TARGET_FILE:TestX11RailKeepFrame> ${mode}
+    )
+  else()
+    add_test(NAME TestX11RailKeepFrame-${mode} COMMAND TestX11RailKeepFrame ${mode})
+  endif()
+  set_tests_properties(TestX11RailKeepFrame-${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
+endforeach()
