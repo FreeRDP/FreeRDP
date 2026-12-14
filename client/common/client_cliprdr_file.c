@@ -158,6 +158,7 @@ typedef struct
 	char* name;
 	FILE* fp;
 	INT64 size;
+	BOOL is_directory;
 	CliprdrFileContext* context;
 } CliprdrLocalFile;
 
@@ -2041,7 +2042,7 @@ static CliprdrLocalFile* file_info_for_request(CliprdrFileContext* file, UINT32 
 static CliprdrLocalFile* file_for_request(CliprdrFileContext* file, UINT32 lockId, UINT32 listIndex)
 {
 	CliprdrLocalFile* f = file_info_for_request(file, lockId, listIndex);
-	if (f)
+	if (f && !f->is_directory)
 	{
 		if (!f->fp)
 		{
@@ -2107,6 +2108,15 @@ static UINT cliprdr_file_context_server_file_size_request(
 	    file_for_request(file, fileContentsRequest->clipDataId, fileContentsRequest->listIndex);
 	if (!rfile)
 		res = cliprdr_file_context_send_file_contents_failure(file, fileContentsRequest);
+	else if (rfile->is_directory)
+	{
+		/* Directories have no contents; answer a zero size instead of
+		 * trying to open one as a file. */
+		const INT64 size = 0;
+		rfile->size = size;
+		res = cliprdr_file_context_send_contents_response(file, fileContentsRequest, &size,
+		                                                  sizeof(size));
+	}
 	else
 	{
 		if (_fseeki64(rfile->fp, 0, SEEK_END) < 0)
@@ -2143,6 +2153,16 @@ static UINT cliprdr_file_context_server_file_range_request(
 	    file_for_request(file, fileContentsRequest->clipDataId, fileContentsRequest->listIndex);
 	if (!rfile)
 		goto fail;
+
+	if (rfile->is_directory)
+	{
+		/* Directories have no contents; answer an empty successful response
+		 * instead of failing the request. */
+		const UINT rc =
+		    cliprdr_file_context_send_contents_response(file, fileContentsRequest, nullptr, 0);
+		HashTable_Unlock(file->local_streams);
+		return rc;
+	}
 
 	if (_fseeki64(rfile->fp, WINPR_ASSERTING_INT_CAST(int64_t, offset), SEEK_SET) < 0)
 		goto fail;
@@ -2949,7 +2969,7 @@ static BOOL is_directory(const char* path)
 		return FALSE;
 
 	HANDLE hFile = CreateFileW(wpath, 0, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-	                           FILE_ATTRIBUTE_NORMAL, nullptr);
+	                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 	free(wpath);
 
 	if (hFile == INVALID_HANDLE_VALUE)
@@ -2982,6 +3002,7 @@ static BOOL add_directory(CliprdrLocalStream* stream, const char* path)
 		return FALSE;
 
 	BOOL rc = FALSE;
+	BOOL isdir = FALSE;
 	char* next = nullptr;
 
 	WCHAR dotbuffer[6] = WINPR_C_ARRAY_INIT;
@@ -3006,7 +3027,9 @@ static BOOL add_directory(CliprdrLocalStream* stream, const char* path)
 
 		if (!append_entry(stream, next))
 			goto fail;
-		if (is_directory(next))
+		isdir = is_directory(next);
+		stream->files[stream->count - 1].is_directory = isdir;
+		if (isdir)
 		{
 			if (!add_directory(stream, next))
 				goto fail;
@@ -3040,6 +3063,7 @@ static BOOL cliprdr_local_stream_update(CliprdrLocalStream* stream, const char* 
 
 	char* dname = nullptr;
 	char* saveptr = nullptr;
+	BOOL isdir = FALSE;
 	char* ptr = strtok_s(copy, "\r\n", &saveptr);
 	while (ptr)
 	{
@@ -3066,7 +3090,9 @@ static BOOL cliprdr_local_stream_update(CliprdrLocalStream* stream, const char* 
 		if (!append_entry(stream, dname))
 			goto fail;
 
-		if (is_directory(dname))
+		isdir = is_directory(dname);
+		stream->files[stream->count - 1].is_directory = isdir;
+		if (isdir)
 		{
 			const BOOL res = add_directory(stream, dname);
 			if (!res)
