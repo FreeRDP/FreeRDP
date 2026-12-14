@@ -2528,11 +2528,6 @@ fail:
 	return rc;
 }
 
-/**
- * Instantiate new RDP module.
- * @return new RDP module
- */
-
 typedef struct
 {
 	rdp_deferred_fn fn;
