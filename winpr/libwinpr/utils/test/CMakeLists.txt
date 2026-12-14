@@ -34,6 +34,10 @@ set(${MODULE_PREFIX}_TESTS
     TestCom.c
 )
 
+if(WINPR_UTILS_IMAGE_DIBv5 AND BUILD_TESTING_INTERNAL)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestDIBv5.c)
+endif()
+
 if(WITH_WINPR_JSON)
   list(APPEND ${MODULE_PREFIX}_TESTS TestCommandLineToCommaSeparatedValues.c TestJson.c)
 endif()

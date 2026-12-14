@@ -196,6 +196,10 @@ if(ANDROID)
   endif()
 endif()
 
+if(WINPR_UTILS_IMAGE_DIBv5)
+  list(APPEND SRCS dibv5.h dibv5.c)
+endif()
+
 if(WINPR_HAVE_CORKSCREW)
   list(APPEND SRCS corkscrew/debug.c corkscrew/debug.h)
 endif()
