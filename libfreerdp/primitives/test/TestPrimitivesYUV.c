@@ -2239,7 +2239,7 @@ static BOOL compare_nv12_to_rgb_one(primitives_t* prims, const nv12_test_picture
 {
 	BOOL rc = FALSE;
 	const size_t bpp = FreeRDPGetBytesPerPixel(format);
-	if ((roi.width == 0) || (bpp > UINT32_MAX / roi.width - 16))
+	if ((roi.width == 0) || (bpp == 0) || (bpp > UINT32_MAX / roi.width - 16))
 		return FALSE;
 
 	const UINT32 dstStep = WINPR_ASSERTING_INT_CAST(UINT32, roi.width * bpp + 16);
