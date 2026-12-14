@@ -532,6 +532,137 @@ static size_t mf_hevc_aud_length(const BYTE* data, size_t length)
 	return sc + 3;
 }
 
+/* The decoder announced a new output format: select an output type for it and size the planes.
+ * It still holds the picture, for the next ProcessOutput. */
+WINPR_ATTR_NODISCARD
+static HRESULT mf_stream_change(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	UINT64 frameSize = 0;
+
+	HRESULT hr = mf_select_output_type(h264, sys);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "mf_select_output_type failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	hr = mf_create_output_sample(h264, sys);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "mf_create_output_sample failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	hr = sys->outputType->lpVtbl->GetUINT64(sys->outputType, &sMF_MT_FRAME_SIZE, &frameSize);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetUINT64(MF_MT_FRAME_SIZE) failure: 0x%08" PRIX32 "",
+		           hr);
+		return hr;
+	}
+
+	sys->frameWidth = (UINT32)(frameSize >> 32);
+	sys->frameHeight = (UINT32)frameSize;
+	hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE, &sys->stride);
+
+	if (FAILED(hr))
+	{
+		/* all output types are 8 bit per sample, the stride defaults to the width */
+		sys->stride = sys->frameWidth;
+		hr = S_OK;
+	}
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR,
+		           "GetUINT32(MF_MT_DEFAULT_STRIDE) failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	/* YUV output is top-down, a negative (bottom-up) stride is not expected */
+	if ((INT32)sys->stride <= 0)
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "unsupported output stride %" PRId32, (INT32)sys->stride);
+		return E_UNEXPECTED;
+	}
+	return hr;
+}
+
+/* Publishes the picture ProcessOutput left in the output sample. @return FALSE on error */
+WINPR_ATTR_NODISCARD
+static BOOL mf_take_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	IMFMediaBuffer* outputBuffer = nullptr;
+	BOOL rc = FALSE;
+
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	BYTE* buffer = nullptr;
+	DWORD bufferCount = 0;
+	DWORD cbMaxLength = 0;
+	DWORD cbCurrentLength = 0;
+	HRESULT hr = sys->outputSample->lpVtbl->GetBufferCount(sys->outputSample, &bufferCount);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetBufferCount failure: 0x%08" PRIX32 "", hr);
+		goto error;
+	}
+
+	hr = sys->outputSample->lpVtbl->GetBufferByIndex(sys->outputSample, 0, &outputBuffer);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetBufferByIndex failure: 0x%08" PRIX32 "", hr);
+		goto error;
+	}
+
+	hr = outputBuffer->lpVtbl->Lock(outputBuffer, &buffer, &cbMaxLength, &cbCurrentLength);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "Lock failure: 0x%08" PRIX32 "", hr);
+		goto error;
+	}
+
+	BOOL keepLocked = FALSE;
+	if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength, &keepLocked))
+	{
+		(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
+		goto error;
+	}
+
+	if (keepLocked)
+	{
+		/* the planes are read in place, unlocked by mf_release_picture */
+		sys->lockedBuffer = outputBuffer;
+		outputBuffer = nullptr;
+	}
+	else
+	{
+		hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
+
+		if (FAILED(hr))
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
+			goto error;
+		}
+	}
+	rc = TRUE;
+
+error:
+	if (outputBuffer)
+		outputBuffer->lpVtbl->Release(outputBuffer);
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RESTRICT pSrcData,
                          UINT32 SrcSize)
@@ -542,7 +673,6 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 	DWORD cbCurrentLength = 0;
 	IMFSample* inputSample = nullptr;
 	IMFMediaBuffer* inputBuffer = nullptr;
-	IMFMediaBuffer* outputBuffer = nullptr;
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(pSrcData);
@@ -650,60 +780,9 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 
 	if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
 	{
-		UINT64 frameSize = 0;
-
-		hr = mf_select_output_type(h264, sys);
-
+		hr = mf_stream_change(h264, sys);
 		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "mf_select_output_type failure: 0x%08" PRIX32 "", hr);
 			goto error;
-		}
-
-		hr = mf_create_output_sample(h264, sys);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "mf_create_output_sample failure: 0x%08" PRIX32 "",
-			           hr);
-			goto error;
-		}
-
-		hr = sys->outputType->lpVtbl->GetUINT64(sys->outputType, &sMF_MT_FRAME_SIZE, &frameSize);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR,
-			           "GetUINT64(MF_MT_FRAME_SIZE) failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		sys->frameWidth = (UINT32)(frameSize >> 32);
-		sys->frameHeight = (UINT32)frameSize;
-		hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE,
-		                                        &sys->stride);
-
-		if (FAILED(hr))
-		{
-			/* all output types are 8 bit per sample, the stride defaults to the width */
-			sys->stride = sys->frameWidth;
-			hr = S_OK;
-		}
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR,
-			           "GetUINT32(MF_MT_DEFAULT_STRIDE) failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		/* YUV output is top-down, a negative (bottom-up) stride is not expected */
-		if ((INT32)sys->stride <= 0)
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "unsupported output stride %" PRId32,
-			           (INT32)sys->stride);
-			goto error;
-		}
 
 		/* the decoder still holds the frame, fetch it with the new output type */
 		hr = mf_process_output(sys);
@@ -716,66 +795,10 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		WLog_Print(h264->log, WLOG_ERROR, "ProcessOutput failure: 0x%08" PRIX32 "", hr);
 		goto error;
 	}
-	else
-	{
-		BYTE* buffer = nullptr;
-		DWORD bufferCount = 0;
-		DWORD cbMaxLength = 0;
-		DWORD cbCurrentLength = 0;
-		hr = sys->outputSample->lpVtbl->GetBufferCount(sys->outputSample, &bufferCount);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "GetBufferCount failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = sys->outputSample->lpVtbl->GetBufferByIndex(sys->outputSample, 0, &outputBuffer);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "GetBufferByIndex failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = outputBuffer->lpVtbl->Lock(outputBuffer, &buffer, &cbMaxLength, &cbCurrentLength);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "Lock failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		BOOL keepLocked = FALSE;
-		if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength, &keepLocked))
-		{
-			(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
-			goto error;
-		}
-
-		if (keepLocked)
-		{
-			/* the planes are read in place, unlocked by mf_release_picture */
-			sys->lockedBuffer = outputBuffer;
-			outputBuffer = nullptr;
-		}
-		else
-		{
-			hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
-
-			if (FAILED(hr))
-			{
-				WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
-				goto error;
-			}
-		}
-
+	else if (mf_take_picture(h264, sys))
 		rc = 1;
-	}
 
 error:
-	if (outputBuffer)
-		outputBuffer->lpVtbl->Release(outputBuffer);
 	if (inputSample)
 		inputSample->lpVtbl->Release(inputSample);
 	if (inputBuffer)
