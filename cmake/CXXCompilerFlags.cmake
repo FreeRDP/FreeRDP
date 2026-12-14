@@ -31,6 +31,7 @@ if(ENABLE_WARNING_VERBOSE)
       -Wno-exit-time-destructors
       -Wno-gnu-zero-variadic-macro-arguments
       -Wno-nrvo
+      -Wno-weak-vtables
     )
   endif()
 endif()

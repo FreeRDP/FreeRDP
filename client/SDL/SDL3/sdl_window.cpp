@@ -312,7 +312,8 @@ void SdlWindow::ensureRenderTarget()
 
 	int w = 0;
 	int h = 0;
-	SDL_GetWindowSizeInPixels(_window, &w, &h);
+	if (!SDL_GetWindowSizeInPixels(_window, &w, &h))
+		return;
 	if (w <= 0 || h <= 0)
 		return;
 
@@ -820,7 +821,8 @@ bool SdlWindow::paintResizeFrame(SDL_Surface* surface, SDL_Point off, bool conte
 
 	int ww = 0;
 	int wh = 0;
-	SDL_GetWindowSizeInPixels(_window, &ww, &wh);
+	if (!SDL_GetWindowSizeInPixels(_window, &ww, &wh))
+		return false;
 	/* The visible frame; the ring outside it (the resize band) stays fully transparent. */
 	const SDL_FRect frame = { static_cast<float>(inset.x), static_cast<float>(inset.y),
 		                      static_cast<float>(ww - inset.x - inset.w),
