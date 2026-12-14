@@ -84,6 +84,16 @@
 		             "a truncated source buffer remains invalid");
 		rc &= expect(renderer->RemoveMapping() == S_OK, "remove the bitmap renderer mapping");
 	}
+
+	const auto id = sdl.rendererAdd(2, nullptr);
+	const std::array<BYTE, 4> pixel{};
+	rc &= expect(!sdl.rendererFrame(id, pixel.data(), 0, 1, 4),
+	             "rendererFrame rejects zero width directly");
+	rc &= expect(!sdl.rendererFrame(id, pixel.data(), 1, 0, 4),
+	             "rendererFrame rejects zero height directly");
+	rc &= expect(!sdl.rendererFrame(id, pixel.data(), 0, 0, 4),
+	             "rendererFrame rejects empty dimensions directly");
+	sdl.rendererRemove(id);
 	return rc;
 }
 
