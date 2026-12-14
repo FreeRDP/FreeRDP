@@ -671,7 +671,11 @@ uint32_t sdlClip::serverIdForMime(const std::string& mime)
 		uint32_t named = 0;
 		for (auto& format : _serverFormats)
 		{
-			if ((format.formatId() == CF_DIB) || (format.formatId() == CF_DIBV5))
+			if ((format.formatId() == CF_DIB)
+#if defined(WINPR_UTILS_IMAGE_DIBv5)
+			    || (format.formatId() == CF_DIBV5)
+#endif
+			)
 				return format.formatId();
 			if (!named && format.formatName() &&
 			    (mime_is_image(format.formatName()) || mime_is_bmp(format.formatName())))
