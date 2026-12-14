@@ -30,8 +30,20 @@
  */
 #ifdef __cplusplus
 #define WINPR_CXX_COMPAT_CAST(t, val) static_cast<t>(val)
+
+/** @brief macro for reinterpret cast C/C++
+ *
+ *  @since version 3.35.0
+ */
+#define WINPR_CXX_COMPAT_REINTERPRETCAST(t, val) reinterpret_cast<t>(val)
 #else
 #define WINPR_CXX_COMPAT_CAST(t, val) ((t)(val))
+
+/** @brief macro for reinterpret cast C/C++
+ *
+ *  @since version 3.35.0
+ */
+#define WINPR_CXX_COMPAT_REINTERPRETCAST(t, val) ((t)(val))
 #endif
 
 /**! @brief Checks alignment requirements.
