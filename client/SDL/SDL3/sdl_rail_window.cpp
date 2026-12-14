@@ -1427,7 +1427,8 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		const SDL_Point points = sizeInPoints({ vis.w, vis.h });
 		int cw = 0;
 		int ch = 0;
-		SDL_GetWindowSize(_win->window(), &cw, &ch);
+		if (!SDL_GetWindowSize(_win->window(), &cw, &ch))
+			return false;
 		bool applied = false;
 		bool placed = false; /* railPlatformSetWindowRect set position and size at once */
 		/* Apply position and size if changed. */
@@ -1492,7 +1493,8 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 				const bool settled = SDL_SyncWindow(_win->window());
 				int aw = 0;
 				int ah = 0;
-				SDL_GetWindowSize(_win->window(), &aw, &ah);
+				if (!SDL_GetWindowSize(_win->window(), &aw, &ah))
+					return false;
 				if (settled && ((aw != vis.w) || (ah != vis.h)))
 				{
 					/* Adopt WM size while preserving server origin. */
@@ -1866,7 +1868,9 @@ bool SdlRailWindow::paintGfx(SDL_PixelFormat format)
 	const SDL_Rect bi = _appliedInsets;
 	int ww = 0;
 	int wh = 0;
-	SDL_GetWindowSizeInPixels(_win->window(), &ww, &wh);
+	if (!SDL_GetWindowSizeInPixels(_win->window(), &ww, &wh))
+		return false;
+
 	const int cw = ww - bi.x - bi.w; /* content area inside the insets */
 	const int ch = wh - bi.y - bi.h;
 	const int gw =
