@@ -212,6 +212,25 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
 	h264->YUVWidth = width;
 	h264->YUVHeight = height;
 	h264->yuv444 = FALSE;
+	h264->nv12 = FALSE;
+}
+
+void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* pUV, UINT32 uvStride,
+                           UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(!h264->Compressor);
+
+	h264->pYUVData[0] = pY;
+	h264->pYUVData[1] = pUV;
+	h264->pYUVData[2] = nullptr;
+	h264->iStride[0] = yStride;
+	h264->iStride[1] = uvStride;
+	h264->iStride[2] = 0;
+	h264->YUVWidth = width;
+	h264->YUVHeight = height;
+	h264->yuv444 = FALSE;
+	h264->nv12 = TRUE;
 }
 
 void h264_clear_decoded(H264_CONTEXT* h264)
@@ -226,6 +245,7 @@ void h264_clear_decoded(H264_CONTEXT* h264)
 	}
 	h264->YUVWidth = 0;
 	h264->YUVHeight = 0;
+	h264->nv12 = FALSE;
 }
 
 WINPR_ATTR_NODISCARD

@@ -144,7 +144,7 @@ typedef enum
 {
 	MF_YUV_I420, /* IYUV / I420: Y, U and V planes, used as they are */
 	MF_YUV_YV12, /* Y, V and U planes, used with the chroma planes swapped */
-	MF_YUV_NV12  /* Y and interleaved U/V: when no planar type is offered, converted */
+	MF_YUV_NV12  /* Y and interleaved U/V: when no planar type is offered, used as it is */
 } MF_YUV_LAYOUT;
 
 typedef struct
@@ -157,8 +157,7 @@ typedef struct
 	UINT32 frameWidth;
 	UINT32 frameHeight;
 	IMFSample* outputSample;
-	IMFMediaBuffer* lockedBuffer; /* holds the published IYUV planes until the next picture */
-	H264_I420_PICTURE i420;       /* NV12 or bottom-up output, converted to I420 */
+	IMFMediaBuffer* lockedBuffer; /* holds the published planes until the next picture */
 	HMODULE mfplat;
 	pfnMFStartup MFStartup;
 	pfnMFShutdown MFShutdown;
@@ -217,7 +216,7 @@ static LONGLONG mf_encoder_now_100ns(void)
 }
 
 /* The 4:2:0 subtypes FreeRDP exchanges with a transform, best first: the planar ones are used as
- * they are (YV12 with the chroma planes swapped), NV12 is converted. */
+ * they are (YV12 with the chroma planes swapped), NV12 is handed over as NV12. */
 typedef struct
 {
 	const GUID* subtype;
@@ -440,19 +439,17 @@ static void mf_release_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 	mf_unlock_buffer(&sys->lockedBuffer);
 }
 
-/* Publishes the locked output buffer to h264.c as I420. Planar output is read in place and
- * stays locked until the next picture, NV12 output (decoders without a planar type) is
- * converted once. *pKeepLocked tells if the buffer must stay locked. */
+/* Publishes the locked output buffer to h264.c, read in place: it stays locked until the next
+ * picture. Planar output is handed over as I420, NV12 output (decoders without a planar type)
+ * as NV12. */
 WINPR_ATTR_NODISCARD
 static BOOL mf_publish_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, BYTE* buffer,
-                               size_t length, BOOL* pKeepLocked)
+                               size_t length)
 {
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(sys);
 	WINPR_ASSERT(buffer);
-	WINPR_ASSERT(pKeepLocked);
 
-	*pKeepLocked = FALSE;
 	if ((sys->stride == 0) || (sys->frameWidth == 0) || (sys->frameHeight == 0) ||
 	    (sys->frameWidth > sys->stride))
 	{
@@ -481,11 +478,8 @@ static BOOL mf_publish_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, BYTE* b
 	switch (sys->layout)
 	{
 		case MF_YUV_NV12:
-			if (!h264_i420_picture_from_nv12(&sys->i420, planes[0], strides[0], planes[1],
-			                                 strides[1], sys->frameWidth, sys->frameHeight))
-				return FALSE;
-			h264_set_decoded_i420(h264, sys->i420.plane, sys->i420.stride, sys->frameWidth,
-			                      sys->frameHeight);
+			h264_set_decoded_nv12(h264, planes[0], strides[0], planes[1], strides[1],
+			                      sys->frameWidth, sys->frameHeight);
 			return TRUE;
 
 		case MF_YUV_YV12:
@@ -502,7 +496,6 @@ static BOOL mf_publish_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, BYTE* b
 	}
 
 	h264_set_decoded_i420(h264, planes, strides, sys->frameWidth, sys->frameHeight);
-	*pKeepLocked = TRUE;
 	return TRUE;
 }
 
@@ -665,29 +658,15 @@ static BOOL mf_take_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 		goto error;
 	}
 
-	BOOL keepLocked = FALSE;
-	if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength, &keepLocked))
+	if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength))
 	{
 		(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
 		goto error;
 	}
 
-	if (keepLocked)
-	{
-		/* the planes are read in place, unlocked by mf_release_picture */
-		sys->lockedBuffer = outputBuffer;
-		outputBuffer = nullptr;
-	}
-	else
-	{
-		hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-	}
+	/* the planes are read in place, unlocked by mf_release_picture */
+	sys->lockedBuffer = outputBuffer;
+	outputBuffer = nullptr;
 	rc = TRUE;
 
 error:
@@ -1900,7 +1879,6 @@ static void mf_uninit(H264_CONTEXT* h264)
 	if (sys)
 	{
 		mf_release_picture(h264, sys);
-		h264_i420_picture_free(&sys->i420);
 
 		if (sys->transform)
 		{

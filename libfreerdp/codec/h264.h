@@ -143,6 +143,15 @@ extern "C"
 	FREERDP_LOCAL void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3],
 	                                         const UINT32 stride[3], UINT32 width, UINT32 height);
 
+	/** @brief Publishes a decoded NV12 picture (a Y plane and one plane of Cb/Cr pairs) to
+	 *  h264.c, which converts it as it is (h264->nv12).
+	 *
+	 *  For decoders that only produce NV12: it saves deinterleaving every picture into I420.
+	 *  The planes are only referenced, as with h264_set_decoded_i420. */
+	FREERDP_LOCAL void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride,
+	                                         BYTE* pUV, UINT32 uvStride, UINT32 width,
+	                                         UINT32 height);
+
 	/** @brief Forgets the published picture, before its planes go away */
 	FREERDP_LOCAL void h264_clear_decoded(H264_CONTEXT* h264);
 

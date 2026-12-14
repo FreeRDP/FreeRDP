@@ -306,7 +306,7 @@ static const char* av_format_str(int32_t format)
 		EVCASE(AV_PIX_FMT_GBRAP14BE);
 		EVCASE(AV_PIX_FMT_GBRAP14LE);
 #endif
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59,16,100)
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 16, 100)
 		EVCASE(AV_PIX_FMT_D3D12);
 #endif
 		EVCASE(AV_PIX_FMT_NB);
@@ -340,7 +340,6 @@ typedef struct
 	AVPacket bufferpacket;
 #endif
 	AVPacket* packet;
-	H264_I420_PICTURE i420; /**< I420 of a decoder picture in another layout (NV12) */
 #if defined(WITH_FFMPEG_HWACCEL)
 	AVBufferRef* hwctx;
 	int hwFrameSupportsNativeFormat; /**< the device downloads I420, -1 until known */
@@ -748,14 +747,11 @@ static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264,
 		/* devices that only hold and download NV12 (D3D11VA, DXVA2, CUDA, ...), see
 		 * libavcodec_download */
 		case AV_PIX_FMT_NV12:
-			if ((frame->linesize[0] <= 0) || (frame->linesize[1] <= 0))
+			if (!frame->data[0] || !frame->data[1] || (frame->linesize[0] <= 0) ||
+			    (frame->linesize[1] <= 0))
 				return FALSE;
-			if (!h264_i420_picture_from_nv12(&sys->i420, frame->data[0], (UINT32)frame->linesize[0],
-			                                 frame->data[1], (UINT32)frame->linesize[1], width,
-			                                 height))
-				return FALSE;
-
-			h264_set_decoded_i420(h264, sys->i420.plane, sys->i420.stride, width, height);
+			h264_set_decoded_nv12(h264, frame->data[0], (UINT32)frame->linesize[0], frame->data[1],
+			                      (UINT32)frame->linesize[1], width, height);
 			return TRUE;
 
 		default:
@@ -1149,7 +1145,6 @@ static void libavcodec_uninit(H264_CONTEXT* h264)
 
 	if (!h264->Compressor)
 		h264_clear_decoded(h264);
-	h264_i420_picture_free(&sys->i420);
 
 	if (sys->packet)
 	{
@@ -1639,9 +1634,9 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 			sys->hw_pix_fmt = get_hwctx_image_format(sys, h264->log);
 
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(57, 80, 100)
-		sys->codecDecoderContext->hw_device_ctx = av_buffer_ref(sys->hwctx);
+			sys->codecDecoderContext->hw_device_ctx = av_buffer_ref(sys->hwctx);
 #endif
-		sys->codecDecoderContext->opaque = (void*)h264;
+			sys->codecDecoderContext->opaque = (void*)h264;
 
 		fail_hwdevice_create:;
 		}
