@@ -33,6 +33,7 @@
 #include <freerdp/codec/planar.h>
 
 #include "planar_delta.h"
+#include "sse/planar_sse2.h"
 
 #define TAG FREERDP_TAG("codec")
 
@@ -78,6 +79,7 @@ struct S_BITMAP_PLANAR_CONTEXT
 	BOOL AllowRunLengthEncoding;
 	BOOL AllowColorSubsampling;
 	BOOL AllowDynamicColorFidelity;
+	BOOL useSse2;
 
 	UINT32 ColorLossLevel;
 
@@ -215,7 +217,8 @@ static inline BOOL freerdp_bitmap_planar_compress_plane_rle(const BYTE* WINPR_RE
                                                             UINT32* WINPR_RESTRICT dstSize);
 static inline BYTE* freerdp_bitmap_planar_delta_encode_plane(const BYTE* WINPR_RESTRICT inPlane,
                                                              UINT32 width, UINT32 height,
-                                                             BYTE* WINPR_RESTRICT outPlane);
+                                                             BYTE* WINPR_RESTRICT outPlane,
+                                                             BOOL useSse2);
 
 static inline INT32 planar_skip_plane_rle(const BYTE* WINPR_RESTRICT pSrcData, UINT32 SrcSize,
                                           UINT32 nWidth, UINT32 nHeight)
@@ -1586,7 +1589,8 @@ static inline BOOL freerdp_bitmap_planar_compress_planes_rle(BYTE* WINPR_RESTRIC
 }
 
 BYTE* freerdp_bitmap_planar_delta_encode_plane(const BYTE* WINPR_RESTRICT inPlane, UINT32 width,
-                                               UINT32 height, BYTE* WINPR_RESTRICT outPlane)
+                                               UINT32 height, BYTE* WINPR_RESTRICT outPlane,
+                                               BOOL useSse2)
 {
 	if (!outPlane)
 	{
@@ -1604,8 +1608,11 @@ BYTE* freerdp_bitmap_planar_delta_encode_plane(const BYTE* WINPR_RESTRICT inPlan
 	if (height > 1)
 	{
 		const size_t count = 1ull * width * (height - 1);
-		freerdp_bitmap_planar_delta_encode_scalar(&inPlane[width], inPlane, &outPlane[width],
-		                                          count);
+		if (useSse2)
+			planar_delta_encode_sse2(&inPlane[width], inPlane, &outPlane[width], count);
+		else
+			freerdp_bitmap_planar_delta_encode_scalar(&inPlane[width], inPlane, &outPlane[width],
+			                                          count);
 	}
 
 	return outPlane;
@@ -1613,12 +1620,13 @@ BYTE* freerdp_bitmap_planar_delta_encode_plane(const BYTE* WINPR_RESTRICT inPlan
 
 static inline BOOL freerdp_bitmap_planar_delta_encode_planes(BYTE* WINPR_RESTRICT inPlanes[4],
                                                              UINT32 width, UINT32 height,
-                                                             BYTE* WINPR_RESTRICT outPlanes[4])
+                                                             BYTE* WINPR_RESTRICT outPlanes[4],
+                                                             BOOL useSse2)
 {
 	for (UINT32 i = 0; i < 4; i++)
 	{
-		outPlanes[i] =
-		    freerdp_bitmap_planar_delta_encode_plane(inPlanes[i], width, height, outPlanes[i]);
+		outPlanes[i] = freerdp_bitmap_planar_delta_encode_plane(inPlanes[i], width, height,
+		                                                        outPlanes[i], useSse2);
 
 		if (!outPlanes[i])
 			return FALSE;
@@ -1670,7 +1678,7 @@ BYTE* freerdp_bitmap_compress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT conte
 	if (context->AllowRunLengthEncoding)
 	{
 		if (!freerdp_bitmap_planar_delta_encode_planes(context->planes, width, height,
-		                                               context->deltaPlanes))
+		                                               context->deltaPlanes, context->useSse2))
 			return nullptr;
 
 		if (!freerdp_bitmap_planar_compress_planes_rle(context->deltaPlanes, width, height,
@@ -1878,6 +1886,8 @@ BITMAP_PLANAR_CONTEXT* freerdp_bitmap_planar_context_new(DWORD flags, UINT32 max
 
 	if (context->ColorLossLevel)
 		context->AllowDynamicColorFidelity = TRUE;
+
+	context->useSse2 = planar_delta_encode_sse2_available();
 
 	if (!freerdp_bitmap_planar_context_reset(context, maxWidth, maxHeight))
 	{
