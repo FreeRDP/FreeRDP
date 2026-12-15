@@ -994,6 +994,7 @@ BOOL xf_rail_adjust_position(xfContext* xfc, xfAppWindow* appWindow, BOOL* redra
 			{
 				if (xf_rail_send_window_move(xfc, appWindow, nullptr))
 				{
+					appWindow->supersededGeometry = appWindow->completionGeometry;
 					appWindow->completionGeometry = current;
 					appWindow->completionGeometryReported = TRUE;
 					appWindow->completionGeometryAcknowledged = FALSE;
@@ -1274,6 +1275,7 @@ BOOL xf_rail_end_local_move(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->completionGeometry = (xfWindowGeometry){
 		.x = appWindow->x, .y = appWindow->y, .width = appWindow->width, .height = appWindow->height
 	};
+	appWindow->supersededGeometry = appWindow->completionGeometry;
 	xf_rail_schedule_geometry(xfc, appWindow, 0);
 	xf_keyboard_reconcile(xfc);
 	WLog_Print(xfc->log, WLOG_DEBUG,
@@ -1391,6 +1393,13 @@ static void window_state_log_style_int(wLog* log, const WINDOW_STATE_ORDER* wind
 	}
 }
 
+static BOOL xf_rail_is_geometry(const xfWindowGeometry* geometry, INT64 x, INT64 y, INT64 width,
+                                INT64 height)
+{
+	return geometry->x == x && geometry->y == y && geometry->width == width &&
+	       geometry->height == height;
+}
+
 /* RemoteApp Core Protocol Extension */
 WINPR_ATTR_NODISCARD
 static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo,
@@ -1487,13 +1496,19 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 	                                                                 : appWindow->windowOffsetX;
 	const INT32 nextY = (fieldFlags & WINDOW_ORDER_FIELD_WND_OFFSET) ? windowState->windowOffsetY
 	                                                                 : appWindow->windowOffsetY;
+	BOOL supersededReply = FALSE;
 	if (appWindow->localMoveGeometryTime &&
 	    (fieldFlags & (WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE)))
 	{
 		const xfWindowGeometry* completed = &appWindow->completionGeometry;
-		const BOOL matchesCompletion = nextX == completed->x && nextY == completed->y &&
-		                               nextWidth == completed->width &&
-		                               nextHeight == completed->height;
+		const BOOL matchesCompletion =
+		    xf_rail_is_geometry(completed, nextX, nextY, nextWidth, nextHeight);
+		/* The WM can tile the window right after its bounds were reported. Then
+		 * a late reply to those bounds must not undo the tile. */
+		const BOOL tiled =
+		    !appWindow->serverConfigure && !appWindow->windowGeometryPending &&
+		    (appWindow->x != nextX || appWindow->y != nextY ||
+		     appWindow->width != (INT64)nextWidth || appWindow->height != (INT64)nextHeight);
 		const BOOL changed =
 		    nextX != appWindow->windowOffsetX || nextY != appWindow->windowOffsetY ||
 		    nextWidth != appWindow->windowWidth || nextHeight != appWindow->windowHeight;
@@ -1501,7 +1516,10 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		 * Once acknowledged, a distinct server rectangle is a new authoritative
 		 * update, not another echo to suppress or overwrite with old local bounds. */
 		if (matchesCompletion)
+		{
 			appWindow->completionGeometryAcknowledged = TRUE;
+			supersededReply = tiled;
+		}
 		else if (appWindow->completionGeometryAcknowledged && changed &&
 		         !appWindow->windowGeometryPending && !appWindow->configureGeometryPending &&
 		         appWindow->local_move.state != LMS_STARTING &&
@@ -1510,13 +1528,16 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 			appWindow->localMoveGeometryTime = 0;
 			appWindow->completionGeometryAcknowledged = FALSE;
 		}
+		else
+			supersededReply = tiled && xf_rail_is_geometry(&appWindow->supersededGeometry, nextX,
+			                                               nextY, nextWidth, nextHeight);
 	}
-	/* A matching reply does not acknowledge the WM's final configure: RAIL has
-	 * no shared sequence number for these events. Keep completion ownership to
-	 * its bounded deadline even if the reply currently matches. Size changes
-	 * must still apply immediately to stay in sync with the graphics surface. */
+	/* RAIL replies and WM events share no sequence number. Keep completion
+	 * ownership to its bounded deadline even if a reply matches. Server sizes are
+	 * recorded at once and distinct ones also applied, but the echo of a
+	 * superseded report must not undo newer WM bounds. */
 	const BOOL adjustedSize =
-	    (fieldFlags & WINDOW_ORDER_FIELD_WND_SIZE) &&
+	    !supersededReply && (fieldFlags & WINDOW_ORDER_FIELD_WND_SIZE) &&
 	    (appWindow->width != (INT64)nextWidth || appWindow->height != (INT64)nextHeight);
 	const BOOL awaitingGeometry =
 	    appWindow->localMoveGeometryTime && !adjustedSize &&
@@ -1695,16 +1716,24 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 			appWindow->stateGeometryPending = FALSE;
 		if (appWindow->local_move.state != LMS_NOT_ACTIVE)
 			appWindow->serverGeometryPending = TRUE;
+		/* An older request still in flight would replace bounds that only match
+		 * for now. xf_MoveWindow supersedes it or skips a duplicate. */
+		const BOOL replaceRequest =
+		    appWindow->windowGeometryPending &&
+		    !xf_rail_is_geometry(&appWindow->requestedGeometry, appWindow->windowOffsetX,
+		                         appWindow->windowOffsetY, appWindow->windowWidth,
+		                         appWindow->windowHeight);
 		/*
 		 * The rail server like to set the window to a small size when it is minimized even though
 		 * it is hidden in some cases this can cause the window not to restore back to its original
 		 * size. Therefore we don't update our local window when that rail window state is minimized
 		 */
-		if ((appWindow->rail_state != WINDOW_SHOW_MINIMIZED) && !awaitingGeometry)
+		if ((appWindow->rail_state != WINDOW_SHOW_MINIMIZED) &&
+		    (!awaitingGeometry || replaceRequest))
 		{
 			const BOOL maximized = (appWindow->dwStyle & WS_MAXIMIZE) != 0;
 			/* Leave maximized windows to the WM, which honors the work area. */
-			if (maximized || (appWindow->x == (INT64)appWindow->windowOffsetX &&
+			if (maximized || (!replaceRequest && appWindow->x == (INT64)appWindow->windowOffsetX &&
 			                  appWindow->y == (INT64)appWindow->windowOffsetY &&
 			                  appWindow->width == (INT64)appWindow->windowWidth &&
 			                  appWindow->height == (INT64)appWindow->windowHeight))

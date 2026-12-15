@@ -2160,6 +2160,7 @@ static void reset_completion_fixture(xfContext* xfc, UINT64 age)
 	appWindow.windowHeight = 1168;
 	appWindow.completionGeometry =
 	    (xfWindowGeometry){ .x = 1668, .y = 389, .width = 927, .height = 1168 };
+	appWindow.supersededGeometry = appWindow.completionGeometry;
 }
 
 static BOOL test_completed_server_move(xfContext* xfc)
@@ -2274,6 +2275,127 @@ static BOOL test_late_tile_delivery(xfContext* xfc)
 	return TRUE;
 out:
 	return FALSE;
+}
+
+static BOOL test_resized_tile_late_reply(xfContext* xfc)
+{
+	/* The WM restores a tiled window while it is dragged, then tiles it again
+	 * after the release. The reply to the reported drag bounds arrives last. */
+	for (unsigned mode = 0; mode < 3; mode++)
+	{
+		const BOOL adjusted = mode == 1;
+		const BOOL tileReported = mode == 2;
+		reset_completion_fixture(xfc, 10);
+		xfc->focused = FALSE;
+		appWindow.local_move.state = LMS_TERMINATING;
+		appWindow.windowOffsetX = -339;
+		appWindow.windowOffsetY = 585;
+		appWindow.x = -251;
+		appWindow.y = 576;
+		appWindow.width = 774;
+		appWindow.height = 624;
+		appWindow.completionGeometry =
+		    (xfWindowGeometry){ .x = -251, .y = 576, .width = 774, .height = 624 };
+		appWindow.supersededGeometry = appWindow.completionGeometry;
+		appWindow.completionGeometryReported = TRUE;
+		xf_rail_schedule_geometry(xfc, &appWindow, 0);
+		const XConfigureEvent tile = {
+			.send_event = True, .x = 66, .y = 32, .width = 927, .height = 1168
+		};
+		CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &tile));
+		const unsigned before = moves;
+		const unsigned beforeRequests = xMoves;
+		if (tileReported)
+		{
+			/* A slow server: the tile is reported before the reply arrives. */
+			appWindow.localMoveGeometryTime -= 50ULL * 1000000ULL;
+			(void)xf_rail_adjust_position(xfc, &appWindow, nullptr);
+			CHECK(moves == before + 1);
+		}
+		const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+			                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
+			                                           WINDOW_ORDER_FIELD_WND_SIZE };
+		WINDOW_STATE_ORDER reply = { .windowOffsetX = -251,
+			                         .windowOffsetY = 576,
+			                         .windowWidth = adjusted ? 780 : 774,
+			                         .windowHeight = 624 };
+		CHECK(apply_server_update(&xfc->common.context, &info, &reply));
+		CHECK(appWindow.windowWidth == reply.windowWidth && appWindow.windowHeight == 624);
+		if (adjusted)
+		{
+			/* Not an echo of the report: the server size stays authoritative. */
+			CHECK(xMoves == beforeRequests + 1 && appWindow.width == 780);
+			continue;
+		}
+		const BOOL keptTile = xMoves == beforeRequests && appWindow.x == 66 && appWindow.y == 32 &&
+		                      appWindow.width == 927 && appWindow.height == 1168;
+		CHECK(keptTile);
+		for (unsigned wait = 0; wait < 4 && moves == before; wait++)
+		{
+			CHECK(wait_geometry_deadline(xfc, 1000));
+			xf_rail_flush_configure_geometry(xfc);
+		}
+		CHECK(moves == before + 1 && lastMove.left == 66 && lastMove.top == 32);
+		CHECK(lastMove.right == 66 + 927 && lastMove.bottom == 32 + 1168);
+		reply.windowOffsetX = 66;
+		reply.windowOffsetY = 32;
+		reply.windowWidth = 927;
+		reply.windowHeight = 1168;
+		CHECK(apply_server_update(&xfc->common.context, &info, &reply));
+		appWindow.localMoveGeometryTime = winpr_GetTickCount64NS() - 1001ULL * 1000000ULL;
+		(void)xf_rail_adjust_position(xfc, &appWindow, nullptr);
+		CHECK(!appWindow.localMoveGeometryTime && moves == before + 1);
+		CHECK(xMoves == beforeRequests && appWindow.width == 927 && appWindow.height == 1168);
+	}
+	return TRUE;
+out:
+	return FALSE;
+}
+
+static BOOL reply_during_request(xfContext* xfc, BOOL settling)
+{
+	/* A WM can tile in two steps without a gesture: move first, then resize.
+	 * Both are reported; the reply to the first still has the old size. */
+	reset_completion_fixture(xfc, 0);
+	appWindow.localMoveGeometryTime = settling ? winpr_GetTickCount64NS() : 0;
+	appWindow.x = 66;
+	appWindow.y = 32;
+	appWindow.windowOffsetX = 307;
+	appWindow.windowOffsetY = 266;
+	appWindow.windowWidth = 979;
+	appWindow.windowHeight = 512;
+	const unsigned before = moves;
+	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
+		                                           WINDOW_ORDER_FIELD_WND_SIZE };
+	WINDOW_STATE_ORDER reply = {
+		.windowOffsetX = 66, .windowOffsetY = 32, .windowWidth = 979, .windowHeight = 512
+	};
+	rdpContext* context = &xfc->common.context;
+	CHECK(context->update->window->WindowUpdate(context, &info, &reply));
+	CHECK(appWindow.windowGeometryPending && appWindow.requestedGeometry.width == 979);
+	/* The current bounds already match, but the request in flight does not. */
+	reply.windowWidth = 927;
+	reply.windowHeight = 1168;
+	CHECK(context->update->window->WindowUpdate(context, &info, &reply));
+	const BOOL replaced =
+	    appWindow.requestedGeometry.width == 927 && appWindow.requestedGeometry.height == 1168;
+	CHECK(replaced);
+	CHECK(acknowledge_window_request(xfc));
+	CHECK(!appWindow.windowGeometryPending && appWindow.x == 66 && appWindow.y == 32);
+	CHECK(appWindow.width == (INT64)appWindow.windowWidth &&
+	      appWindow.height == (INT64)appWindow.windowHeight);
+	(void)xf_rail_adjust_position(xfc, &appWindow, nullptr);
+	CHECK(moves == before);
+	return TRUE;
+out:
+	return FALSE;
+}
+
+static BOOL test_reply_during_request(xfContext* xfc)
+{
+	/* The same replies can also follow a gesture which is still settling. */
+	return reply_during_request(xfc, FALSE) && reply_during_request(xfc, TRUE);
 }
 
 static BOOL test_keyboard_completion_error(xfContext* xfc)
@@ -3150,6 +3272,8 @@ int main(int argc, char* argv[])
 			{ "late-reply-before-tile", test_late_reply_before_tile },
 			{ "late-tile-delivery", test_late_tile_delivery },
 			{ "completed-server-move", test_completed_server_move },
+			{ "resized-tile-late-reply", test_resized_tile_late_reply },
+			{ "reply-during-request", test_reply_during_request },
 			{ "keyboard-completion-error", test_keyboard_completion_error },
 			{ "retry-recovery", test_retry_recovery },
 			{ "refused-release", test_refused_move_release },
