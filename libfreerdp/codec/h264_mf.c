@@ -19,6 +19,7 @@
 
 #include <winpr/winpr.h>
 #include <winpr/library.h>
+#include <winpr/sysinfo.h>
 
 #include <freerdp/log.h>
 #include <freerdp/codec/h264.h>
@@ -170,6 +171,7 @@ typedef struct
 	MF_YUV_LAYOUT encLayout; /* of the encoder input type */
 	LONGLONG decSampleTime;
 	BOOL hevcAudSent; /* the last input ended with the access unit delimiter of the next frame */
+	BOOL pictureLate; /* a picture missed MF_PICTURE_TIMEOUT_MS, see mf_fetch_picture */
 
 	/* encoder state: the media types are set on the first frame and again on a size change */
 	BOOL encStreaming;
@@ -413,6 +415,19 @@ static size_t mf_plane(const H264_CONTEXT_MF* sys, size_t plane, UINT32* pStride
 	return offset;
 }
 
+/* Unlocks and releases a locked output buffer */
+static void mf_unlock_buffer(IMFMediaBuffer** pBuffer)
+{
+	WINPR_ASSERT(pBuffer);
+
+	IMFMediaBuffer* buffer = *pBuffer;
+	if (!buffer)
+		return;
+	(void)buffer->lpVtbl->Unlock(buffer);
+	buffer->lpVtbl->Release(buffer);
+	*pBuffer = nullptr;
+}
+
 /* Forgets the published picture and unlocks the output buffer it was read from */
 static void mf_release_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 {
@@ -422,12 +437,7 @@ static void mf_release_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
 	if (!h264->Compressor)
 		h264_clear_decoded(h264);
 
-	if (sys->lockedBuffer)
-	{
-		(void)sys->lockedBuffer->lpVtbl->Unlock(sys->lockedBuffer);
-		sys->lockedBuffer->lpVtbl->Release(sys->lockedBuffer);
-		sys->lockedBuffer = nullptr;
-	}
+	mf_unlock_buffer(&sys->lockedBuffer);
 }
 
 /* Publishes the locked output buffer to h264.c as I420. Planar output is read in place and
@@ -506,10 +516,13 @@ static HRESULT mf_process_output(H264_CONTEXT_MF* sys)
 	WINPR_ASSERT(sys->transform);
 
 	buffer.pSample = sys->outputSample;
-	const HRESULT hr =
-	    sys->transform->lpVtbl->ProcessOutput(sys->transform, 0, 1, &buffer, &status);
+	HRESULT hr = sys->transform->lpVtbl->ProcessOutput(sys->transform, 0, 1, &buffer, &status);
 	if (buffer.pEvents)
 		buffer.pEvents->lpVtbl->Release(buffer.pEvents);
+	/* success without a picture in the sample is no output either */
+	if (SUCCEEDED(hr) &&
+	    ((buffer.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE))
+		hr = MF_E_TRANSFORM_NEED_MORE_INPUT;
 	return hr;
 }
 
@@ -532,6 +545,254 @@ static size_t mf_hevc_aud_length(const BYTE* data, size_t length)
 	return sc + 3;
 }
 
+/* How long mf_fetch_picture waits for the picture of an input, see there. */
+#define MF_PICTURE_TIMEOUT_MS 200
+
+/* @return whether the Annex B data holds a coded picture: a slice NAL, H.264 types 1 to 5 or
+ * HEVC types 0 to 31 */
+WINPR_ATTR_NODISCARD
+static BOOL mf_holds_picture(const BYTE* data, size_t length, BOOL hevc)
+{
+	for (size_t x = 0; x + 3 < length; x++)
+	{
+		if ((data[x] != 0) || (data[x + 1] != 0) || (data[x + 2] != 1))
+			continue;
+		const BYTE type = hevc ? ((data[x + 3] >> 1) & 0x3F) : (data[x + 3] & 0x1F);
+		if (hevc ? (type < 32) : ((type >= 1) && (type <= 5)))
+			return TRUE;
+		x += 3;
+	}
+	return FALSE;
+}
+
+/* The decoder announced a new output format: select an output type for it and size the planes.
+ * It still holds the picture, for the next ProcessOutput. */
+WINPR_ATTR_NODISCARD
+static HRESULT mf_stream_change(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	UINT64 frameSize = 0;
+
+	HRESULT hr = mf_select_output_type(h264, sys);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "mf_select_output_type failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	hr = mf_create_output_sample(h264, sys);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "mf_create_output_sample failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	hr = sys->outputType->lpVtbl->GetUINT64(sys->outputType, &sMF_MT_FRAME_SIZE, &frameSize);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetUINT64(MF_MT_FRAME_SIZE) failure: 0x%08" PRIX32 "",
+		           hr);
+		return hr;
+	}
+
+	sys->frameWidth = (UINT32)(frameSize >> 32);
+	sys->frameHeight = (UINT32)frameSize;
+	hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE, &sys->stride);
+
+	if (FAILED(hr))
+	{
+		/* all output types are 8 bit per sample, the stride defaults to the width */
+		sys->stride = sys->frameWidth;
+		hr = S_OK;
+	}
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR,
+		           "GetUINT32(MF_MT_DEFAULT_STRIDE) failure: 0x%08" PRIX32 "", hr);
+		return hr;
+	}
+
+	/* YUV output is top-down, a negative (bottom-up) stride is not expected */
+	if ((INT32)sys->stride <= 0)
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "unsupported output stride %" PRId32, (INT32)sys->stride);
+		return E_UNEXPECTED;
+	}
+	return hr;
+}
+
+/* Publishes the picture ProcessOutput left in the output sample. @return FALSE on error */
+WINPR_ATTR_NODISCARD
+static BOOL mf_take_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys)
+{
+	IMFMediaBuffer* outputBuffer = nullptr;
+	BOOL rc = FALSE;
+
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(sys);
+
+	BYTE* buffer = nullptr;
+	DWORD bufferCount = 0;
+	DWORD cbMaxLength = 0;
+	DWORD cbCurrentLength = 0;
+	HRESULT hr = sys->outputSample->lpVtbl->GetBufferCount(sys->outputSample, &bufferCount);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetBufferCount failure: 0x%08" PRIX32 "", hr);
+		goto error;
+	}
+
+	hr = sys->outputSample->lpVtbl->GetBufferByIndex(sys->outputSample, 0, &outputBuffer);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "GetBufferByIndex failure: 0x%08" PRIX32 "", hr);
+		goto error;
+	}
+
+	hr = outputBuffer->lpVtbl->Lock(outputBuffer, &buffer, &cbMaxLength, &cbCurrentLength);
+
+	if (FAILED(hr))
+	{
+		WLog_Print(h264->log, WLOG_ERROR, "Lock failure: 0x%08" PRIX32 "", hr);
+		goto error;
+	}
+
+	BOOL keepLocked = FALSE;
+	if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength, &keepLocked))
+	{
+		(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
+		goto error;
+	}
+
+	if (keepLocked)
+	{
+		/* the planes are read in place, unlocked by mf_release_picture */
+		sys->lockedBuffer = outputBuffer;
+		outputBuffer = nullptr;
+	}
+	else
+	{
+		hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
+
+		if (FAILED(hr))
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
+			goto error;
+		}
+	}
+	rc = TRUE;
+
+error:
+	if (outputBuffer)
+		outputBuffer->lpVtbl->Release(outputBuffer);
+	return rc;
+}
+
+/* Fetches the decoder's output into h264's planes. @return 1 with a picture, 0 without, -1 on
+ * error.
+ *
+ * The decoder works on threads of its own, and ProcessOutput does not wait for them: asked
+ * while a picture is still being decoded, it answers MF_E_TRANSFORM_NEED_MORE_INPUT (seen under
+ * CPU load). That picture then came out of the next call, in place of the next one, and every
+ * later frame showed the picture before it. In low latency mode every picture comes out, so with
+ * wait set (the input held a picture), ask again until the picture with inputTime arrives;
+ * pictures of earlier inputs that become ready meanwhile are taken on the way. After
+ * MF_PICTURE_TIMEOUT_MS the decoder is not waited for any more until one of its pictures
+ * arrives in time again: the late one comes out with a later frame. A decoder that refused low
+ * latency mode (mf_init lets an HEVC one) and holds every picture back costs that one timeout. */
+WINPR_ATTR_NODISCARD
+static int mf_fetch_picture(H264_CONTEXT* h264, H264_CONTEXT_MF* sys, LONGLONG inputTime, BOOL wait)
+{
+	int rc = 0;
+	IMFMediaBuffer* earlier = nullptr; /* holds a picture taken on the way, read in place */
+	const UINT64 deadline = GetTickCount64() + MF_PICTURE_TIMEOUT_MS;
+
+	while (GetTickCount64() < deadline)
+	{
+		if (sys->lockedBuffer)
+		{
+			/* the picture of an earlier input is read in place from the output sample: keep it
+			 * published, and give the decoder a new sample to write the next one to */
+			earlier = sys->lockedBuffer;
+			sys->lockedBuffer = nullptr;
+			if (FAILED(mf_create_output_sample(h264, sys)))
+			{
+				rc = -1;
+				break;
+			}
+		}
+
+		const HRESULT hr = mf_process_output(sys);
+
+		if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
+		{
+			/* the decoder still holds the picture, fetched next with the new output type */
+			if (FAILED(mf_stream_change(h264, sys)))
+			{
+				rc = -1;
+				break;
+			}
+			continue;
+		}
+
+		if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
+		{
+			if (!wait)
+				break;
+			Sleep(1);
+			continue;
+		}
+
+		if (FAILED(hr))
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "ProcessOutput failure: 0x%08" PRIX32 "", hr);
+			rc = -1;
+			break;
+		}
+
+		/* the earlier picture is replaced */
+		mf_unlock_buffer(&earlier);
+		if (!mf_take_picture(h264, sys))
+		{
+			rc = -1;
+			break;
+		}
+		rc = 1;
+
+		LONGLONG pictureTime = 0;
+		if (FAILED(sys->outputSample->lpVtbl->GetSampleTime(sys->outputSample, &pictureTime)) ||
+		    (pictureTime >= inputTime))
+		{
+			/* the picture of this input: the decoder delivers in time */
+			sys->pictureLate = FALSE;
+			return rc;
+		}
+	}
+
+	if (earlier)
+	{
+		/* still the picture published, mf_release_picture unlocks it */
+		WINPR_ASSERT(!sys->lockedBuffer);
+		sys->lockedBuffer = earlier;
+	}
+	if ((rc >= 0) && wait && (GetTickCount64() >= deadline))
+	{
+		WLog_Print(h264->log, WLOG_WARN,
+		           "no picture after %d ms, not waiting for the decoder until it is in time again",
+		           MF_PICTURE_TIMEOUT_MS);
+		sys->pictureLate = TRUE;
+	}
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RESTRICT pSrcData,
                          UINT32 SrcSize)
@@ -542,7 +803,6 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 	DWORD cbCurrentLength = 0;
 	IMFSample* inputSample = nullptr;
 	IMFMediaBuffer* inputBuffer = nullptr;
-	IMFMediaBuffer* outputBuffer = nullptr;
 
 	WINPR_ASSERT(h264);
 	WINPR_ASSERT(pSrcData);
@@ -572,6 +832,12 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 			return -1;
 		appendLength = sizeof(sHevcAud);
 	}
+
+	/* some decoders (HEVC) want time stamps, RDP has none: count in 30 fps steps (100ns units).
+	 * A picture carries the time of the input its access unit started in, so an input without
+	 * a picture (parameter sets sent ahead of the frame) shares the time of the next input. */
+	const BOOL holdsPicture = mf_holds_picture(src, srcLength, h264->hevc);
+	const LONGLONG inputTime = sys->decSampleTime;
 
 	HRESULT hr = sys->MFCreateMemoryBuffer(srcLength + appendLength, &inputBuffer);
 
@@ -624,10 +890,10 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		goto error;
 	}
 
-	/* some decoders (HEVC) want time stamps, RDP has none: count in 30 fps steps (100ns units) */
-	(void)inputSample->lpVtbl->SetSampleTime(inputSample, sys->decSampleTime);
+	(void)inputSample->lpVtbl->SetSampleTime(inputSample, inputTime);
 	(void)inputSample->lpVtbl->SetSampleDuration(inputSample, 333333);
-	sys->decSampleTime += 333333;
+	if (holdsPicture)
+		sys->decSampleTime += 333333;
 
 	hr = sys->transform->lpVtbl->ProcessInput(sys->transform, 0, inputSample, 0);
 
@@ -646,136 +912,9 @@ static int mf_decompress(H264_CONTEXT* WINPR_RESTRICT h264, const BYTE* WINPR_RE
 		goto error;
 	}
 
-	hr = mf_process_output(sys);
-
-	if (hr == MF_E_TRANSFORM_STREAM_CHANGE)
-	{
-		UINT64 frameSize = 0;
-
-		hr = mf_select_output_type(h264, sys);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "mf_select_output_type failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = mf_create_output_sample(h264, sys);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "mf_create_output_sample failure: 0x%08" PRIX32 "",
-			           hr);
-			goto error;
-		}
-
-		hr = sys->outputType->lpVtbl->GetUINT64(sys->outputType, &sMF_MT_FRAME_SIZE, &frameSize);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR,
-			           "GetUINT64(MF_MT_FRAME_SIZE) failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		sys->frameWidth = (UINT32)(frameSize >> 32);
-		sys->frameHeight = (UINT32)frameSize;
-		hr = sys->outputType->lpVtbl->GetUINT32(sys->outputType, &sMF_MT_DEFAULT_STRIDE,
-		                                        &sys->stride);
-
-		if (FAILED(hr))
-		{
-			/* all output types are 8 bit per sample, the stride defaults to the width */
-			sys->stride = sys->frameWidth;
-			hr = S_OK;
-		}
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR,
-			           "GetUINT32(MF_MT_DEFAULT_STRIDE) failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		/* YUV output is top-down, a negative (bottom-up) stride is not expected */
-		if ((INT32)sys->stride <= 0)
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "unsupported output stride %" PRId32,
-			           (INT32)sys->stride);
-			goto error;
-		}
-
-		/* the decoder still holds the frame, fetch it with the new output type */
-		hr = mf_process_output(sys);
-	}
-
-	if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
-		rc = 0;
-	else if (FAILED(hr))
-	{
-		WLog_Print(h264->log, WLOG_ERROR, "ProcessOutput failure: 0x%08" PRIX32 "", hr);
-		goto error;
-	}
-	else
-	{
-		BYTE* buffer = nullptr;
-		DWORD bufferCount = 0;
-		DWORD cbMaxLength = 0;
-		DWORD cbCurrentLength = 0;
-		hr = sys->outputSample->lpVtbl->GetBufferCount(sys->outputSample, &bufferCount);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "GetBufferCount failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = sys->outputSample->lpVtbl->GetBufferByIndex(sys->outputSample, 0, &outputBuffer);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "GetBufferByIndex failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		hr = outputBuffer->lpVtbl->Lock(outputBuffer, &buffer, &cbMaxLength, &cbCurrentLength);
-
-		if (FAILED(hr))
-		{
-			WLog_Print(h264->log, WLOG_ERROR, "Lock failure: 0x%08" PRIX32 "", hr);
-			goto error;
-		}
-
-		BOOL keepLocked = FALSE;
-		if (!mf_publish_picture(h264, sys, buffer, cbCurrentLength, &keepLocked))
-		{
-			(void)outputBuffer->lpVtbl->Unlock(outputBuffer);
-			goto error;
-		}
-
-		if (keepLocked)
-		{
-			/* the planes are read in place, unlocked by mf_release_picture */
-			sys->lockedBuffer = outputBuffer;
-			outputBuffer = nullptr;
-		}
-		else
-		{
-			hr = outputBuffer->lpVtbl->Unlock(outputBuffer);
-
-			if (FAILED(hr))
-			{
-				WLog_Print(h264->log, WLOG_ERROR, "Unlock failure: 0x%08" PRIX32 "", hr);
-				goto error;
-			}
-		}
-
-		rc = 1;
-	}
+	rc = mf_fetch_picture(h264, sys, inputTime, holdsPicture && !sys->pictureLate);
 
 error:
-	if (outputBuffer)
-		outputBuffer->lpVtbl->Release(outputBuffer);
 	if (inputSample)
 		inputSample->lpVtbl->Release(inputSample);
 	if (inputBuffer)
