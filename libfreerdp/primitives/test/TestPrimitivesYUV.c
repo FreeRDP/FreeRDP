@@ -2462,7 +2462,7 @@ int TestPrimitivesYUV(int argc, char* argv[])
 			errno = 0;
 			roi.width = strtoul(str, nullptr, 0);
 			if (errno == 0)
-				roi.height = strtoul(str, nullptr, 0);
+				roi.height = strtoul(ptr, nullptr, 0);
 			reset = errno != 0;
 		}
 
