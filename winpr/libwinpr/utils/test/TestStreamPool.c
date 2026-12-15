@@ -63,6 +63,7 @@ out:
  * "in use <= capacity" read before the lock saw the capacity before a burst grew it and the count
  * after (#14568: sdl-freerdp aborted on ((pool->uSize <= pool->uCapacity)) during a session). */
 #define STRESS_THREADS 4
+#define STRESS_STATS_THREADS 1
 #define STRESS_MS 3000
 #define STRESS_BURST_MAX 256
 
@@ -108,24 +109,46 @@ static DWORD WINAPI stress_thread(LPVOID arg)
 	return 0;
 }
 
+/* StreamPool_WaitForReturn dumps the statistics while other threads still use the pool, so the
+ * dump must not read the counters outside the lock either: read them in a loop from another
+ * thread while the workers take and return. */
+static DWORD WINAPI stress_stats_thread(LPVOID arg)
+{
+	StressArg* a = arg;
+	char buffer[4096] = WINPR_C_ARRAY_INIT;
+	const UINT64 end = GetTickCount64() + STRESS_MS;
+	while (GetTickCount64() < end)
+	{
+		if (!StreamPool_GetStatistics(a->pool, buffer, sizeof(buffer)))
+		{
+			a->failed = TRUE;
+			return 1;
+		}
+		a->ops++;
+	}
+	return 0;
+}
+
 static BOOL test_threads(void)
 {
 	wStreamPool* pool = StreamPool_New(TRUE, 64);
 	if (!pool)
 		return FALSE;
-	StressArg args[STRESS_THREADS] = WINPR_C_ARRAY_INIT;
-	HANDLE threads[STRESS_THREADS] = WINPR_C_ARRAY_INIT;
+	StressArg args[STRESS_THREADS + STRESS_STATS_THREADS] = WINPR_C_ARRAY_INIT;
+	HANDLE threads[STRESS_THREADS + STRESS_STATS_THREADS] = WINPR_C_ARRAY_INIT;
 	BOOL ok = TRUE;
-	for (size_t x = 0; x < STRESS_THREADS; x++)
+	for (size_t x = 0; x < STRESS_THREADS + STRESS_STATS_THREADS; x++)
 	{
 		args[x].pool = pool;
 		args[x].id = x;
-		threads[x] = CreateThread(nullptr, 0, stress_thread, &args[x], 0, nullptr);
+		const LPTHREAD_START_ROUTINE fkt =
+		    (x < STRESS_THREADS) ? stress_thread : stress_stats_thread;
+		threads[x] = CreateThread(nullptr, 0, fkt, &args[x], 0, nullptr);
 		if (!threads[x])
 			ok = FALSE;
 	}
 	UINT64 ops = 0;
-	for (size_t x = 0; x < STRESS_THREADS; x++)
+	for (size_t x = 0; x < STRESS_THREADS + STRESS_STATS_THREADS; x++)
 	{
 		if (!threads[x])
 			continue;
@@ -140,8 +163,8 @@ static BOOL test_threads(void)
 		              StreamPool_UsedCount(pool));
 		ok = FALSE;
 	}
-	printf("threads: %d threads, %" PRIu64 " takes and returns in %d ms\n", STRESS_THREADS, ops,
-	       STRESS_MS);
+	printf("threads: %d workers and %d statistics readers, %" PRIu64 " operations in %d ms\n",
+	       STRESS_THREADS, STRESS_STATS_THREADS, ops, STRESS_MS);
 	StreamPool_Free(pool);
 	return ok;
 }

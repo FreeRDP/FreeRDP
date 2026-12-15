@@ -507,6 +507,12 @@ char* StreamPool_GetStatistics(wStreamPool* pool, char* buffer, size_t size)
 	if (!buffer || (size < 1))
 		return nullptr;
 
+	/* The counters and the arrays change under the pool's lock: hold it for the whole dump.
+	 * StreamPool_WaitForReturn calls this in a loop exactly while other threads still take and
+	 * return streams, so reading the counters here without the lock races with the writers
+	 * (same locking rule as #14568, fixed for the assert checks in #14576). */
+	StreamPool_Lock(pool);
+
 	size_t used = 0;
 	int offset = _snprintf(buffer, size - 1,
 	                       "aSize    =%" PRIuz ", uSize    =%" PRIuz ", aCapacity=%" PRIuz
@@ -516,8 +522,6 @@ char* StreamPool_GetStatistics(wStreamPool* pool, char* buffer, size_t size)
 		used += (size_t)offset;
 
 #if defined(WITH_DEBUG_STREAMPOOL)
-	StreamPool_Lock(pool);
-
 	offset = _snprintf(&buffer[used], size - 1 - used, "\n-- dump used array take locations --\n");
 	if ((offset > 0) && ((size_t)offset < size - used))
 		used += (size_t)offset;
@@ -553,8 +557,9 @@ char* StreamPool_GetStatistics(wStreamPool* pool, char* buffer, size_t size)
 			used += (size_t)offset;
 	}
 	free((void*)entry.msg);
-	StreamPool_Unlock(pool);
 #endif
+	StreamPool_Unlock(pool);
+
 	buffer[used] = '\0';
 	return buffer;
 }
