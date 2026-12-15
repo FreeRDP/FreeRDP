@@ -114,88 +114,6 @@ BOOL avc420_ensure_buffer(H264_CONTEXT* h264, UINT32 stride, UINT32 width, UINT3
 	return yuv_ensure_buffer(h264, stride, width, height, width);
 }
 
-void h264_i420_picture_free(H264_I420_PICTURE* picture)
-{
-	if (!picture)
-		return;
-	winpr_aligned_free(picture->data);
-	const H264_I420_PICTURE empty = WINPR_C_ARRAY_INIT;
-	*picture = empty;
-}
-
-/* Lays the planes out for width x height, padded like yuv_ensure_buffer: the conversion
- * primitives may touch a few columns and rows beyond the picture. Grows only. */
-WINPR_ATTR_NODISCARD
-static BOOL h264_i420_picture_ensure(H264_I420_PICTURE* picture, UINT32 width, UINT32 height)
-{
-	WINPR_ASSERT(picture);
-
-	if ((width == 0) || (height == 0) || (width > UINT16_MAX) || (height > UINT16_MAX))
-		return FALSE;
-
-	const size_t lumaStride = (width + 15ull) / 16ull * 16ull + 32ull;
-	const size_t chromaStride = lumaStride / 2ull;
-	const size_t lumaRows = (height + 1ull) / 2ull * 2ull + 32ull;
-	const size_t chromaRows = lumaRows / 2ull;
-	const size_t lumaSize = lumaStride * lumaRows;
-	const size_t chromaSize = chromaStride * chromaRows;
-	const size_t size = lumaSize + 2ull * chromaSize;
-
-	if (picture->capacity < size)
-	{
-		BYTE* data = winpr_aligned_calloc(size, 1, 32);
-		if (!data)
-			return FALSE;
-		winpr_aligned_free(picture->data);
-		picture->data = data;
-		picture->capacity = size;
-	}
-
-	picture->plane[0] = picture->data;
-	picture->plane[1] = picture->data + lumaSize;
-	picture->plane[2] = picture->data + lumaSize + chromaSize;
-	picture->stride[0] = (UINT32)lumaStride;
-	picture->stride[1] = (UINT32)chromaStride;
-	picture->stride[2] = (UINT32)chromaStride;
-	return TRUE;
-}
-
-/* Splits n Cb/Cr pairs into the two chroma planes */
-static void h264_deinterleave_row(const BYTE* WINPR_RESTRICT uv, BYTE* WINPR_RESTRICT u,
-                                  BYTE* WINPR_RESTRICT v, size_t n)
-{
-	for (size_t x = 0; x < n; x++)
-	{
-		u[x] = uv[2 * x];
-		v[x] = uv[2 * x + 1];
-	}
-}
-
-BOOL h264_i420_picture_from_nv12(H264_I420_PICTURE* WINPR_RESTRICT picture,
-                                 const BYTE* WINPR_RESTRICT pY, UINT32 yStride,
-                                 const BYTE* WINPR_RESTRICT pUV, UINT32 uvStride, UINT32 width,
-                                 UINT32 height)
-{
-	if (!picture || !pY || !pUV)
-		return FALSE;
-
-	const size_t chromaWidth = (width + 1ull) / 2ull;
-	const size_t chromaHeight = (height + 1ull) / 2ull;
-	if ((yStride < width) || (uvStride < 2ull * chromaWidth))
-		return FALSE;
-
-	if (!h264_i420_picture_ensure(picture, width, height))
-		return FALSE;
-
-	for (size_t y = 0; y < height; y++)
-		memcpy(&picture->plane[0][y * picture->stride[0]], &pY[y * yStride], width);
-
-	for (size_t y = 0; y < chromaHeight; y++)
-		h264_deinterleave_row(&pUV[y * uvStride], &picture->plane[1][y * picture->stride[1]],
-		                      &picture->plane[2][y * picture->stride[2]], chromaWidth);
-	return TRUE;
-}
-
 void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT32 stride[3],
                            UINT32 width, UINT32 height)
 {
@@ -212,6 +130,25 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
 	h264->YUVWidth = width;
 	h264->YUVHeight = height;
 	h264->yuv444 = FALSE;
+	h264->nv12 = FALSE;
+}
+
+void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* pUV, UINT32 uvStride,
+                           UINT32 width, UINT32 height)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(!h264->Compressor);
+
+	h264->pYUVData[0] = pY;
+	h264->pYUVData[1] = pUV;
+	h264->pYUVData[2] = nullptr;
+	h264->iStride[0] = yStride;
+	h264->iStride[1] = uvStride;
+	h264->iStride[2] = 0;
+	h264->YUVWidth = width;
+	h264->YUVHeight = height;
+	h264->yuv444 = FALSE;
+	h264->nv12 = TRUE;
 }
 
 void h264_clear_decoded(H264_CONTEXT* h264)
@@ -226,6 +163,7 @@ void h264_clear_decoded(H264_CONTEXT* h264)
 	}
 	h264->YUVWidth = 0;
 	h264->YUVHeight = 0;
+	h264->nv12 = FALSE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -426,6 +364,17 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 	if (h264->yuv444)
 	{
 		if (!yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
+			return -1002;
+		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
+		return 1;
+	}
+
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
+		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
+		if (!yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
+		                                pDstData, nDstStep, regionRects, numRegionRects))
 			return -1002;
 		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
 		return 1;
@@ -1409,9 +1358,18 @@ static BOOL avc444_process_rects(H264_CONTEXT* h264, const BYTE* pSrcData, UINT3
 	pYUVDstData[0] = ppYUVDstData[0];
 	pYUVDstData[1] = ppYUVDstData[1];
 	pYUVDstData[2] = ppYUVDstData[2];
-	if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
-	                           pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
-	                           nrRects))
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { pYUVData[0], pYUVData[1] };
+		const UINT32 nv12Stride[2] = { piStride[0], piStride[1] };
+		if (!yuv444_context_decode_nv12(h264->yuv, (BYTE)type, pNV12, nv12Stride, h264->YUVHeight,
+		                                pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep,
+		                                rects, nrRects))
+			return FALSE;
+	}
+	else if (!yuv444_context_decode(h264->yuv, (BYTE)type, pYUVData, piStride, h264->YUVHeight,
+	                                pYUVDstData, piDstStride, DstFormat, pDstData, nDstStep, rects,
+	                                nrRects))
 		return FALSE;
 
 	*picture = TRUE;
@@ -1592,6 +1550,7 @@ static BOOL h264_context_init(H264_CONTEXT* h264)
 
 	h264->subsystem = nullptr;
 	h264->yuv444 = FALSE;
+	h264->nv12 = FALSE;
 	if (!InitOnceExecuteOnce(&subsystems_once, h264_register_subsystems, nullptr, nullptr))
 		return FALSE;
 

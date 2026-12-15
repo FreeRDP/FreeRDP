@@ -116,9 +116,6 @@ typedef struct
 
 	BOOL decoderStarted;
 
-	/* I420 of a semi-planar output picture */
-	H264_I420_PICTURE i420;
-
 	/* encoder state */
 	BOOL encoderStarted;
 	int32_t encoderWidth; /* dimensions the encoder is currently configured for */
@@ -997,10 +994,9 @@ static int mediacodec_compress(H264_CONTEXT* h264, const BYTE** pSrcYuv, const U
 	}
 }
 
-/* Publishes the current output buffer to h264.c as I420: planar output, as configured, is read
- * in place (the buffer is released with the next picture); semi-planar output of decoders that
- * ignored the configuration is deinterleaved once and the buffer released right away. The
- * buffer size was checked against the layout. */
+/* Publishes the current output buffer to h264.c, read in place (the buffer is released with the
+ * next picture): planar output, as configured, as I420; semi-planar output of decoders that
+ * ignored the configuration as NV12. The buffer size was checked against the layout. */
 WINPR_ATTR_NODISCARD
 static BOOL mediacodec_publish(H264_CONTEXT* h264, H264_CONTEXT_MEDIACODEC* sys,
                                const uint8_t* buffer, size_t lumaSize, size_t chromaSize)
@@ -1028,18 +1024,10 @@ static BOOL mediacodec_publish(H264_CONTEXT* h264, H264_CONTEXT_MEDIACODEC* sys,
 		return TRUE;
 	}
 
-	const uint8_t* luma = buffer + cropTop * stride + cropLeft;
-	const uint8_t* chroma = buffer + lumaSize + (cropTop / 2u) * stride + (cropLeft & ~(size_t)1);
-	const BOOL rc = h264_i420_picture_from_nv12(&sys->i420, luma, (UINT32)stride, chroma,
-	                                            (UINT32)stride, width, height);
-	release_current_outputbuffer(h264);
-	if (!rc)
-	{
-		WLog_Print(h264->log, WLOG_ERROR, "MediaCodec NV12 to I420 conversion failed");
-		return FALSE;
-	}
-
-	h264_set_decoded_i420(h264, sys->i420.plane, sys->i420.stride, width, height);
+	BYTE* luma = WINPR_CAST_CONST_PTR_AWAY(buffer, BYTE*) + cropTop * stride + cropLeft;
+	BYTE* chroma = WINPR_CAST_CONST_PTR_AWAY(buffer, BYTE*) + lumaSize + (cropTop / 2u) * stride +
+	               (cropLeft & ~(size_t)1);
+	h264_set_decoded_nv12(h264, luma, (UINT32)stride, chroma, (UINT32)stride, width, height);
 	return TRUE;
 }
 
@@ -1297,7 +1285,6 @@ static void mediacodec_uninit(H264_CONTEXT* h264)
 	mediacodec_encoder_release(h264->log, sys);
 	free(sys->outputData);
 	sys->outputData = nullptr;
-	h264_i420_picture_free(&sys->i420);
 	free(sys->spsPpsData);
 	sys->spsPpsData = nullptr;
 
