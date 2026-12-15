@@ -265,81 +265,74 @@ static void planar_delta_encode_reference_plane(const BYTE* inPlane, UINT32 widt
 	}
 }
 
-static BOOL TestPlanarDeltaEncodeSse2(void)
+static BOOL TestPlanarDeltaEncode(void)
 {
 	static const size_t lengths[] = {
 		0, 1, 15, 16, 17, 31, 32, 33, 64, 255, 256, 257, 4032, 65536
 	};
 	const size_t maxLength = 65536;
 	BOOL rc = FALSE;
-	const BOOL sse2Available = planar_delta_encode_sse2_available();
 	BYTE* src = malloc(maxLength);
 	BYTE* reference = malloc(maxLength);
 	BYTE* scalar = malloc(maxLength);
-	BYTE* sse2 = malloc(maxLength);
+	BYTE* encoded = malloc(maxLength);
 
 	(void)printf("---------------------- start %s ----------------------\n", __func__);
 
-	if (!src || !reference || !scalar || !sse2)
+	if (!src || !reference || !scalar || !encoded)
 		goto fail;
 
-	if (!sse2Available)
-		(void)printf("%s: SSE2 not available, vector comparison skipped\n", __func__);
-
-	if (sse2Available)
+	for (size_t i = 0; i < ARRAYSIZE(lengths); i++)
 	{
-		for (size_t i = 0; i < ARRAYSIZE(lengths); i++)
-		{
-			const size_t count = lengths[i];
+		const size_t count = lengths[i];
 
+		for (size_t x = 0; x < count; x++)
+		{
+			if (count == maxLength)
+			{
+				/* Covers every byte value pair exactly once. */
+				src[x] = (BYTE)x;
+				reference[x] = (BYTE)(x >> 8);
+			}
+			else
+			{
+				src[x] = (BYTE)(x * 37 + count * 11);
+				reference[x] = (BYTE)(x * 91 + count * 17 + 3);
+			}
+		}
+
+		memset(scalar, 0xA5, maxLength);
+		memset(encoded, 0x5A, maxLength);
+		freerdp_bitmap_planar_delta_encode_scalar(src, reference, scalar, count);
+		planar_delta_encode(src, reference, encoded, count);
+
+		if (memcmp(scalar, encoded, count) != 0)
+		{
 			for (size_t x = 0; x < count; x++)
 			{
-				if (count == maxLength)
+				if (scalar[x] != encoded[x])
 				{
-					/* Covers every byte value pair exactly once. */
-					src[x] = (BYTE)x;
-					reference[x] = (BYTE)(x >> 8);
-				}
-				else
-				{
-					src[x] = (BYTE)(x * 37 + count * 11);
-					reference[x] = (BYTE)(x * 91 + count * 17 + 3);
+					(void)fprintf(stderr,
+					              "%s: mismatch count=%" PRIuz " offset=%" PRIuz " scalar=%02" PRIx8
+					              " encoded=%02" PRIx8 "\n",
+					              __func__, count, x, scalar[x], encoded[x]);
+					break;
 				}
 			}
-
-			memset(scalar, 0xA5, maxLength);
-			memset(sse2, 0x5A, maxLength);
-			freerdp_bitmap_planar_delta_encode_scalar(src, reference, scalar, count);
-			planar_delta_encode_sse2(src, reference, sse2, count);
-
-			if (memcmp(scalar, sse2, count) != 0)
-			{
-				for (size_t x = 0; x < count; x++)
-				{
-					if (scalar[x] != sse2[x])
-					{
-						(void)fprintf(stderr,
-						              "%s: mismatch count=%" PRIuz " offset=%" PRIuz
-						              " scalar=%02" PRIx8 " sse2=%02" PRIx8 "\n",
-						              __func__, count, x, scalar[x], sse2[x]);
-						break;
-					}
-				}
-				goto fail;
-			}
+			goto fail;
 		}
 	}
 
 	/* The encoder treats the rows after the first one as one continuous delta range.
-	 * Compare that form and the SSE2 kernel with the original row based formulation,
-	 * including widths that are not multiples of the 16 byte vector width. */
+	 * Compare that form with the original row based formulation, including widths
+	 * that are not multiples of the 16 byte vector width. */
 	{
 		static const UINT32 widths[] = { 1, 2, 3, 15, 16, 17, 31, 32, 64 };
 		static const UINT32 heights[] = { 1, 2, 3, 17 };
 		BYTE plane[64 * 17] = WINPR_C_ARRAY_INIT;
 		BYTE referencePlane[64 * 17] = WINPR_C_ARRAY_INIT;
 		BYTE scalarPlane[64 * 17] = WINPR_C_ARRAY_INIT;
-		BYTE sse2Plane[64 * 17] = WINPR_C_ARRAY_INIT;
+		BYTE encodedPlane[64 * 17] = WINPR_C_ARRAY_INIT;
 
 		for (size_t x = 0; x < ARRAYSIZE(plane); x++)
 			plane[x] = (BYTE)(x * 73 + (x >> 3) * 19);
@@ -354,23 +347,22 @@ static BOOL TestPlanarDeltaEncodeSse2(void)
 
 				memset(referencePlane, 0xA5, sizeof(referencePlane));
 				memset(scalarPlane, 0x5A, sizeof(scalarPlane));
-				memset(sse2Plane, 0x3C, sizeof(sse2Plane));
+				memset(encodedPlane, 0x3C, sizeof(encodedPlane));
 
 				planar_delta_encode_reference_plane(plane, width, height, referencePlane);
 				CopyMemory(scalarPlane, plane, width);
-				CopyMemory(sse2Plane, plane, width);
+				CopyMemory(encodedPlane, plane, width);
 
 				if (height > 1)
 				{
 					const size_t count = 1ull * width * (height - 1);
 					freerdp_bitmap_planar_delta_encode_scalar(&plane[width], plane,
 					                                          &scalarPlane[width], count);
-					if (sse2Available)
-						planar_delta_encode_sse2(&plane[width], plane, &sse2Plane[width], count);
+					planar_delta_encode(&plane[width], plane, &encodedPlane[width], count);
 				}
 
 				if ((memcmp(referencePlane, scalarPlane, planeSize) != 0) ||
-				    (sse2Available && (memcmp(referencePlane, sse2Plane, planeSize) != 0)))
+				    (memcmp(referencePlane, encodedPlane, planeSize) != 0))
 				{
 					(void)fprintf(stderr,
 					              "%s: plane mismatch width=%" PRIu32 " height=%" PRIu32 "\n",
@@ -386,13 +378,14 @@ fail:
 	free(src);
 	free(reference);
 	free(scalar);
-	free(sse2);
+	free(encoded);
 	(void)printf("%s: %s\n", __func__, rc ? "SUCCESS" : "FAILED");
 	(void)printf("----------------------   end %s ----------------------\n", __func__);
 	(void)fflush(stdout);
 	(void)fflush(stderr);
 	return rc;
 }
+
 #endif
 
 static BOOL TestPlanar(const UINT32 format)
@@ -566,7 +559,7 @@ int TestFreeRDPCodecPlanar(int argc, char* argv[])
 	WINPR_UNUSED(argv);
 
 #if defined(BUILD_TESTING_INTERNAL)
-	if (!TestPlanarDeltaEncodeSse2())
+	if (!TestPlanarDeltaEncode())
 		goto fail;
 #endif
 

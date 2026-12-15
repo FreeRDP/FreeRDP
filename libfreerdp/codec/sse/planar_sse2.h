@@ -26,9 +26,8 @@
 
 #include <freerdp/api.h>
 
-FREERDP_LOCAL BOOL planar_delta_encode_sse2_available(void);
-FREERDP_LOCAL void planar_delta_encode_sse2(const BYTE* WINPR_RESTRICT src,
-                                            const BYTE* WINPR_RESTRICT reference,
-                                            BYTE* WINPR_RESTRICT dst, size_t count);
+FREERDP_LOCAL void planar_delta_encode(const BYTE* WINPR_RESTRICT src,
+                                       const BYTE* WINPR_RESTRICT reference,
+                                       BYTE* WINPR_RESTRICT dst, size_t count);
 
 #endif /* FREERDP_LIB_CODEC_SSE_PLANAR_SSE2_H */
