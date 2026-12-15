@@ -318,6 +318,118 @@ fail:
 	return rc;
 }
 
+/* Decode rects of a random width x height frame with and without worker threads, as YUV420 and
+ * through each AVC444 pass. The output and the 4:4:4 planes must be identical, and the input must
+ * not change. */
+static BOOL test_decode_frame(UINT32 width, UINT32 height, const RECTANGLE_16* rects, UINT32 count,
+                              const char* what)
+{
+	BOOL rc = FALSE;
+	const int types[] = { -1, AVC444_LUMA, AVC444_CHROMAv1, AVC444_CHROMAv2 };
+	/* padded as the H264 layer pads them, see TEST_STRIDE */
+	const UINT32 stride = width + 32u - width % 16u;
+	const size_t size = 1ull * stride * (height + 32u - height % 16u);
+	const UINT32 yuvStride[3] = { stride, (stride + 1) / 2, (stride + 1) / 2 };
+	const UINT32 stride444[3] = { stride, stride, stride };
+	const UINT32 dstStep = stride * 4u;
+	/* a plane each: the input, a copy of it, and the 4:4:4 planes of each context */
+	BYTE* planes = calloc(12, size);
+	/* the output of each context */
+	BYTE* dst = calloc(8, size);
+	YUV_CONTEXT* contexts[2] = { yuv_context_new(FALSE, 0),
+		                         yuv_context_new(FALSE, THREADING_FLAGS_DISABLE_THREADS) };
+
+	if (!planes || !dst || !contexts[0] || !contexts[1])
+		goto fail;
+	if (winpr_RAND_pseudo(planes, 3 * size) < 0)
+		goto fail;
+	memcpy(&planes[3 * size], planes, 3 * size);
+	for (size_t c = 0; c < ARRAYSIZE(contexts); c++)
+	{
+		if (!yuv_context_reset(contexts[c], width, height))
+			goto fail;
+	}
+
+	for (size_t t = 0; t < ARRAYSIZE(types); t++)
+	{
+		for (size_t c = 0; c < ARRAYSIZE(contexts); c++)
+		{
+			const BYTE* yuv[3] = { planes, &planes[size], &planes[2 * size] };
+			BYTE* yuv444[3] = { &planes[(6 + 3 * c) * size], &planes[(7 + 3 * c) * size],
+				                &planes[(8 + 3 * c) * size] };
+			BYTE* out = &dst[4 * c * size];
+			BOOL ok = FALSE;
+
+			if (types[t] < 0)
+				ok = yuv420_context_decode(contexts[c], yuv, yuvStride, height, PIXEL_FORMAT_BGRX32,
+				                           out, dstStep, rects, count);
+			else
+				ok = yuv444_context_decode(contexts[c], WINPR_ASSERTING_INT_CAST(BYTE, types[t]),
+				                           yuv, yuvStride, height, yuv444, stride444,
+				                           PIXEL_FORMAT_BGRX32, out, dstStep, rects, count);
+			if (!ok)
+			{
+				(void)fprintf(stderr, "[%s] %s: decode %d failed\n", TEST_TAG, what, types[t]);
+				goto fail;
+			}
+		}
+
+		if (memcmp(planes, &planes[3 * size], 3 * size) != 0)
+		{
+			(void)fprintf(stderr, "[%s] %s: decode %d changed its input\n", TEST_TAG, what,
+			              types[t]);
+			goto fail;
+		}
+		if (memcmp(&planes[6 * size], &planes[9 * size], 3 * size) != 0)
+		{
+			(void)fprintf(stderr, "[%s] %s: decode %d: 4:4:4 planes differ with threads\n",
+			              TEST_TAG, what, types[t]);
+			goto fail;
+		}
+		if (memcmp(dst, &dst[4 * size], 4 * size) != 0)
+		{
+			(void)fprintf(stderr, "[%s] %s: decode %d differs with threads\n", TEST_TAG, what,
+			              types[t]);
+			goto fail;
+		}
+	}
+	rc = TRUE;
+
+fail:
+	yuv_context_free(contexts[0]);
+	yuv_context_free(contexts[1]);
+	free(planes);
+	free(dst);
+	return rc;
+}
+
+/* Fewer rectangles than the worker threads convert in an update (1080): rows of 32x32 squares,
+ * broken twice by a rectangle wider than a decoder tile (YUV_TILE_SIZE, 512 by default). The worker
+ * threads convert and combine the squares in runs of 16, which cover 128x128 pixels, and in shorter
+ * ones that end at a wider rectangle or at the last square. They convert a wider one tile by tile,
+ * and combine it alone. */
+static BOOL test_decode_runs(void)
+{
+	const RECTANGLE_16 wide[] = { { 0, 480, 704, 720 }, { 720, 480, 1280, 720 } };
+	RECTANGLE_16 rects[590 + ARRAYSIZE(wide)] = WINPR_C_ARRAY_INIT;
+	UINT32 count = 0;
+
+	for (UINT16 x = 0; x < 590; x++)
+	{
+		const UINT16 left = (UINT16)(32 * (x % 40));
+		const UINT16 top = (UINT16)(32 * (x / 40));
+		const RECTANGLE_16 square = { left, top, (UINT16)(left + 32), (UINT16)(top + 32) };
+
+		if (x == 300)
+			rects[count++] = wide[0];
+		if (x == 580)
+			rects[count++] = wide[1];
+		rects[count++] = square;
+	}
+
+	return test_decode_frame(1280, 720, rects, count, "runs of squares");
+}
+
 int TestFreeRDPCodecYuv(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	int rc = -1;
@@ -330,7 +442,7 @@ int TestFreeRDPCodecYuv(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv
 		goto fail;
 	if (winpr_RAND_pseudo(src, 1ull * TEST_HEIGHT * srcStep) < 0)
 		goto fail;
-	if (!test_decode_many())
+	if (!test_decode_many() || !test_decode_runs())
 		goto fail;
 	if (!test_width(threaded, single, src, srcStep, TEST_WIDTH) ||
 	    !test_width(threaded, single, src, srcStep, 200))
