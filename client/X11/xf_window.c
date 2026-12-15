@@ -1515,6 +1515,25 @@ hide:
 #endif
 }
 
+void xf_RestackWindowInputRegions(xfContext* xfc)
+{
+	WINPR_ASSERT(xfc);
+	if (!xfc->xfRail || !xfc->xfRail->windows)
+		return;
+	xf_lock_x11(xfc);
+	ULONG_PTR* keys = nullptr;
+	const size_t count = HashTable_GetKeys(xfc->xfRail->windows, &keys);
+	for (size_t i = 0; i < count; i++)
+	{
+		xfAppWindow* appWindow = xf_rail_get_window(xfc, *(UINT64*)keys[i], FALSE, TRUE);
+		if (appWindow && appWindow->inputMapped)
+			xf_UpdateWindowInputRegion(xfc, appWindow);
+		xf_rail_return_window(appWindow, FALSE, TRUE);
+	}
+	free(keys);
+	xf_unlock_x11(xfc);
+}
+
 void xf_StartLocalMoveSize(xfContext* xfc, xfAppWindow* appWindow, int direction, int x, int y)
 {
 	if (appWindow->local_move.state != LMS_NOT_ACTIVE)

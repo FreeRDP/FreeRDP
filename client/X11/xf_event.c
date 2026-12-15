@@ -1073,6 +1073,14 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 		if (xfc->remote_app && xfc->rail)
 			return xf_rail_schedule_workarea(xfc);
 	}
+	/* A WM can keep unmanaged windows on top when it raises a window. Then a
+	 * margin helper covers a window which is above the owner of the helper. */
+	if ((event->window == root) && (event->atom == xfc->NET_CLIENT_LIST_STACKING))
+	{
+		if (xfc->remote_app)
+			xf_RestackWindowInputRegions(xfc);
+		return TRUE;
+	}
 
 	/*
 	 * This section handles sending the appropriate commands to the rail server

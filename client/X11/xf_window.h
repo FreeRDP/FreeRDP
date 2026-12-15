@@ -143,6 +143,7 @@ void xf_UpdateWindowSizeHints(xfContext* xfc, xfAppWindow* appWindow);
 void xf_ClearWindowInputWatches(xfContext* xfc);
 BOOL xf_WindowInputAncestorEvent(xfContext* xfc, const XEvent* event);
 void xf_UpdateWindowInputRegion(xfContext* xfc, xfAppWindow* appWindow);
+void xf_RestackWindowInputRegions(xfContext* xfc);
 void xf_StartLocalMoveSize(xfContext* xfc, xfAppWindow* appWindow, int direction, int x, int y);
 /* Return whether a surface repaint is required after releasing the window lock. */
 WINPR_ATTR_NODISCARD

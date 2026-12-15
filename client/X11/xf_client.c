@@ -1875,6 +1875,8 @@ BOOL xf_setup_x11(xfContext* xfc)
 	xfc->NET_CURRENT_DESKTOP =
 	    Logging_XInternAtom(xfc->log, xfc->display, "_NET_CURRENT_DESKTOP", False);
 	xfc->NET_WORKAREA = Logging_XInternAtom(xfc->log, xfc->display, "_NET_WORKAREA", False);
+	xfc->NET_CLIENT_LIST_STACKING =
+	    Logging_XInternAtom(xfc->log, xfc->display, "_NET_CLIENT_LIST_STACKING", False);
 	xfc->NET_WM_STATE = get_supported_atom(xfc, "_NET_WM_STATE");
 	xfc->NET_WM_STATE_MODAL = get_supported_atom(xfc, "_NET_WM_STATE_MODAL");
 	xfc->NET_WM_STATE_STICKY = get_supported_atom(xfc, "_NET_WM_STATE_STICKY");
