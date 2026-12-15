@@ -1491,6 +1491,15 @@ BOOL transport_get_peer_address(rdpTransport* transport, struct sockaddr_storage
 	return TRUE;
 }
 
+BOOL transport_get_gateway_udp_info(rdpTransport* transport, rdpGatewayUdpInfo* info)
+{
+	WINPR_ASSERT(transport);
+	WINPR_ASSERT(info);
+	if (!transport->GatewayEnabled || !transport->gateway)
+		return FALSE;
+	return gateway_get_udp_info(transport->gateway, info);
+}
+
 BOOL transport_get_local_address(rdpTransport* transport, struct sockaddr_storage* address,
                                  size_t* length)
 {

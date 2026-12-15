@@ -165,6 +165,10 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL transport_get_peer_address(rdpTransport* transport,
                                               struct sockaddr_storage* address, size_t* length);
 
+/** Parameters for the [MS-TSGU] RDGUDP side channel when connected through an HTTP RD Gateway. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL transport_get_gateway_udp_info(rdpTransport* transport, rdpGatewayUdpInfo* info);
+
 /** Local address of the main connection; only available for direct TCP. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL transport_get_local_address(rdpTransport* transport,

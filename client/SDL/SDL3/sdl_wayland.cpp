@@ -19,11 +19,20 @@
 #include "sdl_wayland.hpp"
 #include "sdl_utils.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include <winpr/platform.h>
+#include <freerdp/log.h>
+
+#define TAG CLIENT_TAG("sdl.wayland")
 
 #if defined(WITH_SDL_WAYLAND_NATIVE)
+
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
@@ -36,6 +45,10 @@ struct WlMoveCtx
 	wl_registry* registry = nullptr;
 	wl_seat* seat = nullptr;
 	wl_pointer* pointer = nullptr;
+	wl_compositor* compositor = nullptr;
+	wl_subcompositor* subcompositor = nullptr;
+	wl_shm* shm = nullptr;
+	wl_buffer* probeBuffer = nullptr;
 	uint32_t buttonSerial = 0;
 	bool initTried = false;
 };
@@ -130,6 +143,18 @@ static void registry_global(WINPR_ATTR_UNUSED void* data, wl_registry* reg, uint
 		if (g_wl.seat)
 			wl_seat_add_listener(g_wl.seat, &s_seat_listener, nullptr);
 	}
+	/* Versions 6 and later send surface events the probe has no handler for. */
+	else if (!g_wl.compositor && (strcmp(iface, wl_compositor_interface.name) == 0))
+	{
+		const uint32_t v = (version < 4) ? version : 4;
+		g_wl.compositor =
+		    static_cast<wl_compositor*>(wl_registry_bind(reg, name, &wl_compositor_interface, v));
+	}
+	else if (!g_wl.subcompositor && (strcmp(iface, wl_subcompositor_interface.name) == 0))
+		g_wl.subcompositor = static_cast<wl_subcompositor*>(
+		    wl_registry_bind(reg, name, &wl_subcompositor_interface, 1));
+	else if (!g_wl.shm && (strcmp(iface, wl_shm_interface.name) == 0))
+		g_wl.shm = static_cast<wl_shm*>(wl_registry_bind(reg, name, &wl_shm_interface, 1));
 }
 static void registry_global_remove(WINPR_ATTR_UNUSED void* data, WINPR_ATTR_UNUSED wl_registry* reg,
                                    WINPR_ATTR_UNUSED uint32_t name)
@@ -305,6 +330,213 @@ bool sdl_wayland_set_border_insets(WINPR_ATTR_UNUSED SDL_Window* window, WINPR_A
 bool sdl_wayland_set_maximized(WINPR_ATTR_UNUSED SDL_Window* window)
 {
 	return false;
+}
+
+#endif
+
+/* SDL tells the wl_output of a display since 3.4. */
+#if defined(WITH_SDL_WAYLAND_NATIVE) && SDL_VERSION_ATLEAST(3, 4, 0)
+
+struct SdlWaylandProbe
+{
+	wl_surface* surface = nullptr;
+	wl_subsurface* subsurface = nullptr;
+	std::vector<wl_output*> outputs;
+	SDL_DisplayID display = 0;
+	int x = -1;
+	int y = -1;
+	bool changed = false;
+};
+
+static void probe_changed(SdlWaylandProbe* probe)
+{
+	probe->changed = true;
+	if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
+		WLog_WARN(TAG, "sdl_push_user_event failed");
+}
+
+static void probe_enter(void* data, WINPR_ATTR_UNUSED wl_surface* surface, wl_output* output)
+{
+	auto* probe = static_cast<SdlWaylandProbe*>(data);
+	auto& outputs = probe->outputs;
+	if (!output || (std::find(outputs.begin(), outputs.end(), output) != outputs.end()))
+		return;
+	outputs.push_back(output);
+	probe_changed(probe);
+}
+
+static void probe_leave(void* data, WINPR_ATTR_UNUSED wl_surface* surface, wl_output* output)
+{
+	auto* probe = static_cast<SdlWaylandProbe*>(data);
+	auto& outputs = probe->outputs;
+	const auto it = std::find(outputs.begin(), outputs.end(), output);
+	if (it == outputs.end())
+		return;
+	outputs.erase(it);
+	probe_changed(probe);
+}
+
+static const wl_surface_listener& probeListener()
+{
+	static const wl_surface_listener listener = []
+	{
+		wl_surface_listener l = {};
+		l.enter = probe_enter;
+		l.leave = probe_leave;
+		return l;
+	}();
+	return listener;
+}
+
+/* wl_shm, not a single pixel buffer: wlroots never presents that one. */
+static wl_buffer* probe_buffer()
+{
+	if (g_wl.probeBuffer || !g_wl.shm)
+		return g_wl.probeBuffer;
+
+	const int32_t size = 4;
+	const int fd = memfd_create("freerdp-rail-probe", MFD_CLOEXEC);
+	if (fd < 0)
+		return nullptr;
+	if (ftruncate(fd, size) == 0)
+	{
+		if (auto* pool = wl_shm_create_pool(g_wl.shm, fd, size))
+		{
+			g_wl.probeBuffer =
+			    wl_shm_pool_create_buffer(pool, 0, 1, 1, size, WL_SHM_FORMAT_ARGB8888);
+			wl_shm_pool_destroy(pool);
+		}
+	}
+	close(fd);
+	return g_wl.probeBuffer;
+}
+
+SdlWaylandProbe* sdl_wayland_probe_create(SDL_Window* window)
+{
+	if (!window || !sdl::utils::isWaylandDriver())
+		return nullptr;
+	if (!ensure_init(window) && !g_wl.display)
+		return nullptr;
+	if (!g_wl.compositor || !g_wl.subcompositor)
+		return nullptr;
+
+	auto* parent = static_cast<wl_surface*>(SDL_GetPointerProperty(
+	    SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr));
+	auto* buffer = probe_buffer();
+	if (!parent || !buffer)
+		return nullptr;
+
+	auto* probe = new SdlWaylandProbe();
+	probe->surface = wl_compositor_create_surface(g_wl.compositor);
+	if (probe->surface)
+		probe->subsurface =
+		    wl_subcompositor_get_subsurface(g_wl.subcompositor, probe->surface, parent);
+	if (!probe->subsurface)
+	{
+		sdl_wayland_probe_destroy(probe);
+		return nullptr;
+	}
+	/* SDL's queue is dispatched while the client is idle too. */
+	wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(probe->surface), nullptr);
+	wl_surface_add_listener(probe->surface, &probeListener(), probe);
+	wl_subsurface_set_desync(probe->subsurface);
+
+	if (auto* region = wl_compositor_create_region(g_wl.compositor))
+	{
+		wl_surface_set_input_region(probe->surface, region);
+		wl_region_destroy(region);
+	}
+	wl_surface_attach(probe->surface, buffer, 0, 0);
+	wl_surface_commit(probe->surface);
+	wl_display_flush(g_wl.display);
+	return probe;
+}
+
+void sdl_wayland_probe_destroy(SdlWaylandProbe* probe)
+{
+	if (!probe)
+		return;
+	if (probe->subsurface)
+		wl_subsurface_destroy(probe->subsurface);
+	if (probe->surface)
+		wl_surface_destroy(probe->surface);
+	if (g_wl.display)
+		wl_display_flush(g_wl.display);
+	delete probe;
+}
+
+void sdl_wayland_probe_place(SdlWaylandProbe* probe, int x, int y)
+{
+	if (!probe || !probe->subsurface || ((x == probe->x) && (y == probe->y)))
+		return;
+	probe->x = x;
+	probe->y = y;
+	wl_subsurface_set_position(probe->subsurface, x, y);
+	wl_display_flush(g_wl.display);
+}
+
+SDL_DisplayID sdl_wayland_probe_display(SdlWaylandProbe* probe, bool* changed)
+{
+	if (changed)
+	{
+		*changed = probe && std::exchange(probe->changed, false);
+		if (!*changed)
+			return 0;
+	}
+	if (!probe)
+		return 0;
+	int count = 0;
+	SDL_DisplayID* displays = SDL_GetDisplays(&count);
+	if (!displays)
+		return 0;
+
+	SDL_DisplayID found = 0;
+	bool known = false;
+	const wl_output* output = probe->outputs.empty() ? nullptr : probe->outputs.back();
+	for (int i = 0; i < count; i++)
+	{
+		const auto props = SDL_GetDisplayProperties(displays[i]);
+		if (output && (SDL_GetPointerProperty(props, SDL_PROP_DISPLAY_WAYLAND_WL_OUTPUT_POINTER,
+		                                      nullptr) == output))
+			found = displays[i];
+		if (displays[i] == probe->display)
+			known = true;
+	}
+	SDL_free(displays);
+
+	/* An occluded probe can be on no output: keep the last display. */
+	if (found != 0)
+		probe->display = found;
+	else if (!known)
+		probe->display = 0;
+	return probe->display;
+}
+
+#else
+
+struct SdlWaylandProbe
+{
+};
+
+SdlWaylandProbe* sdl_wayland_probe_create(WINPR_ATTR_UNUSED SDL_Window* window)
+{
+	return nullptr;
+}
+
+void sdl_wayland_probe_destroy(WINPR_ATTR_UNUSED SdlWaylandProbe* probe)
+{
+}
+
+void sdl_wayland_probe_place(WINPR_ATTR_UNUSED SdlWaylandProbe* probe, WINPR_ATTR_UNUSED int x,
+                             WINPR_ATTR_UNUSED int y)
+{
+}
+
+SDL_DisplayID sdl_wayland_probe_display(WINPR_ATTR_UNUSED SdlWaylandProbe* probe, bool* changed)
+{
+	if (changed)
+		*changed = false;
+	return 0;
 }
 
 #endif

@@ -72,6 +72,24 @@ FREERDP_LOCAL rdpUdp* rdpudp_new(wLog* log, const BYTE* cookieHash, rdpUdpReceiv
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpudp_connect(rdpUdp* udp, const struct sockaddr* addr, size_t addrlen);
 
+/** Client (socketless, e.g. over [MS-TSGU] RDGUDP): sends datagrams via \b send and expects
+ *  incoming datagrams via rdpudp_receive(). \b maxMtu caps the offered/negotiated MTU
+ *  (0 uses the default RDP-UDP MTU). */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpudp_connect_custom(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom,
+                                         UINT16 maxMtu);
+
+/** Client (socketless, [MS-TSGU] RDGUDP proxy-established): attaches to an RDP-UDP v1
+ *  connection whose SYN/SYN+ACK exchange was already performed by the RD Gateway during
+ *  CONNECT_PKT using rdpudp_get_initial_sequence() as snSendISN, and completes the 3-way
+ *  handshake with an ACK. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpudp_attach_established(rdpUdp* udp, rdpUdpSendFn send, void* sendCustom,
+                                             UINT32 peerInitialSequence, UINT16 maxMtu);
+
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL UINT32 rdpudp_get_initial_sequence(const rdpUdp* udp);
+
 /** Server: responds to a client SYN with a SYN+ACK. Only version 3 is accepted; the
  *  caller must have already verified the SYN's cookieHash. Server connections are
  *  socketless: they use the send callback and receive datagrams via rdpudp_receive().
@@ -85,6 +103,11 @@ FREERDP_LOCAL BOOL rdpudp_accept(rdpUdp* udp, rdpUdpSendFn send, void* sendCusto
  *  @return FALSE if the connection failed */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpudp_receive(rdpUdp* udp, BYTE* data, size_t length);
+
+/** Socketless batch receive: processes one datagram without immediately flushing v1 ACKs or
+ *  timers; the caller must call rdpudp_check() after draining the receive batch. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpudp_receive_datagram(rdpUdp* udp, BYTE* data, size_t length);
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL SOCKET rdpudp_get_socket(const rdpUdp* udp);

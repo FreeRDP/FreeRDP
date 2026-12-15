@@ -34,7 +34,7 @@ if(BUILD_TESTING_INTERNAL)
     TestDvcPointer.c
   )
   if(WITH_RDPEUDP)
-    list(APPEND TESTS TestRdpUdp.c TestClientStaticBridge.c)
+    list(APPEND TESTS TestRdpUdp.c TestRdgUdp.c TestClientStaticBridge.c)
   endif()
   if(WITH_RDPEUDP_SERVER)
     list(APPEND TESTS TestServerTunnel.c TestUdpListener.c)

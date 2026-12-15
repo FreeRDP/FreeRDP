@@ -34,6 +34,12 @@
 #include <winpr/winsock.h>
 #include <winpr/cred.h>
 
+#if !defined(_WIN32)
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
 #include <freerdp/log.h>
 #include <freerdp/error.h>
 #include <freerdp/utils/ringbuffer.h>
@@ -638,9 +644,18 @@ static BOOL rdg_send_tunnel_request(rdpRdg* rdg)
 	UINT16 fieldsPresent = 0;
 	WCHAR* PAACookie = nullptr;
 	size_t PAACookieLen = 0;
-	const UINT32 capabilities = HTTP_CAPABILITY_TYPE_QUAR_SOH |
-	                            HTTP_CAPABILITY_MESSAGING_CONSENT_SIGN |
-	                            HTTP_CAPABILITY_MESSAGING_SERVICE_MSG;
+	UINT32 capabilities = HTTP_CAPABILITY_TYPE_QUAR_SOH | HTTP_CAPABILITY_MESSAGING_CONSENT_SIGN |
+	                      HTTP_CAPABILITY_MESSAGING_SERVICE_MSG;
+
+#if defined(WITH_RDPEUDP)
+	if (freerdp_settings_get_bool(rdg->context->settings, FreeRDP_SupportMultitransport) &&
+	    freerdp_settings_get_bool(rdg->context->settings, FreeRDP_SupportMultitransportUdp) &&
+	    freerdp_settings_get_bool(rdg->context->settings, FreeRDP_GatewayUdpTransport) &&
+	    (freerdp_settings_get_uint32(rdg->context->settings, FreeRDP_ProxyType) == PROXY_TYPE_NONE))
+	{
+		capabilities |= HTTP_CAPABILITY_UDP_TRANSPORT;
+	}
+#endif
 
 	if (rdg->extAuth == HTTP_EXTENDED_AUTH_PAA)
 	{
@@ -990,6 +1005,7 @@ static BOOL rdg_process_tunnel_response_optional(rdpRdg* rdg, wStream* s, UINT16
 			return FALSE;
 
 		Stream_Read_UINT32(s, caps);
+		rdg->udpSupported = (caps & HTTP_CAPABILITY_UDP_TRANSPORT) != 0;
 		WLog_Print(rdg->log, WLOG_DEBUG, "capabilities=%s", capabilities_enum_to_string(caps));
 	}
 
@@ -1210,22 +1226,33 @@ static BOOL rdg_process_extauth_sspi(rdpRdg* rdg, wStream* s)
 	return FALSE;
 }
 
+static void rdg_clear_udp_channel_info(rdpRdg* rdg)
+{
+	WINPR_ASSERT(rdg);
+	winpr_znfree(rdg->udpAuthnCookie, rdg->udpAuthnCookieLength);
+	rdg->udpAuthnCookie = nullptr;
+	rdg->udpAuthnCookieLength = 0;
+	rdg->udpPort = 0;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL rdg_process_channel_response_optional(rdpRdg* rdg, wStream* s, UINT16 fieldsPresent)
 {
+	rdg_clear_udp_channel_info(rdg);
+
 	if ((fieldsPresent & HTTP_CHANNEL_RESPONSE_FIELD_CHANNELID) != 0)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, 4))
 			return FALSE;
 		const UINT32 channelId = Stream_Get_UINT32(s);
-		WLog_Print(rdg->log, WLOG_DEBUG, "TODO: Got channelId=%" PRIu32, channelId);
+		WLog_Print(rdg->log, WLOG_DEBUG, "Got channelId=%" PRIu32, channelId);
 	}
 	if ((fieldsPresent & HTTP_CHANNEL_RESPONSE_FIELD_UDPPORT) != 0)
 	{
 		if (!Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, 2))
 			return FALSE;
-		const UINT16 udpPort = Stream_Get_UINT16(s);
-		WLog_Print(rdg->log, WLOG_DEBUG, "TODO: Got udpPort=%" PRIu32, udpPort);
+		rdg->udpPort = Stream_Get_UINT16(s);
+		WLog_Print(rdg->log, WLOG_DEBUG, "Got RDG UDP port=%" PRIu16, rdg->udpPort);
 	}
 	if ((fieldsPresent & HTTP_CHANNEL_RESPONSE_FIELD_AUTHNCOOKIE) != 0)
 	{
@@ -1234,9 +1261,15 @@ static BOOL rdg_process_channel_response_optional(rdpRdg* rdg, wStream* s, UINT1
 		const UINT16 blobLen = Stream_Get_UINT16(s);
 		if (!Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, blobLen))
 			return FALSE;
-		WLog_Print(rdg->log, WLOG_DEBUG, "TODO: Got UDP auth blob=%" PRIu32, blobLen);
-		if (!Stream_SafeSeek(s, blobLen))
-			return FALSE;
+		WLog_Print(rdg->log, WLOG_DEBUG, "Got RDG UDP authnCookie (%" PRIu16 " bytes)", blobLen);
+		if (blobLen > 0)
+		{
+			rdg->udpAuthnCookie = malloc(blobLen);
+			if (!rdg->udpAuthnCookie)
+				return FALSE;
+			Stream_Read(s, rdg->udpAuthnCookie, blobLen);
+			rdg->udpAuthnCookieLength = blobLen;
+		}
 	}
 
 	return TRUE;
@@ -2570,6 +2603,18 @@ rdpRdg* rdg_new(rdpContext* context)
 	if (UuidFromStringA(settings->CorrelationId, &guid) != RPC_S_OK)
 		goto rdg_alloc_error;
 
+	{
+		wStream gbuf = WINPR_C_ARRAY_INIT;
+		wStream* gs = Stream_StaticInit(&gbuf, rdg->correlationId, sizeof(rdg->correlationId));
+		if (!gs)
+			goto rdg_alloc_error;
+		Stream_Write_UINT32(gs, guid.Data1);
+		Stream_Write_UINT16(gs, guid.Data2);
+		Stream_Write_UINT16(gs, guid.Data3);
+		Stream_Write(gs, guid.Data4, sizeof(guid.Data4));
+		rdg->hasCorrelationId = TRUE;
+	}
+
 	if (!http_context_set_uri(rdg->http, "/remoteDesktopGateway/") ||
 	    !http_context_set_accept(rdg->http, "*/*") ||
 	    !http_context_set_cache_control(rdg->http, "no-cache") ||
@@ -2651,6 +2696,7 @@ void rdg_free(rdpRdg* rdg)
 
 	websocket_context_free(rdg->transferEncoding.websocket);
 	Stream_Free(rdg->nextControlPayload, TRUE);
+	rdg_clear_udp_channel_info(rdg);
 
 	free(rdg);
 }
@@ -2857,6 +2903,7 @@ BOOL rdg_reopen_channel(rdpRdg* rdg)
 
 	/* Each phase uses the configured gateway response budget, including writes.
 	 * TcpConnectTimeout applies only to creating TCP sockets, not these responses. */
+	rdg_clear_udp_channel_info(rdg);
 	rdg->redirectDeadline = GetTickCount64() + timeout;
 	if (!rdg_send_channel_create(rdg))
 	{
@@ -2893,4 +2940,98 @@ BIO* rdg_get_front_bio_and_take_ownership(rdpRdg* rdg)
 
 	rdg->attached = TRUE;
 	return rdg->frontBio;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL rdg_resolve_udp_address(rdpRdg* rdg, UINT16 udpPort, struct sockaddr_storage* address,
+                                    size_t* length)
+{
+	WINPR_ASSERT(rdg);
+	WINPR_ASSERT(address);
+	WINPR_ASSERT(length);
+
+	int sockfd = -1;
+	if (rdg->tlsOut && rdg->tlsOut->underlying &&
+	    (BIO_get_fd(rdg->tlsOut->underlying, &sockfd) >= 0) && (sockfd >= 0))
+	{
+		socklen_t len = WINPR_ASSERTING_INT_CAST(socklen_t, sizeof(*address));
+		if (getpeername(sockfd, (struct sockaddr*)address, &len) == 0)
+		{
+			if (address->ss_family == AF_INET)
+			{
+				struct sockaddr_in* in4 = (struct sockaddr_in*)address;
+				in4->sin_port = htons(udpPort);
+				*length = sizeof(*in4);
+				return TRUE;
+			}
+			if (address->ss_family == AF_INET6)
+			{
+				struct sockaddr_in6* in6 = (struct sockaddr_in6*)address;
+				in6->sin6_port = htons(udpPort);
+				*length = sizeof(*in6);
+				return TRUE;
+			}
+		}
+	}
+
+	const char* hostname =
+	    freerdp_settings_get_string(rdg->context->settings, FreeRDP_GatewayHostname);
+	if (!hostname)
+		return FALSE;
+
+	char portStr[16] = WINPR_C_ARRAY_INIT;
+	(void)_snprintf(portStr, sizeof(portStr), "%" PRIu16, udpPort);
+
+	struct addrinfo hints = WINPR_C_ARRAY_INIT;
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_DGRAM;
+	struct addrinfo* result = nullptr;
+	if ((getaddrinfo(hostname, portStr, &hints, &result) != 0) || !result)
+		return FALSE;
+
+	BOOL rc = FALSE;
+	if (result->ai_addrlen <= sizeof(*address))
+	{
+		memcpy(address, result->ai_addr, result->ai_addrlen);
+		*length = result->ai_addrlen;
+		rc = TRUE;
+	}
+	freeaddrinfo(result);
+	return rc;
+}
+
+BOOL rdg_get_udp_info(rdpRdg* rdg, rdpGatewayUdpInfo* info)
+{
+	WINPR_ASSERT(info);
+	const rdpGatewayUdpInfo empty = WINPR_C_ARRAY_INIT;
+	*info = empty;
+
+	if (!rdg || !rdg->context || !rdg->context->settings)
+		return FALSE;
+	if ((rdg->state != RDG_CLIENT_STATE_OPENED) || !rdg->udpSupported || (rdg->udpPort == 0) ||
+	    !rdg->udpAuthnCookie || (rdg->udpAuthnCookieLength == 0))
+		return FALSE;
+	if (!rdg->tlsOut || !rdg->tlsOut->PublicKey || (rdg->tlsOut->PublicKeyLength == 0))
+		return FALSE;
+
+	if (!rdg_resolve_udp_address(rdg, rdg->udpPort, &info->address, &info->addressLength))
+	{
+		WLog_Print(rdg->log, WLOG_WARN, "unable to determine RD Gateway UDP address");
+		return FALSE;
+	}
+
+	const rdpSettings* settings = rdg->context->settings;
+	info->udpPort = rdg->udpPort;
+	info->targetPort =
+	    WINPR_ASSERTING_INT_CAST(UINT16, freerdp_settings_get_uint32(settings, FreeRDP_ServerPort));
+	info->gatewayHostname = freerdp_settings_get_string(settings, FreeRDP_GatewayHostname);
+	info->gatewayPublicKey = rdg->tlsOut->PublicKey;
+	info->gatewayPublicKeyLength = rdg->tlsOut->PublicKeyLength;
+	info->authnCookie = rdg->udpAuthnCookie;
+	info->authnCookieLength = rdg->udpAuthnCookieLength;
+	info->tlsSecLevel = freerdp_settings_get_uint32(settings, FreeRDP_TlsSecLevel);
+	info->hasCorrelationId = rdg->hasCorrelationId;
+	if (rdg->hasCorrelationId)
+		memcpy(info->correlationId, rdg->correlationId, sizeof(info->correlationId));
+	return TRUE;
 }
