@@ -42,9 +42,10 @@ option(WITH_DEBUG_SDL_KBD_EVENTS "[dangerous, not for release builds!] Debug SDL
 option(WITH_WIN_CONSOLE "Build ${PROJECT_NAME} with console support" ON)
 option(WITH_SDL_LINK_SHARED "link SDL dynamic or static" ON)
 
-# Avoid a second SDL copy in the process.
-if(WITH_SDL_AUDIO AND NOT WITH_SDL_LINK_SHARED)
-  message(FATAL_ERROR "-DWITH_SDL_AUDIO=ON requires -DWITH_SDL_LINK_SHARED=ON")
+# Avoid a second SDL copy in the process: the sound channels are in libfreerdp-client, the windows in
+# the client. Only a static FreeRDP puts both in one executable, with one static SDL.
+if(WITH_SDL_AUDIO AND NOT WITH_SDL_LINK_SHARED AND BUILD_SHARED_LIBS)
+  message(FATAL_ERROR "-DWITH_SDL_AUDIO=ON requires -DWITH_SDL_LINK_SHARED=ON, or -DBUILD_SHARED_LIBS=OFF")
 endif()
 
 if(WITH_WIN_CONSOLE)

@@ -17,12 +17,18 @@
 
 define_channel_client_subsystem("rdpsnd" "sdl" "")
 
-find_package(SDL3 REQUIRED COMPONENTS SDL3-shared)
+# The client's own choice (client/SDL/CMakeLists.txt): one executable with FreeRDP and SDL in it
+# (iOS) holds one static SDL
+set(SDL_AUDIO_COMPONENT SDL3-shared)
+if(DEFINED WITH_SDL_LINK_SHARED AND NOT WITH_SDL_LINK_SHARED)
+  set(SDL_AUDIO_COMPONENT SDL3-static)
+endif()
+find_package(SDL3 REQUIRED COMPONENTS ${SDL_AUDIO_COMPONENT})
 freerdp_client_pc_add_requires_private("sdl3")
 
 set(${MODULE_PREFIX}_SRCS rdpsnd_sdl.c)
 
-set(${MODULE_PREFIX}_LIBS winpr freerdp SDL3::SDL3-shared)
+set(${MODULE_PREFIX}_LIBS winpr freerdp SDL3::${SDL_AUDIO_COMPONENT})
 
 include_directories(..)
 
