@@ -9,6 +9,9 @@ retry-recovery
 refused-release
 show-transition
 idle-deadline
+wait-timeout
+earlier-deadline
+desktop-mode-wait
 mouse-modifiers
 invalid-mode
 context-lifecycle

@@ -1549,6 +1549,7 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 			timeout = xf_floatbar_get_wait_timeout(xfc->window->floatbar);
 		}
 
+		timeout = xf_rail_geometry_timeout(xfc, timeout);
 		waitStatus = WaitForMultipleObjects(nCount, handles, FALSE, timeout);
 
 		if (waitStatus == WAIT_FAILED)

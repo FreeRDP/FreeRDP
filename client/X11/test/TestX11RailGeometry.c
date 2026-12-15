@@ -1941,6 +1941,26 @@ out:
 	return FALSE;
 }
 
+/* Use the same event/timeout protocol as the client loop. A queue notification
+ * is not itself a deadline: an early wake must recompute the remaining wait. */
+static BOOL wait_geometry_deadline(xfContext* xfc, DWORD limit)
+{
+	const UINT64 start = GetTickCount64();
+	for (;;)
+	{
+		const UINT64 elapsed = GetTickCount64() - start;
+		if (elapsed >= limit)
+			return FALSE;
+		const DWORD remaining = limit - (DWORD)elapsed;
+		const DWORD timeout = xf_rail_geometry_timeout(xfc, remaining);
+		if (timeout == 0)
+			return TRUE;
+		const HANDLE event = xf_rail_geometry_event(xfc);
+		if (!event || WaitForSingleObject(event, timeout) == WAIT_FAILED)
+			return FALSE;
+	}
+}
+
 static BOOL test_state_transition_deadline(xfContext* xfc)
 {
 	appWindow.local_move.state = LMS_NOT_ACTIVE;
@@ -1962,7 +1982,7 @@ static BOOL test_state_transition_deadline(xfContext* xfc)
 	xf_rail_cancel_geometry(xfc, &appWindow);
 	xf_rail_begin_state_transition(xfc, &appWindow);
 	CHECK(appWindow.stateGeometryPending);
-	CHECK(WaitForSingleObject(xfc->xfRail->geometryTimer, 1000) == WAIT_OBJECT_0);
+	CHECK(wait_geometry_deadline(xfc, 1000));
 	xf_rail_flush_configure_geometry(xfc);
 	CHECK(!appWindow.stateGeometryPending && moves == before + 1);
 	CHECK(appWindow.x == rootX && appWindow.width == currentWidth);
@@ -2033,8 +2053,7 @@ static BOOL test_reply_before_tile(xfContext* xfc)
 	CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &tile));
 	CHECK(apply_server_update(&xfc->common.context, &info, &reply));
 	CHECK(appWindow.x == 993 && appWindow.y == 32);
-	const HANDLE event = xf_rail_geometry_event(xfc);
-	CHECK(event && WaitForSingleObject(event, 1000) == WAIT_OBJECT_0);
+	CHECK(wait_geometry_deadline(xfc, 1000));
 	xf_rail_flush_configure_geometry(xfc);
 	CHECK(moves == before + 1);
 	return TRUE;
@@ -2090,7 +2109,7 @@ static BOOL test_late_reply_before_tile(xfContext* xfc)
 				/* No second server reply or input can rescue the completion. */
 				for (unsigned i = 0; i < 4 && moves == before; i++)
 				{
-					CHECK(WaitForSingleObject(xf_rail_geometry_event(xfc), 1000) == WAIT_OBJECT_0);
+					CHECK(wait_geometry_deadline(xfc, 1000));
 					xf_rail_flush_configure_geometry(xfc);
 				}
 				CHECK(moves == before + 1);
@@ -2245,7 +2264,7 @@ static BOOL test_late_tile_delivery(xfContext* xfc)
 		/* Judge the late tile itself, not an earlier ownership/duplicate check. */
 		for (unsigned wait = 0; wait < 4 && moves == before; wait++)
 		{
-			if (WaitForSingleObject(xf_rail_geometry_event(xfc), 80) == WAIT_OBJECT_0)
+			if (wait_geometry_deadline(xfc, 80))
 				xf_rail_flush_configure_geometry(xfc);
 		}
 		const BOOL deliveredLateTile =
@@ -2423,22 +2442,24 @@ static BOOL test_owned_geometry_deadline(xfContext* xfc)
 	const unsigned before = moves;
 	xfc->focused = TRUE;
 	/* Construct the wait set BEFORE another thread queues any geometry. The
-	 * idle timer must already be watched; no X or network event will wake us. */
+	 * idle event must already be watched; no X or network event will wake us. */
 	HANDLE handles[] = { idle, xf_rail_geometry_event(xfc) };
 	const DWORD count = handles[1] ? 2 : 1;
+	CHECK(count == 2 && xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
 	thread = CreateThread(nullptr, 0, enqueue_idle_geometry, xfc, 0, nullptr);
 	CHECK(thread);
 	CHECK(WaitForMultipleObjects(count, handles, FALSE, 1000) == WAIT_OBJECT_0 + 1);
 	CHECK(WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0);
+	CHECK(wait_geometry_deadline(xfc, 1000));
 	xf_rail_flush_configure_geometry(xfc);
 	CHECK(moves == before + 1 && appWindow.localMoveGeometryTime == 0);
 	xf_rail_schedule_geometry(xfc, &appWindow, 20);
 	xf_rail_cancel_geometry(xfc, &appWindow);
-	CHECK(xf_rail_geometry_event(xfc) == xfc->xfRail->geometryTimer);
-	/* Cancel may leave an already signalled timer readable. It must not
-	 * resurrect cancelled work, even if the loop receives that stale wake. */
-	const DWORD cancelled = WaitForSingleObject(xfc->xfRail->geometryTimer, 60);
-	CHECK(cancelled == WAIT_TIMEOUT || cancelled == WAIT_OBJECT_0);
+	CHECK(xf_rail_geometry_event(xfc) == xfc->xfRail->geometryEvent);
+	/* A cancelled notification is consumed by the next deadline snapshot.
+	 * Neither the stale wake nor a flush may resurrect work or spin. */
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
+	CHECK(WaitForSingleObject(handles[1], 60) == WAIT_TIMEOUT);
 	xf_rail_flush_configure_geometry(xfc);
 	CHECK(moves == before + 1);
 	CHECK(!xfc->xfRail->geometryPending && !appWindow.geometryQueued);
@@ -2451,6 +2472,103 @@ out:
 	}
 	if (idle)
 		CloseHandle(idle);
+	return result;
+}
+
+static BOOL test_geometry_wait_timeout(xfContext* xfc)
+{
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	const HANDLE event = xf_rail_geometry_event(xfc);
+	CHECK(event);
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
+	CHECK(xf_rail_geometry_timeout(xfc, 17) == 17);
+	CHECK(WaitForSingleObject(event, 0) == WAIT_TIMEOUT);
+	xf_rail_schedule_geometry(xfc, &appWindow, 1000);
+	CHECK(WaitForSingleObject(event, 0) == WAIT_OBJECT_0);
+	CHECK(xf_rail_geometry_timeout(xfc, 17) == 17);
+	/* Merely observing future work, or flushing before it is due, must not
+	 * keep the wake event readable and turn the client loop into a poller. */
+	for (unsigned i = 0; i < 20; i++)
+	{
+		xf_rail_flush_configure_geometry(xfc);
+		CHECK(WaitForSingleObject(event, 0) == WAIT_TIMEOUT);
+	}
+	/* The caller's floatbar timeout, including a due-now frame, wins. */
+	CHECK(xf_rail_geometry_timeout(xfc, 0) == 0);
+	CHECK(xf_rail_geometry_timeout(xfc, 17) == 17);
+	appWindow.geometryDeadline = winpr_GetTickCount64NS() + 123456789ULL;
+	const UINT64 before = winpr_GetTickCount64NS();
+	const DWORD timeout = xf_rail_geometry_timeout(xfc, INFINITE);
+	const UINT64 after = winpr_GetTickCount64NS();
+	const UINT64 minRemaining =
+	    appWindow.geometryDeadline > after ? appWindow.geometryDeadline - after : 0;
+	const UINT64 maxRemaining = appWindow.geometryDeadline - before;
+	CHECK(timeout >= minRemaining / 1000000ULL + (minRemaining % 1000000ULL != 0));
+	CHECK(timeout <= maxRemaining / 1000000ULL + (maxRemaining % 1000000ULL != 0));
+	appWindow.geometryDeadline = UINT64_MAX;
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE - 1);
+	appWindow.geometryDeadline = 0;
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == 0);
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
+	CHECK(WaitForSingleObject(event, 10) == WAIT_TIMEOUT);
+	return TRUE;
+out:
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	return FALSE;
+}
+
+static BOOL test_geometry_desktop_mode_wait(xfContext* xfc)
+{
+	/* A server can leave RemoteApp mode (non-monitored desktop, logon error info)
+	 * while window geometry is queued. The client loop services that work only
+	 * in RemoteApp mode, so a due deadline must not keep its wait at zero. */
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	xf_rail_schedule_geometry(xfc, &appWindow, 0);
+	xfc->remote_app = FALSE;
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
+	CHECK(xf_rail_geometry_timeout(xfc, 17) == 17);
+	/* The work is kept and is due as soon as RemoteApp mode resumes. */
+	CHECK(appWindow.geometryQueued);
+	xfc->remote_app = TRUE;
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == 0);
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	return TRUE;
+out:
+	xfc->remote_app = TRUE;
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	return FALSE;
+}
+
+static BOOL test_geometry_earlier_deadline(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	HANDLE thread = nullptr;
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	const HANDLE event = xf_rail_geometry_event(xfc);
+	CHECK(event);
+	xf_rail_schedule_geometry(xfc, &appWindow, 1000);
+	const DWORD original = xf_rail_geometry_timeout(xfc, INFINITE);
+	CHECK(original > 20 && original <= 1000);
+	/* Queue an earlier deadline AFTER the wait set and timeout snapshot.
+	 * A wake is required; a cached timeout alone would wait the full second. */
+	thread = CreateThread(nullptr, 0, enqueue_idle_geometry, xfc, 0, nullptr);
+	CHECK(thread);
+	CHECK(WaitForSingleObject(event, 500) == WAIT_OBJECT_0);
+	CHECK(WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0);
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) <= 20);
+	CHECK(wait_geometry_deadline(xfc, 1000));
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	CHECK(xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
+	CHECK(WaitForSingleObject(event, 10) == WAIT_TIMEOUT);
+	result = TRUE;
+out:
+	if (thread)
+	{
+		(void)WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+	}
+	xf_rail_cancel_geometry(xfc, &appWindow);
 	return result;
 }
 
@@ -2916,7 +3034,7 @@ static BOOL test_context_lifecycle(xfContext* xfc)
 	CHECK(xf_rail_handle_local_move(&other, ButtonRelease, Button1, TRUE, 0, 0, &handled));
 	CHECK(!handled && xf_rail_check_local_move(&other));
 #if defined(__linux__)
-	/* timerfd is allocated by the first arm. Exhaust descriptors only for
+	/* The wake event needs a descriptor. Exhaust descriptors only for
 	 * initialization, then restore the limit before checking failure cleanup. */
 	struct rlimit original = WINPR_C_ARRAY_INIT;
 	CHECK(getrlimit(RLIMIT_NOFILE, &original) == 0);
@@ -2970,6 +3088,7 @@ static BOOL test_context_lifecycle(xfContext* xfc)
 		/* Update callbacks outlive the channel; a late order must not use its context. */
 		CHECK(windows.MonitoredDesktop(&other.common.context, &desktopInfo, &desktop));
 		CHECK(xf_rail_geometry_event(&other) == nullptr);
+		CHECK(xf_rail_geometry_timeout(&other, 17) == 17);
 		CHECK(xf_rail_check_local_move(&other));
 		xf_rail_flush_configure_geometry(&other);
 		CHECK(xf_rail_uninit(&other, &rail));
@@ -2993,15 +3112,19 @@ int main(int argc, char* argv[])
 	xfc.log = WLog_Get("com.freerdp.client.x11");
 	xfc.screen = &screen;
 	xfc.depth = 24;
-	xfc.UseXThreads = TRUE;
+	/* The worker and client deadline snapshot must share a real recursive lock. */
+	xfc.UseXThreads = FALSE;
+	xfc.mutex = CreateMutex(nullptr, FALSE, nullptr);
+	CHECK(xfc.mutex);
 	xfc.common.context.update = &update;
 	xfc.common.context.gdi = &gdi;
 	xfc.common.context.settings = freerdp_settings_new(0);
 	CHECK(xfc.common.context.settings);
 	CHECK(xf_rail_init(&xfc, &rail));
 	railInitialized = TRUE;
-	/* The initial one-shot makes the Unix descriptor valid before an idle wait. */
-	CHECK(WaitForSingleObject(xfc.xfRail->geometryTimer, 1000) == WAIT_OBJECT_0);
+	CHECK(xf_rail_geometry_event(&xfc));
+	CHECK(xf_rail_geometry_timeout(&xfc, INFINITE) == INFINITE);
+	CHECK(WaitForSingleObject(xf_rail_geometry_event(&xfc), 0) == WAIT_TIMEOUT);
 	appWindow.windowId = 0x300d0;
 	appWindow.xfc = &xfc;
 	appWindow.surfaceId = UINT32_MAX;
@@ -3032,6 +3155,9 @@ int main(int argc, char* argv[])
 			{ "refused-release", test_refused_move_release },
 			{ "show-transition", test_state_transition_deadline },
 			{ "idle-deadline", test_owned_geometry_deadline },
+			{ "wait-timeout", test_geometry_wait_timeout },
+			{ "earlier-deadline", test_geometry_earlier_deadline },
+			{ "desktop-mode-wait", test_geometry_desktop_mode_wait },
 			{ "mouse-modifiers", test_mouse_modifier_balance },
 			{ "invalid-mode", test_unknown_move_type },
 			{ "focus-during-move", test_focus_during_move },
@@ -3086,6 +3212,9 @@ int main(int argc, char* argv[])
 	CHECK(test_replace_pending_size(&xfc));
 	CHECK(test_state_transition_deadline(&xfc));
 	CHECK(test_owned_geometry_deadline(&xfc));
+	CHECK(test_geometry_wait_timeout(&xfc));
+	CHECK(test_geometry_earlier_deadline(&xfc));
+	CHECK(test_geometry_desktop_mode_wait(&xfc));
 	CHECK(test_unknown_move_type(&xfc));
 	CHECK(test_mouse_modifier_balance(&xfc));
 	CHECK(test_context_lifecycle(&xfc));
@@ -3100,5 +3229,7 @@ out:
 	appWindow.xfc = nullptr;
 	rail.custom = nullptr;
 	freerdp_settings_free(xfc.common.context.settings);
+	if (xfc.mutex)
+		CloseHandle(xfc.mutex);
 	return result;
 }

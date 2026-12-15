@@ -441,42 +441,46 @@ BOOL xf_rail_sync_configure_geometry(xfContext* xfc, xfAppWindow* appWindow)
 	return FALSE;
 }
 
-/* Waitable timers only signal the client loop: no timer callback acquires X11
- * or RAIL locks. This also avoids inversion with the core timer-entry lock. */
-static void xf_rail_rearm_geometry_timer(xfContext* xfc)
+DWORD xf_rail_geometry_timeout(xfContext* xfc, DWORD timeout)
 {
-	if (!xfc->xfRail || !xfc->xfRail->geometryTimer)
-		return;
-	UINT64 earliest = UINT64_MAX;
-	for (xfAppWindow* w = xfc->xfRail->geometryPending; w; w = w->geometryNext)
-		earliest = MIN(earliest, w->geometryDeadline);
-	if (earliest == UINT64_MAX)
+	xf_lock_x11(xfc);
+	if (!xfc->xfRail)
 	{
-		/* A timer that still fires finds nothing pending. */
-		if (!CancelWaitableTimer(xfc->xfRail->geometryTimer))
-			WLog_Print(xfc->log, WLOG_WARN, "[rail-geometry] failed to cancel the geometry timer");
-		return;
+		xf_unlock_x11(xfc);
+		return timeout;
 	}
-	const UINT64 now = winpr_GetTickCount64NS();
-	const UINT64 ticks = earliest > now ? (earliest - now + 99) / 100 : 1;
-	const LARGE_INTEGER due = { .QuadPart = -(INT64)ticks };
-	xfc->xfRail->geometryTimerReady =
-	    SetWaitableTimer(xfc->xfRail->geometryTimer, &due, 0, nullptr, nullptr, FALSE);
-	if (!xfc->xfRail->geometryTimerReady)
+	/* Reset and snapshot under the scheduling lock. Work queued after this
+	 * snapshot leaves the event signalled, even before the loop starts waiting.
+	 * Geometry runs on the client thread, not under a core timer callback lock. */
+	if (!ResetEvent(xfc->xfRail->geometryEvent))
 	{
-		WLog_Print(xfc->log, WLOG_ERROR, "Failed to schedule pending window geometry");
+		WLog_Print(xfc->log, WLOG_ERROR, "Failed to reset pending window geometry event");
 		if (xfc->common.context.rdp)
 			(void)freerdp_abort_connect_context(&xfc->common.context);
 	}
+	UINT64 earliest = UINT64_MAX;
+	for (xfAppWindow* w = xfc->xfRail->geometryPending; w; w = w->geometryNext)
+		earliest = MIN(earliest, w->geometryDeadline);
+	/* The loop flushes geometry only in RemoteApp mode. Work queued before the
+	 * server left it waits for its return; a due deadline must not spin the loop. */
+	if (xfc->remote_app && xfc->xfRail->geometryPending)
+	{
+		const UINT64 now = winpr_GetTickCount64NS();
+		const UINT64 remaining = earliest > now ? earliest - now : 0;
+		/* Round up without overflowing or turning a long finite wait into INFINITE. */
+		const UINT64 milliseconds = remaining / 1000000ULL + (remaining % 1000000ULL != 0);
+		timeout = MIN(timeout, (DWORD)MIN(milliseconds, INFINITE - 1ULL));
+	}
+	xf_unlock_x11(xfc);
+	return timeout;
 }
 
 HANDLE xf_rail_geometry_event(xfContext* xfc)
 {
-	/* Keep the initialized timer in the wait set even while idle. A channel
+	/* Keep the event in the wait set even while idle. A channel
 	 * thread can enqueue work after the client has constructed that set. */
 	xf_lock_x11(xfc);
-	HANDLE event =
-	    (xfc->xfRail && xfc->xfRail->geometryTimerReady) ? xfc->xfRail->geometryTimer : nullptr;
+	HANDLE event = xfc->xfRail ? xfc->xfRail->geometryEvent : nullptr;
 	xf_unlock_x11(xfc);
 	return event;
 }
@@ -491,12 +495,13 @@ void xf_rail_begin_state_transition(xfContext* xfc, xfAppWindow* appWindow)
 void xf_rail_schedule_geometry(xfContext* xfc, xfAppWindow* appWindow, UINT32 delayMs)
 {
 	xf_lock_x11(xfc);
-	if (!xfc->xfRail || !xfc->xfRail->geometryTimer)
+	if (!xfc->xfRail)
 	{
 		xf_unlock_x11(xfc);
 		return;
 	}
 	const UINT64 deadline = winpr_GetTickCount64NS() + (UINT64)delayMs * 1000000ULL;
+	const BOOL changed = !appWindow->geometryQueued || deadline < appWindow->geometryDeadline;
 	if (!appWindow->geometryQueued)
 	{
 		appWindow->geometryDeadline = deadline;
@@ -507,7 +512,12 @@ void xf_rail_schedule_geometry(xfContext* xfc, xfAppWindow* appWindow, UINT32 de
 	}
 	else
 		appWindow->geometryDeadline = MIN(appWindow->geometryDeadline, deadline);
-	xf_rail_rearm_geometry_timer(xfc);
+	if (changed && !SetEvent(xfc->xfRail->geometryEvent))
+	{
+		WLog_Print(xfc->log, WLOG_ERROR, "Failed to signal pending window geometry");
+		if (xfc->common.context.rdp)
+			(void)freerdp_abort_connect_context(&xfc->common.context);
+	}
 	xf_unlock_x11(xfc);
 }
 
@@ -529,7 +539,6 @@ void xf_rail_cancel_geometry(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->geometryQueued = FALSE;
 	appWindow->geometryNext = nullptr;
 	appWindow->geometryDeadline = 0;
-	xf_rail_rearm_geometry_timer(xfc);
 	xf_unlock_x11(xfc);
 }
 
@@ -700,7 +709,6 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 		w->geometryNext = nullptr;
 		w->geometryDeadline = 0;
 	}
-	xf_rail_rearm_geometry_timer(xfc);
 	xf_unlock_x11(xfc);
 	for (size_t index = 0; index < count; index++)
 	{
@@ -2473,15 +2481,8 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	context->windows = HashTable_New(TRUE);
 	if (!context->windows)
 		goto fail;
-	context->geometryTimer = CreateWaitableTimer(nullptr, FALSE, nullptr);
-	if (!context->geometryTimer)
-		goto fail;
-	/* WinPR/Unix creates the descriptor lazily on the first arm. Initialize
-	 * it before the client loop can add the timer to its wait set. */
-	const LARGE_INTEGER initialDue = { .QuadPart = -1 };
-	context->geometryTimerReady =
-	    SetWaitableTimer(context->geometryTimer, &initialDue, 0, nullptr, nullptr, FALSE);
-	if (!context->geometryTimerReady)
+	context->geometryEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	if (!context->geometryEvent)
 		goto fail;
 
 	if (!HashTable_SetHashFunction(context->windows, rail_window_key_hash))
@@ -2510,8 +2511,8 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	xf_unlock_x11(xfc);
 	return 1;
 fail:
-	if (context->geometryTimer)
-		CloseHandle(context->geometryTimer);
+	if (context->geometryEvent)
+		CloseHandle(context->geometryEvent);
 	HashTable_Free(context->windows);
 	RailIconCache_Free(context->iconCache);
 	free(context);
@@ -2534,13 +2535,12 @@ int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 	xfRailContext* context = xfc->xfRail;
 	context->localMoveWindowId = 0;
 	context->geometryPending = nullptr;
-	if (context->geometryTimer)
+	if (context->geometryEvent)
 	{
-		if (!CancelWaitableTimer(context->geometryTimer))
-			WLog_Print(xfc->log, WLOG_WARN, "[rail-geometry] failed to cancel the geometry timer");
-		CloseHandle(context->geometryTimer);
-		context->geometryTimer = nullptr;
-		context->geometryTimerReady = FALSE;
+		/* Static channel disconnect runs on the client thread, outside its wait.
+		 * The X11 lock excludes channel-thread scheduling during teardown. */
+		CloseHandle(context->geometryEvent);
+		context->geometryEvent = nullptr;
 	}
 
 	if (xfc->rail)

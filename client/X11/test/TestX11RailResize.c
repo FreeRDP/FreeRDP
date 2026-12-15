@@ -281,7 +281,9 @@ static BOOL resize_window(xfContext* xfc, xfAppWindow* window, Display* injector
 	 * restored when the bounded owned interval drains, without extra input. */
 	for (unsigned i = 0; i < 25 && window->localMoveGeometryTime; i++)
 	{
-		CHECK(WaitForSingleObject(xf_rail_geometry_event(xfc), 1000) == WAIT_OBJECT_0);
+		const DWORD timeout = xf_rail_geometry_timeout(xfc, 1000);
+		const DWORD status = WaitForSingleObject(xf_rail_geometry_event(xfc), timeout);
+		CHECK(status == WAIT_OBJECT_0 || status == WAIT_TIMEOUT);
 		xf_rail_flush_configure_geometry(xfc);
 	}
 	CHECK(!window->localMoveGeometryTime);
@@ -739,7 +741,9 @@ static BOOL maximized_shape_updates(xfContext* xfc, xfAppWindow* window)
 	 * scenario. A server reply no longer retires its WM ownership early. */
 	for (unsigned i = 0; i < 25 && window->localMoveGeometryTime; i++)
 	{
-		CHECK(WaitForSingleObject(xf_rail_geometry_event(xfc), 1000) == WAIT_OBJECT_0);
+		const DWORD timeout = xf_rail_geometry_timeout(xfc, 1000);
+		const DWORD status = WaitForSingleObject(xf_rail_geometry_event(xfc), timeout);
+		CHECK(status == WAIT_OBJECT_0 || status == WAIT_TIMEOUT);
 		xf_rail_flush_configure_geometry(xfc);
 	}
 	CHECK(!window->localMoveGeometryTime);

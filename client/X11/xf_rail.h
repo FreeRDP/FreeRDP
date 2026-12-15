@@ -198,8 +198,7 @@ typedef struct
 	xfRailIconCache* iconCache;
 	struct xf_input_watch* inputWatches;
 	UINT64 geometryGeneration;
-	HANDLE geometryTimer;
-	BOOL geometryTimerReady;
+	HANDLE geometryEvent;
 	xfAppWindow* geometryPending;
 	UINT32 activeWindowId;
 	UINT64 localMoveWindowId;
@@ -269,6 +268,9 @@ WINPR_ATTR_NODISCARD
 BOOL xf_rail_check_local_move(xfContext* xfc);
 
 HANDLE xf_rail_geometry_event(xfContext* xfc);
+
+WINPR_ATTR_NODISCARD
+DWORD xf_rail_geometry_timeout(xfContext* xfc, DWORD timeout);
 void xf_rail_begin_state_transition(xfContext* xfc, xfAppWindow* appWindow);
 void xf_rail_schedule_geometry(xfContext* xfc, xfAppWindow* appWindow, UINT32 delayMs);
 void xf_rail_cancel_geometry(xfContext* xfc, xfAppWindow* appWindow);
