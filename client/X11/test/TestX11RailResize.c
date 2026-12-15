@@ -1011,6 +1011,24 @@ static BOOL transparent_resize_margins(xfContext* xfc, xfAppWindow* window, Disp
 	xf_UpdateWindowInputRegion(xfc, window);
 	XSync(display, False);
 	CHECK(pointer_target(display, root) == window->inputHandle);
+	/* A WM can raise a window above the frame but keep the unmanaged helper on
+	 * top. The helper must then return to its owner. */
+	XWindowChanges raised = { .sibling = window->inputHandle, .stack_mode = Below };
+	XConfigureWindow(display, foreground, CWSibling | CWStackMode, &raised);
+	XSync(display, False);
+	CHECK(pointer_target(display, root) == window->inputHandle);
+	const XEvent restacked = { .xproperty = { .type = PropertyNotify,
+		                                      .window = root,
+		                                      .atom = xfc->NET_CLIENT_LIST_STACKING,
+		                                      .state = PropertyNewValue } };
+	CHECK(xf_event_process(&instance, &restacked));
+	XSync(display, False);
+	const BOOL followsOwner = pointer_target(display, root) == foreground;
+	CHECK(followsOwner);
+	XLowerWindow(display, foreground);
+	CHECK(xf_event_process(&instance, &restacked));
+	XSync(display, False);
+	CHECK(pointer_target(display, root) == window->inputHandle);
 
 	/* A WM can lower or hide only its frame. Dispatch the actual ancestor
 	 * events; no client configure or explicit region refresh is involved. */
@@ -1298,6 +1316,7 @@ int main(int argc, char* argv[])
 	xfc.UseXThreads = TRUE;
 	xfc.log = WLog_Get("com.freerdp.client.x11.test");
 	xfc.NET_WM_MOVERESIZE = XInternAtom(display, "_NET_WM_MOVERESIZE", False);
+	xfc.NET_CLIENT_LIST_STACKING = XInternAtom(display, "_NET_CLIENT_LIST_STACKING", False);
 	xfc.common.context.update = &update;
 	xfc.common.context.gdi = &gdi;
 	xfc.common.context.settings = freerdp_settings_new(0);
