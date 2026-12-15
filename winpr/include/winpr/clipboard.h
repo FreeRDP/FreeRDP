@@ -130,6 +130,16 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	WINPR_API const char* ClipboardGetFormatIdString(UINT32 formatId);
 
+	/**
+	 * @brief parse uri to local file
+	 * @param uri
+	 * @param uri_len
+	 * @return local file
+	 * @since version 3.35.0
+	 */
+	WINPR_ATTR_NODISCARD
+	WINPR_API char* parse_uri_to_local_file(const char* uri, size_t uri_len);
+
 #ifdef __cplusplus
 }
 #endif
