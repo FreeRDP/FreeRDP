@@ -31,6 +31,10 @@
 #include "../log.h"
 #define TAG WINPR_TAG("clipboard.synthetic")
 
+#if defined(WINPR_UTILS_IMAGE_DIBv5)
+#include "../utils/dibv5.h"
+#endif
+
 static const char mime_html[] = "text/html";
 static const char mime_ms_html[] = "HTML Format";
 
@@ -403,18 +407,134 @@ fail:
 	return nullptr;
 }
 
+#if defined(WINPR_UTILS_IMAGE_DIBv5)
+/**
+ * CF_DIB / CF_DIBV5 helpers.
+ *
+ * All conversions go through dibv5_decode(), which understands every DIB flavour
+ * (1/2/4/8 bpp palettes, 16/24/32 bpp with or without bitfields, RLE, embedded
+ * PNG/JPEG, core to V5 headers) and returns top-down, non-premultiplied RGBA.
+ */
+WINPR_ATTR_MALLOC(free, 1)
+static void* clipboard_dibv5_image_to_cf_dibv5(const dibv5_image* img, UINT32* pSize)
+{
+	WINPR_ASSERT(img);
+	WINPR_ASSERT(pSize);
+	*pSize = 0;
+
+	/* Always uncompressed: GDI and most applications only accept BI_PNG / BI_JPEG for
+	 * printers, a clipboard consumer expects BI_RGB or BI_BITFIELDS pixel data. */
+	dibv5_encode_options opt = WINPR_C_ARRAY_INIT;
+	dibv5_encode_options_init(&opt);
+	opt.encoding = DIBV5_ENC_BGRA32;
+	opt.x_ppm = img->x_ppm;
+	opt.y_ppm = img->y_ppm;
+	opt.intent = img->intent;
+	opt.icc_profile = img->profile;
+	opt.icc_size = img->profile_size;
+
+	uint8_t* out = nullptr;
+	size_t outsize = 0;
+	const int rc =
+	    dibv5_encode(img->pixels, img->width, img->height, 4ull * img->width, &opt, &out, &outsize);
+	if ((rc != DIBV5_OK) || (outsize > UINT32_MAX))
+	{
+		WLog_WARN(TAG, "failed to encode CF_DIBV5: %s",
+		          (rc != DIBV5_OK) ? dibv5_strerror(rc) : "too large");
+		dibv5_free(out);
+		return nullptr;
+	}
+	*pSize = (UINT32)outsize;
+	return out;
+}
+
+/* A CF_DIB with a 40 byte BITMAPINFOHEADER, 32 bpp BI_RGB, bottom-up BGRA */
+WINPR_ATTR_MALLOC(free, 1)
+static void* clipboard_dibv5_image_to_cf_dib(const dibv5_image* img, UINT32* pSize)
+{
+	WINPR_ASSERT(img);
+	WINPR_ASSERT(pSize);
+	*pSize = 0;
+
+	if ((img->width == 0) || (img->height == 0) || (img->width > INT32_MAX) ||
+	    (img->height > INT32_MAX))
+		return nullptr;
+
+	const size_t stride = 4ull * img->width;
+	if (stride > (UINT32_MAX - 40ull) / img->height)
+		return nullptr;
+	const size_t imageSize = stride * img->height;
+	const size_t size = 40ull + imageSize;
+
+	wStream* s = Stream_New(nullptr, size);
+	if (!s)
+		return nullptr;
+
+	Stream_Write_UINT32(s, 40);                /* biSize */
+	Stream_Write_INT32(s, (INT32)img->width);  /* biWidth */
+	Stream_Write_INT32(s, (INT32)img->height); /* biHeight, bottom-up */
+	Stream_Write_UINT16(s, 1);                 /* biPlanes */
+	Stream_Write_UINT16(s, 32);                /* biBitCount */
+	Stream_Write_UINT32(s, BI_RGB);            /* biCompression */
+	Stream_Write_UINT32(s, (UINT32)imageSize); /* biSizeImage */
+	Stream_Write_INT32(s, img->x_ppm);         /* biXPelsPerMeter */
+	Stream_Write_INT32(s, img->y_ppm);         /* biYPelsPerMeter */
+	Stream_Write_UINT32(s, 0);                 /* biClrUsed */
+	Stream_Write_UINT32(s, 0);                 /* biClrImportant */
+
+	for (size_t y = img->height; y > 0; y--)
+	{
+		const BYTE* src = &img->pixels[(y - 1) * stride];
+		for (size_t x = 0; x < img->width; x++)
+		{
+			const BYTE* px = &src[4 * x];
+			Stream_Write_UINT8(s, px[2]);
+			Stream_Write_UINT8(s, px[1]);
+			Stream_Write_UINT8(s, px[0]);
+			Stream_Write_UINT8(s, px[3]);
+		}
+	}
+
+	*pSize = (UINT32)Stream_GetPosition(s);
+	BYTE* dst = Stream_Buffer(s);
+	Stream_Free(s, FALSE);
+	return dst;
+}
+
+WINPR_ATTR_MALLOC(free, 1)
+static void* clipboard_dibv5_to_cf_dib(const void* data, UINT32* pSize)
+{
+	WINPR_ASSERT(pSize);
+
+	dibv5_image img = WINPR_C_ARRAY_INIT;
+	const int rc = dibv5_decode(data, *pSize, 0, &img);
+	*pSize = 0;
+	if (rc != DIBV5_OK)
+	{
+		WLog_WARN(TAG, "failed to decode CF_DIBV5: %s", dibv5_strerror(rc));
+		dibv5_image_free(&img);
+		return nullptr;
+	}
+
+	void* dib = clipboard_dibv5_image_to_cf_dib(&img, pSize);
+	dibv5_image_free(&img);
+	return dib;
+}
+#endif
+
 /**
  * "image/bmp":
  *
  * Bitmap file format.
  */
 WINPR_ATTR_MALLOC(free, 1)
-static void* clipboard_synthesize_image_bmp(WINPR_ATTR_UNUSED wClipboard* clipboard,
-                                            UINT32 dstFormatId, const void* data, UINT32* pSize)
+static void* clipboard_synthesize_image_bmp_from_dib(WINPR_ATTR_UNUSED wClipboard* clipboard,
+                                                     UINT32 srcFormatId, const void* data,
+                                                     UINT32* pSize)
 {
 	UINT32 SrcSize = *pSize;
 
-	if (dstFormatId == CF_DIB)
+	if (srcFormatId == CF_DIB)
 	{
 		if (SrcSize < sizeof(BITMAPINFOHEADER))
 			return nullptr;
@@ -429,13 +549,16 @@ static void* clipboard_synthesize_image_bmp(WINPR_ATTR_UNUSED wClipboard* clipbo
 		return clipboard_prepend_bmp_header(&header, offset, data, SrcSize, pSize);
 	}
 #if defined(WINPR_UTILS_IMAGE_DIBv5)
-	else if (dstFormatId == CF_DIBV5)
+	else if (srcFormatId == CF_DIBV5)
 	{
-		WLog_ERR(TAG,
-		         "Unuspported destination format %s [0x%04" PRIx32
-		         "], trying to convert from %s [0x%04" PRIx32 "]",
-		         ClipboardGetFormatName(clipboard, dstFormatId), dstFormatId,
-		         ClipboardGetFormatName(clipboard, clipboard->formatId), clipboard->formatId);
+		UINT32 dibSize = SrcSize;
+		void* dib = clipboard_dibv5_to_cf_dib(data, &dibSize);
+		if (!dib)
+			return nullptr;
+		void* bmp = clipboard_synthesize_image_bmp_from_dib(clipboard, CF_DIB, dib, &dibSize);
+		free(dib);
+		*pSize = bmp ? dibSize : 0;
+		return bmp;
 	}
 #endif
 	else
@@ -443,7 +566,7 @@ static void* clipboard_synthesize_image_bmp(WINPR_ATTR_UNUSED wClipboard* clipbo
 		WLog_ERR(TAG,
 		         "Unuspported destination format %s [0x%04" PRIx32
 		         "], trying to convert from %s [0x%04" PRIx32 "]",
-		         ClipboardGetFormatName(clipboard, dstFormatId), dstFormatId,
+		         ClipboardGetFormatName(clipboard, srcFormatId), srcFormatId,
 		         ClipboardGetFormatName(clipboard, clipboard->formatId), clipboard->formatId);
 	}
 
@@ -525,7 +648,8 @@ static void* clipboard_synthesize_image_dib_to_format(wClipboard* clipboard, UIN
 	void* result = nullptr;
 
 	wImage* img = winpr_image_new();
-	void* bmp = clipboard_synthesize_image_bmp(clipboard, clipboard->formatId, data, pSize);
+	void* bmp =
+	    clipboard_synthesize_image_bmp_from_dib(clipboard, clipboard->formatId, data, pSize);
 	const UINT32 SrcSize = *pSize;
 	*pSize = 0;
 
@@ -590,7 +714,7 @@ static void* clipboard_synthesize_image_format_to_cf_dib(wClipboard* clipboard, 
 	WINPR_ASSERT(data);
 	WINPR_ASSERT(pSize);
 
-	if ((dstFormatId != CF_DIB) && (dstFormatId != CF_DIBV5))
+	if (dstFormatId != CF_DIB)
 	{
 		WLog_ERR(TAG,
 		         "Unuspported destination format %s [0x%04" PRIx32
@@ -600,7 +724,7 @@ static void* clipboard_synthesize_image_format_to_cf_dib(wClipboard* clipboard, 
 		return nullptr;
 	}
 
-	if (!format_is_image(clipboard, dstFormatId))
+	if (!format_is_image(clipboard, clipboard->formatId))
 	{
 		WLog_ERR(TAG,
 		         "Unuspported source format %s [0x%04" PRIx32
@@ -633,6 +757,114 @@ fail:
 	free(dst);
 	return result;
 }
+
+#if defined(WINPR_UTILS_IMAGE_DIBv5)
+/**
+ * Decode any clipboard image (CF_DIB, CF_DIBV5, image/bmp, image/png, ...) to RGBA.
+ *
+ * DIBs and .bmp files are handed to dibv5_decode() directly, winpr_image would drop
+ * palettes and does not interpret 16 bpp or bitfield pixels.
+ * Everything else is decoded by winpr_image and passed on as a bitmap.
+ */
+WINPR_ATTR_NODISCARD
+static BOOL clipboard_image_decode(wClipboard* clipboard, UINT32 srcFormatId, const void* data,
+                                   UINT32 size, dibv5_image* out)
+{
+	const BYTE* bytes = data;
+	if ((srcFormatId == CF_DIB) || (srcFormatId == CF_DIBV5) ||
+	    ((size >= 2) && (bytes[0] == 'B') && (bytes[1] == 'M')))
+	{
+		const int rc = dibv5_decode(data, size, 0, out);
+		if (rc != DIBV5_OK)
+		{
+			WLog_WARN(TAG, "failed to decode bitmap: %s", dibv5_strerror(rc));
+			dibv5_image_free(out);
+			return FALSE;
+		}
+		return TRUE;
+	}
+
+	if (!format_is_image(clipboard, srcFormatId))
+		return FALSE;
+
+	BOOL res = FALSE;
+	size_t bmpSize = 0;
+	void* bmp = nullptr;
+	wImage* image = winpr_image_new();
+	if (!image)
+		goto fail;
+	if (winpr_image_read_buffer(image, data, size) <= 0)
+		goto fail;
+	bmp = winpr_image_write_buffer(image, WINPR_IMAGE_BITMAP, &bmpSize);
+	if (!bmp)
+		goto fail;
+
+	{
+		const int rc = dibv5_decode(bmp, bmpSize, 0, out);
+		if (rc != DIBV5_OK)
+		{
+			WLog_WARN(TAG, "failed to decode intermediate bitmap: %s", dibv5_strerror(rc));
+			dibv5_image_free(out);
+			goto fail;
+		}
+	}
+	res = TRUE;
+
+fail:
+	free(bmp);
+	winpr_image_free(image, TRUE);
+	return res;
+}
+
+/**
+ * "CF_DIBV5": from CF_DIB or any image file format
+ */
+WINPR_ATTR_MALLOC(free, 1)
+static void* clipboard_synthesize_image_to_cf_dibv5(wClipboard* clipboard, UINT32 dstFormatId,
+                                                    const void* data, UINT32* pSize)
+{
+	WINPR_ASSERT(clipboard);
+	WINPR_ASSERT(data);
+	WINPR_ASSERT(pSize);
+
+	const UINT32 SrcSize = *pSize;
+	*pSize = 0;
+
+	if (dstFormatId != CF_DIBV5)
+		return nullptr;
+
+	dibv5_image img = WINPR_C_ARRAY_INIT;
+	if (!clipboard_image_decode(clipboard, clipboard->formatId, data, SrcSize, &img))
+	{
+		WLog_WARN(TAG, "failed to convert %s [0x%04" PRIx32 "] to CF_DIBV5",
+		          ClipboardGetFormatName(clipboard, clipboard->formatId), clipboard->formatId);
+		return nullptr;
+	}
+
+	void* result = clipboard_dibv5_image_to_cf_dibv5(&img, pSize);
+	dibv5_image_free(&img);
+	return result;
+}
+
+/**
+ * "CF_DIB": from CF_DIBV5
+ */
+WINPR_ATTR_MALLOC(free, 1)
+static void* clipboard_synthesize_cf_dibv5_to_cf_dib(wClipboard* clipboard, UINT32 dstFormatId,
+                                                     const void* data, UINT32* pSize)
+{
+	WINPR_ASSERT(clipboard);
+	WINPR_ASSERT(data);
+	WINPR_ASSERT(pSize);
+
+	if ((dstFormatId != CF_DIB) || (clipboard->formatId != CF_DIBV5))
+	{
+		*pSize = 0;
+		return nullptr;
+	}
+	return clipboard_dibv5_to_cf_dib(data, pSize);
+}
+#endif
 
 /**
  * "image/png" <-> "image/bmp" <-> "image/jpeg" ...:
@@ -969,8 +1201,8 @@ static void* clipboard_synthesize_image_ms_html(WINPR_ATTR_UNUSED wClipboard* cl
 		case CF_DIBV5:
 		{
 			uint32_t bmplen = *pSize;
-			void* bmp =
-			    clipboard_synthesize_image_bmp(clipboard, clipboard->formatId, data, &bmplen);
+			void* bmp = clipboard_synthesize_image_bmp_from_dib(clipboard, clipboard->formatId,
+			                                                    data, &bmplen);
 			if (!bmp)
 			{
 				WLog_WARN(TAG, "failed to convert formatId 0x%08" PRIx32 " [%s]",
@@ -1135,16 +1367,16 @@ BOOL ClipboardInitSynthesizers(wClipboard* clipboard)
 	/**
 	 * CF_DIB / CF_DIBv5
 	 */
-	if (!ClipboardRegisterSynthesizerEx(clipboard, CF_DIBV5, CF_DIB,
-	                                    clipboard_synthesize_image_dib_to_format))
-		return FALSE;
 	if (!ClipboardRegisterSynthesizerEx(clipboard, CF_DIB, msHtmlFormat,
 	                                    clipboard_synthesize_image_ms_html))
 		return FALSE;
 
 #if defined(WINPR_UTILS_IMAGE_DIBv5)
 	if (!ClipboardRegisterSynthesizerEx(clipboard, CF_DIBV5, CF_DIB,
-	                                    clipboard_synthesize_image_dib_to_format))
+	                                    clipboard_synthesize_cf_dibv5_to_cf_dib))
+		return FALSE;
+	if (!ClipboardRegisterSynthesizerEx(clipboard, CF_DIB, CF_DIBV5,
+	                                    clipboard_synthesize_image_to_cf_dibv5))
 		return FALSE;
 	if (!ClipboardRegisterSynthesizerEx(clipboard, CF_DIBV5, msHtmlFormat,
 	                                    clipboard_synthesize_image_ms_html))
@@ -1174,7 +1406,7 @@ BOOL ClipboardInitSynthesizers(wClipboard* clipboard)
 		                                    clipboard_synthesize_image_dib_to_format))
 			return FALSE;
 		if (!ClipboardRegisterSynthesizerEx(clipboard, altFormatId, CF_DIBV5,
-		                                    clipboard_synthesize_image_format_to_cf_dib))
+		                                    clipboard_synthesize_image_to_cf_dibv5))
 			return FALSE;
 #endif
 	}

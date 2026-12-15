@@ -11,6 +11,10 @@ if(BUILD_TESTING_INTERNAL)
   list(APPEND TESTS TestUri.c)
 endif()
 
+if(WINPR_UTILS_IMAGE_DIBv5)
+  list(APPEND TESTS TestClipboardDIBv5.c)
+endif()
+
 set(TEST_CLIP_PNG "${CMAKE_SOURCE_DIR}/resources/FreeRDP_Icon.png")
 file(TO_NATIVE_PATH "${TEST_CLIP_PNG}" TEST_CLIP_PNG)
 
