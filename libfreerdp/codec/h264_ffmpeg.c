@@ -759,17 +759,21 @@ static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264,
 			return TRUE;
 
 		default:
+		{
 			/* The bitstream selects the format. Only 8 bit planar 4:2:0 and 4:4:4 can be
 			 * converted, anything else (e.g. monochrome, which has no chroma planes, or 10 bit
 			 * surfaces) must not be passed on. */
-			WLog_Print(h264->log, WLOG_ERROR, "Unsupported decoder pixel format %s",
+			const char* msg =
 #if defined(WITH_FFMPEG_HWACCEL)
-			           av_format_str(frame->format)
+			    av_format_str(frame->format)
 #else
-			           "(unknown)"
+			    "(unknown)"
 #endif
-			);
+			    ;
+
+			WLog_Print(h264->log, WLOG_ERROR, "Unsupported decoder pixel format %s", msg);
 			return FALSE;
+		}
 	}
 }
 

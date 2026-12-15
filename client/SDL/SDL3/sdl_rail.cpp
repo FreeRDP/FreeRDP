@@ -600,6 +600,8 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		return true;
 
 	std::unique_lock lock(_windowsLock);
+	if (!_enabled)
+		return true;
 
 	/* Report workarea (avoids maximizing under local panels). */
 	if (_sentWorkArea.w == 0)
@@ -685,6 +687,10 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			parentRect = owner->outerRect(); /* the SDL window's on-screen geometry */
 		}
 		const bool realized = win.window() != nullptr;
+		/* A new scale first: a pending size applied now would be taken at the new scale. */
+		if (realized && !win.effectivelyMaximized() && !win.railMinimized() &&
+		    ((SDL_GetWindowFlags(win.window()) & SDL_WINDOW_HIDDEN) == 0) && win.hasDensityChange())
+			syncWindowGeometry(&win);
 		win.paint(primary, fallbackFormat, damage, parent, parentRect);
 		if (!realized && win.window())
 			_context->railWindowInfoChanged(win.id());
@@ -1318,6 +1324,8 @@ SDL_Window* SdlRail::beginLocalMove(uint32_t windowId, uint16_t moveType)
 	WLog_DBG(TAG, "local move start id=0x%08" PRIx32 " driver=%s type=%" PRIu16 " %s", windowId,
 	         SDL_GetCurrentVideoDriver(), moveType, isMove ? "move" : "resize");
 	const bool started = railPlatformBeginDrag(appWindow->window(), moveType);
+	if (started)
+		appWindow->noteUserDrag();
 	/* Latch and drive the local frame; a Wayland move needs neither (the compositor owns it). */
 	if (started && (!compositor || !isMove))
 	{
@@ -1399,6 +1407,36 @@ bool SdlRail::monitorRect(SDL_DisplayID display, SDL_Rect& rect) const
 	return false;
 }
 
+bool SdlRail::serverScalesMonitors() const
+{
+	WINPR_ASSERT(_context);
+	const auto* settings = _context->common()->context.settings;
+	WINPR_ASSERT(settings);
+	const auto overrides = freerdp_settings_get_uint64(settings, FreeRDP_MonitorOverrideFlags);
+	const bool perMonitor = freerdp_settings_get_bool(settings, FreeRDP_HasMonitorAttributes) ||
+	                        (freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate) &&
+	                         ((overrides & FREERDP_MONITOR_OVERRIDE_DESKTOP_SCALE) == 0));
+	if (!perMonitor)
+		return false;
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	std::optional<UINT32> scale;
+	for (UINT32 x = 0; x < count; x++)
+	{
+		const auto* mon = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, x));
+		if (!mon)
+			continue;
+		const UINT32 factor = mon->attributes.desktopScaleFactor;
+		if ((factor < 100) || (factor > 500))
+			continue;
+		if (!scale)
+			scale = factor;
+		else if (*scale != factor)
+			return true;
+	}
+	return false;
+}
+
 void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display)
 {
 	SDL_Rect area{};
@@ -1413,7 +1451,7 @@ void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display)
 	WLog_DBG(TAG, "window 0x%08" PRIx32 " now on display %" PRIu32 ", server move to %d,%d",
 	         static_cast<uint32_t>(appWindow->id()), display, rect.x, rect.y);
 	sendClientWindowMove(appWindow, rect);
-	appWindow->adoptLocalGeometry(rect);
+	appWindow->adoptServerPosition(rect);
 	_pointerEpoch++;
 }
 
@@ -1451,7 +1489,7 @@ void SdlRail::sendClientWindowMove(SdlRailWindow* appWindow, const SDL_Rect& ser
 }
 
 /* Report final geometry and adopt locally. */
-void SdlRail::reportAndAdopt(SdlRailWindow* appWindow, int x, int y, int w, int h)
+void SdlRail::reportAndAdopt(SdlRailWindow* appWindow, int x, int y, int w, int h, bool keepDirty)
 {
 	/* Local geometry -> server rect: strip the client-side band insets. */
 	const SDL_Rect rect = appWindow->serverRect({ x, y, w, h });
@@ -1467,7 +1505,7 @@ void SdlRail::reportAndAdopt(SdlRailWindow* appWindow, int x, int y, int w, int 
 	if (maximized)
 		appWindow->setLocalMoveActive(false); /* geometry is WM/server-owned while maximized */
 	else
-		appWindow->adoptLocalGeometry(rect);
+		appWindow->adoptLocalGeometry(rect, keepDirty);
 	_context->railWindowInfoChanged(appWindow->id());
 	/* Repaint now: the last presented frame may still be the resize placeholder. */
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
@@ -1546,24 +1584,28 @@ void SdlRail::reportMaximizedWorkArea(SdlRailWindow* appWindow)
 void SdlRail::syncGeometry(SDL_WindowID id)
 {
 	std::unique_lock lock(_windowsLock);
-	auto* w = getWindowBySdlId(id);
+	if (!_enabled)
+		return;
+	syncWindowGeometry(getWindowBySdlId(id));
+}
+
+void SdlRail::syncWindowGeometry(SdlRailWindow* w)
+{
 	if (!w || !w->window() || w->isDeleted())
 		return;
-	w->syncBorderInsets();
-	/* A new pixel density under a size we set: apply that size again. */
-	std::ignore = w->localSize();
-	if (w->takeDensityChange())
+	if (w->isPopup())
 	{
-		if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
-			WLog_WARN(TAG, "sdl_push_user_event failed");
+		SDL_Point unused{};
+		bool unusedResize = false;
+		if (w->applyScaleChange(true, unused, unusedResize) == SdlRailWindow::ScaleAction::Reapply)
+			std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
 		return;
 	}
-	if (w->isPopup())
-		return;
 
 	/* Geometry is server/WM-owned when maximized or minimized. */
 	if (w->effectivelyMaximized())
 	{
+		w->syncBorderInsets();
 		reportMaximizedWorkArea(w);
 		return;
 	}
@@ -1576,7 +1618,20 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 	    w->stateTransitionPending() || w->awaitingRestoreRect() || w->insetsStale())
 		return;
 
-	const SDL_Point size = w->localSize();
+	w->syncBorderInsets();
+
+	SDL_Point size{};
+	bool resizeAroundContent = false;
+	const auto scaleAction = w->applyScaleChange(serverScalesMonitors(), size, resizeAroundContent);
+	if (scaleAction == SdlRailWindow::ScaleAction::Reapply)
+	{
+		std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+		return;
+	}
+	const bool scaleCommitted = (scaleAction == SdlRailWindow::ScaleAction::Report);
+	if (!scaleCommitted)
+		size = w->localSize();
+
 	int lw = size.x;
 	int lh = size.y;
 	if ((lw <= 0) || (lh <= 0))
@@ -1601,9 +1656,15 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 		clampIntoDesktop(*w, lx, ly, lw, lh);
 
 	/* Check if window settled at applied target. */
-	if ((lw == vis.w) && (lh == vis.h) && (!posKnown || ((lx == vis.x) && (ly == vis.y))))
+	if (!scaleCommitted && (lw == vis.w) && (lh == vis.h) &&
+	    (!posKnown || ((lx == vis.x) && (ly == vis.y))))
 	{
 		w->clearGeomApplyPending();
+		if (w->hasDensityChange())
+		{
+			w->syncDensityBaseline();
+			std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+		}
 		return; /* Ignore self-echo when geometry converged. */
 	}
 
@@ -1611,16 +1672,17 @@ void SdlRail::syncGeometry(SDL_WindowID id)
 	if (w->geomApplyPending())
 	{
 		/* Allow live Wayland compositor resize to advance beyond in-flight apply. A tile
-		 * keeps the compositor's size. */
-		const bool overtaken = !posKnown && ((lw > vis.w) || (lh > vis.h) ||
-		                                     !railPlatformCaps().supportsMaximizedState);
+		 * keeps the compositor's size. A density change supersedes it. */
+		const bool overtaken = scaleCommitted || w->hasDensityChange() ||
+		                       (!posKnown && ((lw > vis.w) || (lh > vis.h) ||
+		                                      !railPlatformCaps().supportsMaximizedState));
 		if (!overtaken)
 			return;
 		w->clearGeomApplyPending();
 	}
 
 	WLog_DBG(TAG, "geometry sync id=0x%08" PRIx32 " local=%d,%d %dx%d (sync)", wid, lx, ly, lw, lh);
-	reportAndAdopt(w, lx, ly, lw, lh);
+	reportAndAdopt(w, lx, ly, lw, lh, resizeAroundContent);
 }
 
 /* A release outside our windows brings no enter: finish once the size settles. */
@@ -1694,6 +1756,7 @@ void SdlRail::completeWaylandResize(bool definitive)
 		return;
 
 	(void)SDL_SyncWindow(appWindow->window());
+	appWindow->syncBorderInsets(true);
 	const SDL_Point size = appWindow->localSize();
 	const int w = size.x;
 	const int h = size.y;

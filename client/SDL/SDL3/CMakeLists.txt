@@ -202,6 +202,17 @@ installwithrpath(TARGETS ${MODULE_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR} COMP
 install_freerdp_desktop("${MODULE_NAME}" "${SDL_CLIENT_UUID}")
 
 if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
+  set(BITMAP_RENDERER_TEST_SRCS ${SRCS})
+  list(REMOVE_ITEM BITMAP_RENDERER_TEST_SRCS sdl_freerdp.cpp)
+  add_executable(TestSDLBitmapRenderer test/TestSDLBitmapRenderer.cpp ${BITMAP_RENDERER_TEST_SRCS})
+  target_link_libraries(TestSDLBitmapRenderer PRIVATE ${LIBS})
+  target_include_directories(TestSDLBitmapRenderer PRIVATE $<TARGET_PROPERTY:${MODULE_NAME},INCLUDE_DIRECTORIES>)
+  target_compile_definitions(TestSDLBitmapRenderer PRIVATE $<TARGET_PROPERTY:${MODULE_NAME},COMPILE_DEFINITIONS>)
+  target_link_options(TestSDLBitmapRenderer PRIVATE $<TARGET_PROPERTY:${MODULE_NAME},LINK_OPTIONS>)
+  set_target_properties(TestSDLBitmapRenderer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLBitmapRenderer COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLBitmapRenderer)
+  set_property(TARGET TestSDLBitmapRenderer PROPERTY FOLDER "FreeRDP/Client/Test")
+
   add_executable(TestSDLDisplayOffsets test/TestSDLDisplayOffsets.cpp)
   target_link_libraries(TestSDLDisplayOffsets PRIVATE freerdp SDL3::Headers)
   set_target_properties(TestSDLDisplayOffsets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")

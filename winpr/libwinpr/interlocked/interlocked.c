@@ -264,6 +264,7 @@ LONG InterlockedDecrement(LONG volatile* Addend)
 #endif
 }
 
+// NOLINTNEXTLINE(readability-non-const-parameter)
 LONG InterlockedExchange(LONG volatile* Target, LONG Value)
 {
 	WINPR_ASSERT(Target);

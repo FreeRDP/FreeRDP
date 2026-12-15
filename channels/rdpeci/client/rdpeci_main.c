@@ -91,15 +91,15 @@ static BOOL rdpeci_sender_send(void* custom, const BYTE* events, size_t length, 
 		return FALSE;
 
 	const size_t total = RDPECI_HEADER_SIZE + length;
-	BYTE buffer[RDPECI_HEADER_SIZE + 256] = WINPR_C_ARRAY_INIT;
-	BYTE* pdu = (total <= sizeof(buffer)) ? buffer : calloc(total, 1);
-	if (!pdu)
+	wStream* s = Stream_New(nullptr, total);
+	if (!s)
 		return FALSE;
-	pdu[0] = RDPECI_SIGNATURE;
-	pdu[1] = RDPECI_PDUTYPE_CS_KEYBOARD_AND_MOUSE_INPUT;
-	pdu[2] = (BYTE)count;
-	pdu[3] = 0; /* padding */
-	memcpy(&pdu[RDPECI_HEADER_SIZE], events, length);
+
+	Stream_Write_UINT8(s, RDPECI_SIGNATURE);
+	Stream_Write_UINT8(s, RDPECI_PDUTYPE_CS_KEYBOARD_AND_MOUSE_INPUT);
+	Stream_Write_UINT8(s, (BYTE)count);
+	Stream_Write_UINT8(s, 0); /* padding */
+	Stream_Write(s, events, length);
 
 	UINT rc = CHANNEL_RC_NOT_OPEN;
 	EnterCriticalSection(&sender->lock);
@@ -107,15 +107,14 @@ static BOOL rdpeci_sender_send(void* custom, const BYTE* events, size_t length, 
 	if (channel)
 	{
 		WINPR_ASSERT(channel->Write);
-		rc = channel->Write(channel, (ULONG)total, pdu, nullptr);
+		rc = channel->Write(channel, (ULONG)total, Stream_Buffer(s), nullptr);
 	}
 	/* once per run of failures: this runs for every mouse move */
 	const BOOL report = (rc != CHANNEL_RC_OK) && !sender->failing;
 	sender->failing = (rc != CHANNEL_RC_OK);
 	LeaveCriticalSection(&sender->lock);
 
-	if (pdu != buffer)
-		free(pdu);
+	Stream_Free(s, TRUE);
 	if (report)
 		WLog_WARN(TAG,
 		          "input not sent on the channel (0x%08" PRIx32 "), it goes on the main channel",
