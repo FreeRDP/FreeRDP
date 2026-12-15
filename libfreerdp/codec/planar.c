@@ -32,6 +32,8 @@
 #include <freerdp/codec/bitmap.h>
 #include <freerdp/codec/planar.h>
 
+#include "sse/planar_sse2.h"
+
 #define TAG FREERDP_TAG("codec")
 
 #define PLANAR_ALIGN(val, align) \
@@ -1599,21 +1601,10 @@ BYTE* freerdp_bitmap_planar_delta_encode_plane(const BYTE* WINPR_RESTRICT inPlan
 	// first line is copied as is
 	CopyMemory(outPlane, inPlane, width);
 
-	for (UINT32 y = 1; y < height; y++)
+	if (height > 1)
 	{
-		const size_t off = 1ull * width * y;
-		BYTE* outPtr = &outPlane[off];
-		const BYTE* srcPtr = &inPlane[off];
-		const BYTE* prevLinePtr = &inPlane[off - width];
-		for (UINT32 x = 0; x < width; x++)
-		{
-			const int delta = (int)srcPtr[x] - (int)prevLinePtr[x];
-			const int s2c1i = (delta >= 0) ? delta : (INT_MAX + delta) + 1;
-			const int8_t s2c1 = WINPR_CXX_COMPAT_CAST(int8_t, s2c1i);
-			const uint32_t s2c =
-			    (s2c1 >= 0) ? ((UINT32)s2c1 << 1) : (((UINT32)(~(s2c1) + 1) << 1) - 1);
-			outPtr[x] = (BYTE)s2c;
-		}
+		const size_t count = 1ull * width * (height - 1);
+		planar_delta_encode(&inPlane[width], inPlane, &outPlane[width], count);
 	}
 
 	return outPlane;
