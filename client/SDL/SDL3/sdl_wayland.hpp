@@ -37,6 +37,19 @@ bool sdl_wayland_set_app_id(SDL_Window* window, const char* appId);
 /* Ask the compositor to maximize the window, even if SDL sees it as maximized already. */
 bool sdl_wayland_set_maximized(SDL_Window* window);
 
+struct SdlWaylandProbe;
+
+[[nodiscard]] SdlWaylandProbe* sdl_wayland_probe_create(SDL_Window* window);
+void sdl_wayland_probe_destroy(SdlWaylandProbe* probe);
+
+/* In points. */
+void sdl_wayland_probe_place(SdlWaylandProbe* probe, int x, int y);
+
+/* 0 if not known. With changed: whether the outputs changed since the last such call; if
+ * they did not, 0 without a lookup. */
+[[nodiscard]] SDL_DisplayID sdl_wayland_probe_display(SdlWaylandProbe* probe,
+                                                      bool* changed = nullptr);
+
 /* Check whether Wayland border insets are supported (SDL >= 3.5.0). */
 [[nodiscard]] bool sdl_wayland_has_border_insets();
 

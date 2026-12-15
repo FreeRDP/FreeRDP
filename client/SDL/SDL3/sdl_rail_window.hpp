@@ -30,6 +30,8 @@
 
 #include <freerdp/types.h>
 
+#include "sdl_wayland.hpp"
+
 class SdlWindow;
 
 /* A decoded RAIL window icon (BGRA32 pixels). */
@@ -128,6 +130,8 @@ class SdlRailWindow
 	void noteMoveSent(const SDL_Rect& sent, const SDL_Rect& frame, bool correction);
 	[[nodiscard]] bool learnMoveFrame(const SDL_Rect& answer, SDL_Rect& intended);
 	[[nodiscard]] bool takeUnconfirmedReport(SDL_Rect& rect);
+	/* With changed: 0 unless the display may have changed. */
+	[[nodiscard]] SDL_DisplayID display(bool* changed = nullptr) const;
 	void noteDisplayChange();
 	[[nodiscard]] bool takeDisplayChange(bool now);
 	/** Local window size in server pixels; SDL sizes are in points. */
@@ -305,6 +309,10 @@ class SdlRailWindow
 
 	uint64_t _id;
 	std::unique_ptr<SdlWindow> _win; /* local window+renderer (lazy, main thread) */
+	/* Destroyed before _win. */
+	std::unique_ptr<SdlWaylandProbe, void (*)(SdlWaylandProbe*)> _probe{
+		nullptr, sdl_wayland_probe_destroy
+	};
 	SDL_Rect _windowRect;            /* server offset/size */
 	SDL_Point _localShift = { 0, 0 }; /* Offset applied to local window coordinates */
 	uint32_t _style = 0;
@@ -413,6 +421,7 @@ class SdlRailWindow
 	bool _needsFullBlit = true;
 	SDL_Point _requestedRel = { 0, 0 };
 	/* Caller holds _gfxLock. */
+	void placeProbe();
 	[[nodiscard]] SDL_Point sizeInPoints(const SDL_Point& pixels);
 	[[nodiscard]] float pixelDensity() const;
 	float _density = 1.0f;   /* pixels per point when the size was last applied */

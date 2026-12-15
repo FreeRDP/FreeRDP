@@ -50,6 +50,8 @@ class SdlRail
 	explicit SdlRail(SdlContext* context);
 	~SdlRail();
 
+	void cleanup();
+
 	SdlRail(const SdlRail&) = delete;
 	SdlRail(SdlRail&&) = delete;
 	SdlRail& operator=(const SdlRail&) = delete;
@@ -92,6 +94,7 @@ class SdlRail
 	/* Local focus change: send ClientActivate, like xf FocusIn/FocusOut. */
 	void handleFocus(SDL_WindowID id, bool gained);
 	void handleDisplayChanged(SDL_WindowID id, SDL_DisplayID display);
+	void noteDisplaysChanged();
 	void noteUsableBoundsChanged(SDL_DisplayID display);
 	void updateCoordinates();
 	/* Activate window on server if not already active. */
