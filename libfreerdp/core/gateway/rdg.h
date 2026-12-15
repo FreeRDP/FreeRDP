@@ -25,6 +25,7 @@
 
 #include <freerdp/api.h>
 #include <freerdp/types.h>
+#include "gateway.h"
 
 /* needed for BIO */
 #include <openssl/ssl.h>
@@ -53,3 +54,6 @@ FREERDP_LOCAL BOOL rdg_reopen_channel(rdpRdg* rdg);
 
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL DWORD rdg_get_event_handles(rdpRdg* rdg, HANDLE* events, DWORD count);
+
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdg_get_udp_info(rdpRdg* rdg, rdpGatewayUdpInfo* info);

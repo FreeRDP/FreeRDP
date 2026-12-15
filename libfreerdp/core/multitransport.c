@@ -379,14 +379,6 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 		return multitransport_decline(multi, reqId);
 	}
 
-	/* The transport says whether the gateway is used: with /gateway:usage-method:detect the
-	 * connection can go to the server directly while FreeRDP_GatewayEnabled stays set. */
-	const TRANSPORT_LAYER layer = transport_get_layer(rdp->transport);
-	if ((layer == TRANSPORT_LAYER_TSG) || (layer == TRANSPORT_LAYER_TSG_TLS))
-	{
-		WLog_INFO(TAG, "declining UDP, the main connection goes through a gateway");
-		return multitransport_decline(multi, reqId);
-	}
 	if (freerdp_settings_get_uint32(settings, FreeRDP_ProxyType) != PROXY_TYPE_NONE)
 	{
 		/* the TCP peer is the proxy, the server's UDP port is not reachable through it */
@@ -394,10 +386,32 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 		return multitransport_decline(multi, reqId);
 	}
 
+	/* The transport says whether the gateway is used: with /gateway:usage-method:detect the
+	 * connection can go to the server directly while FreeRDP_GatewayEnabled stays set. */
+	const TRANSPORT_LAYER layer = transport_get_layer(rdp->transport);
+	const BOOL viaGateway = (layer == TRANSPORT_LAYER_TSG) || (layer == TRANSPORT_LAYER_TSG_TLS);
+	rdpGatewayUdpInfo gatewayUdp = WINPR_C_ARRAY_INIT;
 	struct sockaddr_storage address = WINPR_C_ARRAY_INIT;
 	size_t addressLength = 0;
-	if (!transport_get_peer_address(rdp->transport, &address, &addressLength) &&
-	    !multitransport_resolve_server(settings, &address, &addressLength))
+
+	if (viaGateway)
+	{
+		if (!freerdp_settings_get_bool(settings, FreeRDP_GatewayUdpTransport))
+		{
+			WLog_INFO(TAG,
+			          "declining UDP, gateway UDP transport is disabled (/gateway:...,udp:off)");
+			return multitransport_decline(multi, reqId);
+		}
+		if (!transport_get_gateway_udp_info(rdp->transport, &gatewayUdp))
+		{
+			WLog_INFO(TAG,
+			          "declining UDP, the gateway does not support UDP transport or provided no "
+			          "UDP port/cookie");
+			return multitransport_decline(multi, reqId);
+		}
+	}
+	else if (!transport_get_peer_address(rdp->transport, &address, &addressLength) &&
+	         !multitransport_resolve_server(settings, &address, &addressLength))
 	{
 		WLog_INFO(TAG, "declining UDP, the server address is unknown");
 		return multitransport_decline(multi, reqId);
@@ -415,7 +429,10 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 	multi->reliableResponseSent = FALSE;
 	LeaveCriticalSection(&multi->lock);
 
-	if (!rdpemt_start(emt, (const struct sockaddr*)&address, addressLength))
+	const BOOL started = viaGateway
+	                         ? rdpemt_start_gateway(emt, &gatewayUdp)
+	                         : rdpemt_start(emt, (const struct sockaddr*)&address, addressLength);
+	if (!started)
 	{
 		EnterCriticalSection(&multi->lock);
 		multi->reliable = nullptr;
@@ -427,7 +444,13 @@ static state_run_t multitransport_client_request(rdpMultitransport* multi, UINT3
 
 	/* The response goes out once the tunnel is up, or has failed. Answering before the server
 	 * has accepted the tunnel makes it drop the session. */
-	WLog_INFO(TAG, "setting up a reliable UDP tunnel for request %" PRIu32, reqId);
+	if (viaGateway)
+		WLog_INFO(TAG,
+		          "setting up a reliable UDP tunnel via RD Gateway (UDP port %" PRIu16
+		          ") for request %" PRIu32,
+		          gatewayUdp.udpPort, reqId);
+	else
+		WLog_INFO(TAG, "setting up a reliable UDP tunnel for request %" PRIu32, reqId);
 	return STATE_RUN_SUCCESS;
 }
 
