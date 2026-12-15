@@ -721,7 +721,7 @@ UINT cliprdr_file_context_notify_new_client_format_list(CliprdrFileContext* file
 	cliprdr_file_win32_transfer_new_generation(file_context->win32_transfer);
 #endif
 
-  HashTable_Lock(file_context->local_streams);
+	HashTable_Lock(file_context->local_streams);
 	file_context->local_generation++;
 	HashTable_Unlock(file_context->local_streams);
 
