@@ -98,7 +98,7 @@ static primitives_cl_kernel* cl_kernel_new(const char* kernelName, const prim_si
 	kernel->kernel = clCreateKernel(kernel->cl->program, kernelName, &ret);
 	if (ret != CL_SUCCESS)
 	{
-		WLog_ERR(TAG, "openCL: unable to create kernel %s", kernelName);
+		WLog_ERR(TAG, "openCL: unable to create kernel %s, error=%d", kernelName, ret);
 		goto fail;
 	}
 
@@ -142,21 +142,21 @@ static BOOL cl_kernel_set_sources(primitives_cl_kernel* ctx, cl_uint nPlanes,
 		                                 size, src, &ret);
 		if (ret != CL_SUCCESS)
 		{
-			WLog_ERR(TAG, "unable to create %sobj", sourceNames[i]);
+			WLog_ERR(TAG, "unable to create %sobj, error=%d", sourceNames[i], ret);
 			return FALSE;
 		}
 
 		ret = clSetKernelArg(ctx->kernel, i * 2, sizeof(cl_mem), (const void*)&ctx->srcObjs[i]);
 		if (ret != CL_SUCCESS)
 		{
-			WLog_ERR(TAG, "unable to set arg for %sobj", sourceNames[i]);
+			WLog_ERR(TAG, "unable to set arg for %sobj, error=%d", sourceNames[i], ret);
 			return FALSE;
 		}
 
 		ret = clSetKernelArg(ctx->kernel, i * 2 + 1, sizeof(cl_uint), &srcStep[i]);
 		if (ret != CL_SUCCESS)
 		{
-			WLog_ERR(TAG, "unable to set arg stride for %sobj", sourceNames[i]);
+			WLog_ERR(TAG, "unable to set arg stride for %sobj, error=%d", sourceNames[i], ret);
 			return FALSE;
 		}
 	}
@@ -178,7 +178,7 @@ static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, BYTE* WINPR_RES
 	                             pDst, &ret);
 	if (ret != CL_SUCCESS)
 	{
-		WLog_ERR(TAG, "unable to create dest obj");
+		WLog_ERR(TAG, "unable to create dest obj, error=%d", ret);
 		return FALSE;
 	}
 
@@ -187,14 +187,14 @@ static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, BYTE* WINPR_RES
 	ret = clSetKernelArg(ctx->kernel, dstArg, sizeof(cl_mem), (const void*)&ctx->dstObj);
 	if (ret != CL_SUCCESS)
 	{
-		WLog_ERR(TAG, "unable to set arg destObj");
+		WLog_ERR(TAG, "unable to set arg destObj, error=%d", ret);
 		return FALSE;
 	}
 
 	ret = clSetKernelArg(ctx->kernel, dstArg + 1, sizeof(cl_uint), &dstStep);
 	if (ret != CL_SUCCESS)
 	{
-		WLog_ERR(TAG, "unable to set arg dstStep");
+		WLog_ERR(TAG, "unable to set arg dstStep, error=%d", ret);
 		return FALSE;
 	}
 
@@ -217,7 +217,7 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 	                                    nullptr, 0, nullptr, nullptr);
 	if (ret != CL_SUCCESS)
 	{
-		WLog_ERR(TAG, "unable to enqueue call kernel");
+		WLog_ERR(TAG, "unable to enqueue call kernel, error=%d", ret);
 		return FALSE;
 	}
 
@@ -231,7 +231,7 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 	                            ctx->dstStep, 0, ctx->dstStep, 0, pDst, 0, nullptr, nullptr);
 	if (ret != CL_SUCCESS)
 	{
-		WLog_ERR(TAG, "unable to read back buffer");
+		WLog_ERR(TAG, "unable to read back buffer, error=%d", ret);
 		return FALSE;
 	}
 
