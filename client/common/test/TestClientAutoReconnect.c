@@ -89,13 +89,76 @@ fail:
 	return rc;
 }
 
+/* 1, 1, 2, 4, 8 s, then the default; never less time in all than that many default delays; a delay
+ * of the user's and everything but "connection" as they are */
+WINPR_ATTR_NODISCARD
+static BOOL test_delays(void)
+{
+	BOOL rc = FALSE;
+	rdpSettings* settings = freerdp_settings_new(0);
+	if (!settings)
+		return FALSE;
+
+	const UINT32 usual = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
+	const UINT32 expected[] = { 1000, 1000, 2000, 4000, 8000, usual, usual };
+	for (size_t x = 0; x < ARRAYSIZE(expected); x++)
+	{
+		const UINT32 delay = client_common_retry_delay(settings, "connection", x);
+		if ((delay != expected[x]) ||
+		    (client_common_retry_delay(settings, "arm-transport", x) != usual))
+		{
+			(void)fprintf(stderr, "try %" PRIuz ": delay %" PRIu32 "\n", x, delay);
+			goto fail;
+		}
+	}
+
+	const UINT32 retries[] = { 1, 2, 5, 20, 1000 };
+	for (size_t x = 0; x < ARRAYSIZE(retries); x++)
+	{
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_AutoReconnectMaxRetries, retries[x]))
+			goto fail;
+		UINT64 total = 0;
+		const UINT32 max = client_common_retry_max(settings, "connection");
+		for (size_t y = 0; y < max; y++)
+			total += client_common_retry_delay(settings, "connection", y);
+		const UINT64 before = 1ull * retries[x] * usual;
+		if ((total < before) || (total > before + usual) ||
+		    (client_common_retry_max(settings, "arm-transport") != retries[x]))
+		{
+			(void)fprintf(stderr, "%" PRIu32 " retries: %" PRIu32 " in %" PRIu64 " ms\n",
+			              retries[x], max, total);
+			goto fail;
+		}
+	}
+
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_AutoReconnectMaxRetries, 0) ||
+	    (client_common_retry_max(settings, "connection") != 0))
+		goto fail;
+
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_AutoReconnectMaxRetries, 3) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, 5000) ||
+	    (client_common_retry_delay(settings, "connection", 0) != 5000) ||
+	    (client_common_retry_max(settings, "connection") != 3))
+	{
+		(void)fprintf(stderr, "a delay of the user's is not honoured\n");
+		goto fail;
+	}
+	rc = TRUE;
+fail:
+	freerdp_settings_free(settings);
+	return rc;
+}
+
 int TestClientAutoReconnect(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
 
-	/* A network error keeps retrying until the limit. */
-	if (!test_reconnect(FREERDP_ERROR_CONNECT_FAILED, MAX_RETRIES))
+	if (!test_delays())
+		return -1;
+
+	/* A network error keeps retrying until the limit, the short delays' tries on top. */
+	if (!test_reconnect(FREERDP_ERROR_CONNECT_FAILED, MAX_RETRIES + 4))
 		return -1;
 
 	/* Rejected credentials stop after the attempt that got them. */
