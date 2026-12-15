@@ -642,6 +642,93 @@ fail:
 	return rc;
 }
 
+/* UTF-16 text/html grows when it is converted to UTF-8 for "HTML Format" */
+WINPR_ATTR_NODISCARD
+static BOOL test_html_utf16(void)
+{
+	BOOL rc = FALSE;
+	char* html = nullptr;
+	UINT32 size = 0;
+	const size_t count = 300;
+	const char cjk[] = "\xe4\xb8\xad"; /* U+4E2D, 2 bytes in UTF-16, 3 bytes in UTF-8 */
+	WCHAR src[1 + 3 + 300 + 4] = WINPR_C_ARRAY_INIT;
+	size_t pos = 0;
+
+	src[pos++] = 0xFEFF; /* BOM, serialized as FF FE */
+	for (const char* c = "<b>"; *c; c++)
+		src[pos++] = (WCHAR)*c;
+	for (size_t x = 0; x < count; x++)
+		src[pos++] = 0x4E2D;
+	for (const char* c = "</b>"; *c; c++)
+		src[pos++] = (WCHAR)*c;
+	WINPR_ASSERT(pos == ARRAYSIZE(src));
+
+	char* expected = calloc(count + 1, sizeof(cjk) + 8);
+	const size_t esize = (count + 1ull) * (sizeof(cjk) + 8ull);
+	if (!expected)
+		return FALSE;
+	if (!winpr_str_append("<b>", expected, esize, ""))
+		goto fail;
+	for (size_t x = 0; x < count; x++)
+	{
+		if (!winpr_str_append(cjk, expected, esize, ""))
+			goto fail;
+	}
+	if (!winpr_str_append("</b>", expected, esize, ""))
+		goto fail;
+
+	wClipboard* clipboard = ClipboardCreate();
+	if (!clipboard)
+		goto fail;
+
+	const UINT32 idHtml = ClipboardRegisterFormat(clipboard, "text/html");
+	const UINT32 idMsHtml = ClipboardRegisterFormat(clipboard, "HTML Format");
+	if (!test_ClipboardSetData(clipboard, idHtml, src, sizeof(src)))
+		goto fail;
+
+	html = test_ClipboardGetData(clipboard, idMsHtml, &size);
+	if (!html)
+	{
+		test_log("text/html to HTML Format failed");
+		goto fail;
+	}
+	if ((size == 0) || (strnlen(html, size) + 1 != size))
+	{
+		test_log("HTML Format size %" PRIu32 " does not match the data", size);
+		goto fail;
+	}
+
+	const char* start = strstr(html, "<!--StartFragment-->");
+	const char* end = strstr(html, "<!--EndFragment-->");
+	const char* endHtml = strstr(html, "EndHTML:");
+	const char* endFragment = strstr(html, "EndFragment:");
+	if (!start || !end || !endHtml || !endFragment)
+	{
+		test_log("HTML Format is incomplete: %s", html);
+		goto fail;
+	}
+	start += strlen("<!--StartFragment-->");
+	if (((size_t)(end - start) != strlen(expected)) ||
+	    (strncmp(start, expected, strlen(expected)) != 0))
+	{
+		test_log("HTML Format does not contain the whole fragment");
+		goto fail;
+	}
+	if ((strtoul(endFragment + strlen("EndFragment:"), nullptr, 10) != (size_t)(end - html)) ||
+	    (strtoul(endHtml + strlen("EndHTML:"), nullptr, 10) != size - 1))
+	{
+		test_log("HTML Format offsets are wrong: %s", html);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	free(html);
+	free(expected);
+	ClipboardDestroy(clipboard);
+	return rc;
+}
+
 static BOOL test_cf_locale(void)
 {
 	BOOL rc = FALSE;
@@ -695,6 +782,9 @@ int TestClipboardFormats(int argc, char* argv[])
 		return -1;
 
 	if (!test_text_conversion())
+		return -1;
+
+	if (!test_html_utf16())
 		return -1;
 
 	if (!test_file_descriptors_to_uri_list())
