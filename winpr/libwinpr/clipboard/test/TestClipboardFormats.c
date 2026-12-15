@@ -57,7 +57,7 @@ static void* test_ClipboardGetDataFn(const char* file, const char* func, size_t 
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL test_dib_to_bmp(const BYTE* dib, size_t dibSize, size_t expectedOffset)
+static BOOL test_dib_to_bmp(const BYTE* dib, size_t dibSize)
 {
 	BOOL rc = FALSE;
 
@@ -97,6 +97,13 @@ static BOOL test_dib_to_bmp(const BYTE* dib, size_t dibSize, size_t expectedOffs
 	rc = (winpr_image_read_buffer(image, bmp, bmpSize) > 0);
 	if (!rc)
 		test_log("winpr_image_read_buffer failed");
+	else if ((image->bytesPerPixel > 4) ||
+	         (memcmp(image->data, &dib[dibSize - 4], image->bytesPerPixel) != 0))
+	{
+		/* The test DIBs end with the single pixel of a 1x1 bitmap */
+		test_log("the pixel was not taken from the DIB's pixel data");
+		rc = FALSE;
+	}
 	winpr_image_free(image, TRUE);
 
 fail_bmp:
@@ -106,7 +113,8 @@ fail:
 	return rc;
 }
 
-static void write_dib_info_header(wStream* s, UINT32 size, UINT16 bpp, UINT32 compression)
+static void write_dib_info_header_ex(wStream* s, UINT32 size, UINT16 bpp, UINT32 compression,
+                                     UINT32 clrUsed)
 {
 	WINPR_ASSERT(s);
 
@@ -117,7 +125,14 @@ static void write_dib_info_header(wStream* s, UINT32 size, UINT16 bpp, UINT32 co
 	Stream_Write_UINT16(s, bpp);
 	Stream_Write_UINT32(s, compression);
 	Stream_Write_UINT32(s, 4); /* image size */
-	Stream_Zero(s, 16);        /* resolution and palette metadata */
+	Stream_Zero(s, 8);         /* resolution */
+	Stream_Write_UINT32(s, clrUsed);
+	Stream_Write_UINT32(s, 0); /* biClrImportant */
+}
+
+static void write_dib_info_header(wStream* s, UINT32 size, UINT16 bpp, UINT32 compression)
+{
+	write_dib_info_header_ex(s, size, bpp, compression, 0);
 }
 
 WINPR_ATTR_NODISCARD
@@ -136,7 +151,7 @@ static BOOL test_dib_offsets(void)
 	Stream_Write_UINT32(s, 0xFF000000); /* alpha mask */
 	Stream_Zero(s, sizeof(BITMAPV4HEADER) - Stream_GetPosition(s));
 	Stream_Write_UINT32(s, 0xFF123456); /* pixel */
-	if (!test_dib_to_bmp(v4, sizeof(v4), sizeof(WINPR_BITMAP_FILE_HEADER) + sizeof(BITMAPV4HEADER)))
+	if (!test_dib_to_bmp(v4, sizeof(v4)))
 		return FALSE;
 
 	BYTE bitfields[sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD) + 4] = WINPR_C_ARRAY_INIT;
@@ -148,9 +163,32 @@ static BOOL test_dib_offsets(void)
 	Stream_Write_UINT32(s, 0x0000FF00); /* green mask */
 	Stream_Write_UINT32(s, 0x000000FF); /* blue mask */
 	Stream_Write_UINT32(s, 0xFF123456); /* pixel */
-	if (!test_dib_to_bmp(bitfields, sizeof(bitfields),
-	                     sizeof(WINPR_BITMAP_FILE_HEADER) + sizeof(BITMAPINFOHEADER) +
-	                         3 * sizeof(DWORD)))
+	if (!test_dib_to_bmp(bitfields, sizeof(bitfields)))
+		return FALSE;
+
+	/* More than 8 bpp: an optional color table of biClrUsed entries precedes the pixels */
+	BYTE rgbTable[sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD) + 4] = WINPR_C_ARRAY_INIT;
+	s = Stream_StaticInit(&sbuffer, rgbTable, sizeof(rgbTable));
+	if (!s)
+		return FALSE;
+	write_dib_info_header_ex(s, sizeof(BITMAPINFOHEADER), 24, BI_RGB, 2);
+	Stream_Zero(s, 2 * sizeof(RGBQUAD));
+	Stream_Write_UINT32(s, 0x00123456); /* pixel row */
+	if (!test_dib_to_bmp(rgbTable, sizeof(rgbTable)))
+		return FALSE;
+
+	BYTE bitfieldsTable[sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD) + sizeof(RGBQUAD) + 4] =
+	    WINPR_C_ARRAY_INIT;
+	s = Stream_StaticInit(&sbuffer, bitfieldsTable, sizeof(bitfieldsTable));
+	if (!s)
+		return FALSE;
+	write_dib_info_header_ex(s, sizeof(BITMAPINFOHEADER), 32, BI_BITFIELDS, 1);
+	Stream_Write_UINT32(s, 0x00FF0000); /* red mask */
+	Stream_Write_UINT32(s, 0x0000FF00); /* green mask */
+	Stream_Write_UINT32(s, 0x000000FF); /* blue mask */
+	Stream_Zero(s, sizeof(RGBQUAD));
+	Stream_Write_UINT32(s, 0xFF123456); /* pixel */
+	if (!test_dib_to_bmp(bitfieldsTable, sizeof(bitfieldsTable)))
 		return FALSE;
 
 	BYTE paletted[sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD) + 4] = WINPR_C_ARRAY_INIT;
@@ -160,9 +198,7 @@ static BOOL test_dib_offsets(void)
 	write_dib_info_header(s, sizeof(BITMAPINFOHEADER), 8, BI_RGB);
 	Stream_Zero(s, 256 * sizeof(RGBQUAD));
 	Stream_Write_UINT32(s, 0); /* pixel row */
-	return test_dib_to_bmp(paletted, sizeof(paletted),
-	                       sizeof(WINPR_BITMAP_FILE_HEADER) + sizeof(BITMAPINFOHEADER) +
-	                           256 * sizeof(RGBQUAD));
+	return test_dib_to_bmp(paletted, sizeof(paletted));
 }
 
 WINPR_ATTR_NODISCARD
