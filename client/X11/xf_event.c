@@ -676,6 +676,11 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 		return TRUE;
 
 	xfc->focused = TRUE;
+	/* RemoteApp focus can return without the FocusOut that releases forwarded keys, for
+	 * example after a window manager keyboard grab consumed their releases. Release the keys
+	 * that are no longer physically held; keys still held stay down. */
+	if (app)
+		xf_keyboard_reconcile(xfc);
 
 	if (xfc->mouse_active && !app)
 	{

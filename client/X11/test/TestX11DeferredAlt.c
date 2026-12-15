@@ -9,8 +9,11 @@
 #include "../xf_keyboard.h"
 #include "../xf_event.h"
 
-static const Display* cdisplay_stub = (const Display*)0x123456789abcdef;
-static Display* display_stub = (Display*)0x123456789abcdef;
+/* The X calls of this test are mocked. Xlib macros such as DefaultRootWindow() read the display
+ * directly, so the fake display provides the fields they use. */
+static Screen screen_stub = { .root = 1 };
+static Display* display_stub;
+static const Display* cdisplay_stub;
 
 /* Run the real X11 keyboard/focus/button handlers with a deterministic X server
  * and input sink. No display, window manager, RDP server or sleeps are needed. */
@@ -26,6 +29,8 @@ static XkbNamesRec keyboard_names;
 static XkbKeyNameRec keyboard_key_names[256];
 static XModifierKeymap modifier_map;
 static KeySym keyboard_keysym;
+/* Modifier map rows (Shift, Lock, Control, Mod1-Mod5) for XQueryPointer; empty by default. */
+static const XModifierKeymap* pointer_modifiers;
 
 struct keys_t
 {
@@ -146,6 +151,27 @@ int XFreeModifiermap(XModifierKeymap* modmap)
 	return 1;
 }
 
+KeySym XLookupKeysym(XKeyEvent* event, int index)
+{
+	WINPR_UNUSED(index);
+	for (size_t i = 0; i < ARRAYSIZE(keys); i++)
+	{
+		if (keys[i].code == event->keycode)
+			return keys[i].sym;
+	}
+	return NoSymbol;
+}
+
+int XLookupString(XKeyEvent* event, char* buffer, int bytes, KeySym* keysym, XComposeStatus* status)
+{
+	WINPR_UNUSED(status);
+	if (buffer && (bytes > 0))
+		buffer[0] = '\0';
+	if (keysym)
+		*keysym = XLookupKeysym(event, 0);
+	return 0;
+}
+
 int XQueryKeymap(Display* display, char map[32])
 {
 	WINPR_UNUSED(display);
@@ -154,16 +180,36 @@ int XQueryKeymap(Display* display, char map[32])
 	return 1;
 }
 
+/* The modifier state an X server reports for the physically held keys. */
+static unsigned int modifier_state(void)
+{
+	unsigned int state = 0;
+	if (!pointer_modifiers)
+		return 0;
+	for (int mod = 0; mod < 8; mod++)
+	{
+		for (int i = 0; i < pointer_modifiers->max_keypermod; i++)
+		{
+			const KeyCode code =
+			    pointer_modifiers->modifiermap[mod * pointer_modifiers->max_keypermod + i];
+			if (code && (physical[code / 8] & (1 << (code % 8))))
+				state |= 1U << mod;
+		}
+	}
+	return state;
+}
+
 Bool XQueryPointer(Display* display, Window window, Window* root, Window* child, int* rx, int* ry,
                    int* x, int* y, unsigned int* mask)
 {
 	WINPR_UNUSED(display);
 	WINPR_ASSERT(display == cdisplay_stub);
 	WINPR_UNUSED(window);
-	*root = *child = None;
+	*root = screen_stub.root;
+	*child = None;
 	*rx = *ry = *x = *y = 0;
-	*mask = 0;
-	return False;
+	*mask = modifier_state();
+	return pointer_modifiers != nullptr;
 }
 
 int XSync(Display* display, Bool discard)
@@ -290,6 +336,20 @@ static BOOL focus(xfContext* xfc, int type, int mode)
 	XEvent event = WINPR_C_ARRAY_INIT;
 	event.xfocus.type = type;
 	event.xfocus.mode = mode;
+	return xf_event_process(xfc->common.context.instance, &event);
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL key_event(xfContext* xfc, KeySym sym, BOOL down)
+{
+	XEvent event = WINPR_C_ARRAY_INIT;
+	event.xkey.type = down ? KeyPress : KeyRelease;
+	event.xkey.keycode = XKeysymToKeycode(xfc->display, sym);
+	event.xkey.state = modifier_state();
+	const int bit = 1 << (event.xkey.keycode % 8);
+	const int val =
+	    down ? (physical[event.xkey.keycode / 8] | bit) : (physical[event.xkey.keycode / 8] & ~bit);
+	physical[event.xkey.keycode / 8] = WINPR_CXX_COMPAT_CAST(char, (val & 0xff));
 	return xf_event_process(xfc->common.context.instance, &event);
 }
 
@@ -573,14 +633,98 @@ out:
 	return rc;
 }
 
+/* RemoteApp focus can return without a FocusOut, for example when a window manager keyboard
+ * grab consumed key releases. FocusIn releases the forwarded keys that are physically up and
+ * only those: held modifiers and quick repeated presses of the same key are preserved. */
+static BOOL test_remoteapp_focus_reconcile(xfContext* xfc)
+{
+	BOOL rc = FALSE;
+	/* One key per modifier, so the reported modifier state identifies the held key. */
+	KeyCode map[] = { 50, 0, 37, 64, 0, 0, 0, 0 };
+	XModifierKeymap modifiers = { .max_keypermod = 1, .modifiermap = map };
+	XModifierKeymap* previous = xfc->modifierMap;
+	xfc->modifierMap = &modifiers;
+	pointer_modifiers = &modifiers;
+	memset(xfc->KeyboardState, 0, sizeof(xfc->KeyboardState));
+	memset(&xfc->deferredAlt, 0, sizeof(xfc->deferredAlt));
+	memset(physical, 0, sizeof(physical));
+	used = 0;
+	trace[0] = '\0';
+	failAlt = FALSE;
+	xfc->remote_app = TRUE;
+	xfc->deferAlt = FALSE;
+	xfc->grab_keyboard = FALSE;
+	xfc->detectable_autorepeat = TRUE;
+	if (!key_event(xfc, XK_f, TRUE) || !key_event(xfc, XK_f, FALSE) ||
+	    !key_event(xfc, XK_f, TRUE) || !key_event(xfc, XK_f, FALSE))
+		goto out;
+	if (strcmp(trace, "F+F-F+F-") != 0)
+	{
+		(void)fprintf(stderr, "quick presses: expected 'F+F-F+F-', got '%s'\n", trace);
+		goto out;
+	}
+	used = 0;
+	trace[0] = '\0';
+	if (!key_event(xfc, XK_Shift_L, TRUE) || !key_event(xfc, XK_Control_L, TRUE))
+		goto out;
+	/* The window manager consumed the Control release. */
+	physical[37 / 8] &= ~(1 << (37 % 8));
+	/* Only the consumed Control release reaches the server; the held Shift is not released
+	 * and stays down locally. */
+	if (!focus(xfc, FocusIn, NotifyUngrab))
+		goto out;
+	if ((strcmp(trace, "S+C+C-") != 0) || xfc->KeyboardState[37] || !xfc->KeyboardState[50])
+	{
+		(void)fprintf(stderr, "focus reconcile: expected 'S+C+C-' and Shift down, got '%s' %d\n",
+		              trace, xfc->KeyboardState[50]);
+		goto out;
+	}
+	/* Nothing is left to reconcile on the next focus change. */
+	if (!focus(xfc, FocusIn, NotifyNormal))
+		goto out;
+	if ((strcmp(trace, "S+C+C-") != 0) || !xfc->KeyboardState[50])
+	{
+		(void)fprintf(stderr, "repeated focus: expected 'S+C+C-' and Shift down, got '%s' %d\n",
+		              trace, xfc->KeyboardState[50]);
+		goto out;
+	}
+	/* A consumed release of the held Shift is reconciled exactly once. */
+	physical[50 / 8] &= ~(1 << (50 % 8));
+	if (!focus(xfc, FocusIn, NotifyUngrab) || !focus(xfc, FocusIn, NotifyNormal))
+		goto out;
+	if ((strcmp(trace, "S+C+C-S-") != 0) || xfc->KeyboardState[50])
+	{
+		(void)fprintf(stderr, "Shift reconcile: expected 'S+C+C-S-', got '%s'\n", trace);
+		goto out;
+	}
+	rc = TRUE;
+out:
+	pointer_modifiers = nullptr;
+	xfc->modifierMap = previous;
+	xfc->remote_app = FALSE;
+	xfc->detectable_autorepeat = FALSE;
+	return rc;
+}
+
 int main(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
-	if (!test_keyboard_mapping_reload())
-		return 1;
-
 	int rc = 1;
+	_XPrivDisplay fakeDisplay = calloc(1, sizeof(*fakeDisplay));
+	if (!fakeDisplay)
+		return 1;
+	fakeDisplay->nscreens = 1;
+	fakeDisplay->default_screen = 0;
+	fakeDisplay->screens = &screen_stub;
+	display_stub = (Display*)fakeDisplay;
+	cdisplay_stub = display_stub;
+	if (!test_keyboard_mapping_reload())
+	{
+		free(fakeDisplay);
+		return 1;
+	}
+
 	xfContext xfc = WINPR_C_ARRAY_INIT;
 	xfWindow window = WINPR_C_ARRAY_INIT;
 	XModifierKeymap modifiers = WINPR_C_ARRAY_INIT;
@@ -601,7 +745,11 @@ int main(int argc, char* argv[])
 	xfc.common.context.instance = &instance;
 	instance.context = &xfc.common.context;
 	xfc.window = &window;
-	xfc.display = display_stub; /* All X calls used in this test are mocked. */
+	xfc.display = display_stub;
+	/* RemoteApp window lookups can take the X11 lock. */
+	xfc.mutex = CreateMutex(nullptr, FALSE, nullptr);
+	if (!xfc.mutex)
+		goto out;
 	xfc.modifierMap = &modifiers;
 	xfc.log = WLog_Get("com.freerdp.client.x11.test.deferred-alt");
 	for (size_t i = 0; i < ARRAYSIZE(keys); i++)
@@ -661,9 +809,32 @@ int main(int argc, char* argv[])
 			goto out;
 		}
 	}
+	/* A WM keyboard grab can consume releases without a core KeyRelease.
+	 * Reconcile only physically released keys, leaving held modifiers down. */
+	memset(xfc.KeyboardState, 0, sizeof(xfc.KeyboardState));
+	memset(&xfc.deferredAlt, 0, sizeof(xfc.deferredAlt));
+	memset(physical, 0, sizeof(physical));
+	used = 0;
+	trace[0] = '\0';
+	failAlt = FALSE;
+	xfc.deferAlt = TRUE;
+	xfc.KeyboardState[37] = TRUE;
+	xfc.KeyboardState[50] = TRUE;
+	physical[50 / 8] |= 1U << (50 % 8);
+	xf_keyboard_reconcile(&xfc);
+	if (strcmp(trace, "C-") != 0 || xfc.KeyboardState[37] || !xfc.KeyboardState[50])
+		goto out;
+	xf_keyboard_reconcile(&xfc);
+	if (strcmp(trace, "C-") != 0)
+		goto out;
+	if (!test_remoteapp_focus_reconcile(&xfc))
+		goto out;
 	rc = 0;
 out:
+	if (xfc.mutex)
+		(void)CloseHandle(xfc.mutex);
 	PubSub_Free(pubSub);
 	freerdp_settings_free(settings);
+	free(fakeDisplay);
 	return rc;
 }
