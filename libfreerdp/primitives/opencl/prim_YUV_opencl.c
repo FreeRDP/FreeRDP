@@ -54,6 +54,8 @@ typedef struct
 	cl_mem dstObj;
 	prim_size_t roi;
 	size_t dstStep;
+	cl_uint deviceDstStep;
+	BOOL dstWriteQueued;
 } primitives_cl_kernel;
 
 static primitives_opencl_context* primitives_get_opencl_context(void);
@@ -167,15 +169,22 @@ static BOOL cl_kernel_set_sources(primitives_cl_kernel* ctx, cl_uint nPlanes,
 static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, BYTE* WINPR_RESTRICT pDst,
                                       UINT32 dstStep)
 {
-
 	WINPR_ASSERT(ctx);
 	WINPR_ASSERT(pDst);
 
+	if ((ctx->roi.width > UINT32_MAX / 4u) || (ctx->roi.height == 0))
+		return FALSE;
+
 	ctx->dstStep = dstStep;
-	const size_t size = cl_plane_size(dstStep, 4ull * ctx->roi.width, ctx->roi.height);
+	ctx->deviceDstStep = 4u * ctx->roi.width;
+	if ((size_t)ctx->deviceDstStep > SIZE_MAX / ctx->roi.height)
+		return FALSE;
+
+	/* Keep the device destination packed even when the host destination is strided: a
+	 * rectangular transfer may be validated against the whole pitched device volume. */
+	const size_t size = 1ull * ctx->deviceDstStep * ctx->roi.height;
 	cl_int ret = CL_INVALID_VALUE;
-	ctx->dstObj = clCreateBuffer(ctx->cl->context, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, size,
-	                             pDst, &ret);
+	ctx->dstObj = clCreateBuffer(ctx->cl->context, CL_MEM_READ_WRITE, size, nullptr, &ret);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to create dest obj, error=%d", ret);
@@ -191,13 +200,27 @@ static BOOL cl_kernel_set_destination(primitives_cl_kernel* ctx, BYTE* WINPR_RES
 		return FALSE;
 	}
 
-	ret = clSetKernelArg(ctx->kernel, dstArg + 1, sizeof(cl_uint), &dstStep);
+	ret = clSetKernelArg(ctx->kernel, dstArg + 1, sizeof(cl_uint), &ctx->deviceDstStep);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to set arg dstStep, error=%d", ret);
 		return FALSE;
 	}
 
+	/* Copy the visible host rows to the packed device rows. The kernels write only the
+	 * R, G and B bytes, so this also preserves the fourth byte of every visible pixel. */
+	const size_t origin[3] = { 0, 0, 0 };
+	const size_t region[3] = { ctx->deviceDstStep, ctx->roi.height, 1 };
+	ret = clEnqueueWriteBufferRect(ctx->cl->commandQueue, ctx->dstObj, CL_FALSE, origin, origin,
+	                               region, ctx->deviceDstStep, 0, ctx->dstStep, 0, pDst, 0, nullptr,
+	                               nullptr);
+	if (ret != CL_SUCCESS)
+	{
+		WLog_ERR(TAG, "unable to initialize dest obj, error=%d", ret);
+		return FALSE;
+	}
+
+	ctx->dstWriteQueued = TRUE;
 	return TRUE;
 }
 
@@ -205,9 +228,6 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 {
 	WINPR_ASSERT(ctx);
 	WINPR_ASSERT(pDst);
-
-	if (ctx->roi.width > UINT32_MAX / 4u)
-		return FALSE;
 
 	size_t indexes[2] = WINPR_C_ARRAY_INIT;
 	indexes[0] = ctx->roi.width;
@@ -221,14 +241,14 @@ static BOOL cl_kernel_process(primitives_cl_kernel* ctx, BYTE* pDst)
 		return FALSE;
 	}
 
-	/* Transfer the region's rows to the host and nothing between them: the device buffer holds
-	 * the bytes between them as they were when it was created, and other threads may have
-	 * written their own regions there since (yuv.c converts tiles side by side at once). */
+	/* Transfer the region's rows to the host and nothing between them: other threads may
+	 * have written the bytes between the host rows for the regions beside it since (yuv.c
+	 * converts tiles side by side at once). */
 	const size_t origin[3] = { 0, 0, 0 };
-	const size_t region[3] = { 4ull * ctx->roi.width, ctx->roi.height, 1 };
+	const size_t region[3] = { ctx->deviceDstStep, ctx->roi.height, 1 };
 	ret =
 	    clEnqueueReadBufferRect(ctx->cl->commandQueue, ctx->dstObj, CL_TRUE, origin, origin, region,
-	                            ctx->dstStep, 0, ctx->dstStep, 0, pDst, 0, nullptr, nullptr);
+	                            ctx->deviceDstStep, 0, ctx->dstStep, 0, pDst, 0, nullptr, nullptr);
 	if (ret != CL_SUCCESS)
 	{
 		WLog_ERR(TAG, "unable to read back buffer, error=%d", ret);
@@ -265,6 +285,11 @@ static pstatus_t opencl_run(const char* kernelName, cl_uint nPlanes,
 	res = PRIMITIVES_SUCCESS;
 
 fail:
+	if ((res != PRIMITIVES_SUCCESS) && ctx && ctx->dstWriteQueued)
+	{
+		/* Do not return while queued commands can still read the caller's host rows. */
+		(void)clFinish(ctx->cl->commandQueue);
+	}
 	cl_kernel_free(ctx);
 	return res;
 }
