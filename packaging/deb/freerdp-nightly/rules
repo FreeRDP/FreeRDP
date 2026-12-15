@@ -43,6 +43,10 @@ DEB_CMAKE_EXTRA_FLAGS := \
 						  -DWITHOUT_FREERDP_3x_DEPRECATED=ON \
 						  -DCMAKE_INSTALL_INCLUDEDIR=include \
 						  -DCMAKE_INSTALL_LIBDIR=lib \
+						  -DWINPR_UTILS_IMAGE_DIBv5=ON \
+						  -DWINPR_UTILS_IMAGE_JPEG=ON \
+						  -DWINPR_UTILS_IMAGE_PNG=ON \
+						  -DWINPR_UTILS_IMAGE_WEBP=ON \
 						  -DCMAKE_CTEST_ARGUMENTS="-DExperimentalTest;--output-on-failure;--no-compress-output" \
 						  $(AAC_SUPPORT) \
 						  $(SDL3_SUPPORT) \
