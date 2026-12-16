@@ -685,9 +685,7 @@ static DWORD WINAPI pf_server_handle_peer(LPVOID arg)
 	proxyServer* server = (proxyServer*)client->ContextExtra;
 	WINPR_ASSERT(server);
 
-	ArrayList_Lock(server->peer_list);
 	size_t count = ArrayList_Count(server->peer_list);
-	ArrayList_Unlock(server->peer_list);
 
 	proxyData* pdata = proxy_data_new();
 	if (!pdata)
@@ -895,9 +893,7 @@ static BOOL pf_server_start_peer(freerdp_peer* client)
 	}
 
 	args->thread = hThread;
-	ArrayList_Lock(server->peer_list);
 	const BOOL appended = ArrayList_Append(server->peer_list, hThread);
-	ArrayList_Unlock(server->peer_list);
 	if (!appended)
 	{
 		(void)CloseHandle(hThread);
@@ -1097,7 +1093,7 @@ proxyServer* pf_server_new(const proxyConfig* config)
 	if (!server->listener)
 		goto out;
 
-	server->peer_list = ArrayList_New(FALSE);
+	server->peer_list = ArrayList_New(TRUE);
 	if (!server->peer_list)
 		goto out;
 
