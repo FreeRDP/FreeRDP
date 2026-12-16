@@ -337,7 +337,7 @@ static int rdgudp_bio_write(BIO* bio, const char* buf, int size)
 
 	if (rdgudp->state != RDGUDP_STATE_CONNECTED)
 		WLog_Print(rdgudp->log, WLOG_DEBUG, "RDGUDP wire TX %" PRIuz " bytes (type=0x%02" PRIx8 ")",
-		           len, (len > 0) ? raw[0] : 0);
+		           len, (len > 0) ? raw[0] : 0u);
 
 	if (!rdgudp_send_wire(rdgudp, raw, len))
 		return -1;
@@ -630,11 +630,11 @@ static BOOL rdgudp_process_plaintext(rdpRdgUdp* rdgudp, BYTE* buf, size_t length
 				WLog_Print(rdgudp->log, WLOG_DEBUG,
 				           "RDGUDP DATA_PKT RX #%" PRIu32 " (%" PRIu16
 				           " bytes, hdr=%02x%02x%02x%02x %02x%02x%02x%02x)",
-				           rdgudp->rxDataLogged, pktLen, (pktLen > 0) ? body[0] : 0,
-				           (pktLen > 1) ? body[1] : 0, (pktLen > 2) ? body[2] : 0,
-				           (pktLen > 3) ? body[3] : 0, (pktLen > 4) ? body[4] : 0,
-				           (pktLen > 5) ? body[5] : 0, (pktLen > 6) ? body[6] : 0,
-				           (pktLen > 7) ? body[7] : 0);
+				           rdgudp->rxDataLogged, pktLen, (pktLen > 0) ? body[0] : 0u,
+				           (pktLen > 1) ? body[1] : 0u, (pktLen > 2) ? body[2] : 0u,
+				           (pktLen > 3) ? body[3] : 0u, (pktLen > 4) ? body[4] : 0u,
+				           (pktLen > 5) ? body[5] : 0u, (pktLen > 6) ? body[6] : 0u,
+				           (pktLen > 7) ? body[7] : 0u);
 			}
 			if (!rdgudp->receive(rdgudp->receiveCustom, body, pktLen))
 			{
@@ -1009,8 +1009,8 @@ BOOL rdgudp_check(rdpRdgUdp* rdgudp)
 			           "RDGUDP wire RX %" PRIuz " bytes (hdr=0x%02" PRIx8 " 0x%02" PRIx8
 			           " 0x%02" PRIx8 ")",
 			           rdgudp->wireInLength, rdgudp->wireIn[0],
-			           (rdgudp->wireInLength > 1) ? rdgudp->wireIn[1] : 0,
-			           (rdgudp->wireInLength > 2) ? rdgudp->wireIn[2] : 0);
+			           (rdgudp->wireInLength > 1) ? rdgudp->wireIn[1] : 0u,
+			           (rdgudp->wireInLength > 2) ? rdgudp->wireIn[2] : 0u);
 		const BOOL ok = rdgudp_drive_dtls(rdgudp);
 		rdgudp->wireInLength = 0;
 		if (!ok)
