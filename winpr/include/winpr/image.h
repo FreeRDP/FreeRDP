@@ -86,7 +86,7 @@ typedef struct
  *  @since version 3.3.0
  *  @{
  */
-typedef enum
+typedef enum WINPR_C23_ENUM_TYPE(uint32_t)
 {
 	WINPR_IMAGE_CMP_NO_FLAGS = 0,
 	WINPR_IMAGE_CMP_IGNORE_DEPTH = 1,
