@@ -136,6 +136,12 @@ bool SdlOverlay::drawn() const
 
 bool SdlOverlay::show(bool on)
 {
+	if (on && !_visible.exchange(true))
+	{
+		/* nothing was read while hidden: the averages start over, never across the gap */
+		std::scoped_lock lock(_mutex);
+		_restart = true;
+	}
 	_visible = on;
 	/* the painter drops or takes the rows */
 	_generation++;
@@ -244,7 +250,7 @@ bool SdlOverlay::update(int windowWidth, int windowHeight, const char* rendererN
 		_restart = false;
 	}
 	if (restart)
-		_prev.reset();
+		_history.clear();
 	if (!reading || !_visible)
 		return false;
 
@@ -260,8 +266,10 @@ bool SdlOverlay::update(int windowWidth, int windowHeight, const char* rendererN
 	        .count());
 
 	_left = _client;
-	_right = sdl::overlay::realtimeRows(names, *reading, _prev ? &*_prev : nullptr, view);
-	_prev = std::move(reading);
+	_right = sdl::overlay::realtimeRows(names, *reading, _history.latest(), view);
+	_history.add(std::move(*reading));
+	for (auto& row : sdl::overlay::averageRows(names, _history))
+		_right.push_back(std::move(row));
 	_generation++;
 	return true;
 }
