@@ -327,7 +327,11 @@ static int bio_rdp_tls_read(BIO* bio, char* buf, int size)
 
 	EnterCriticalSection(&tls->lock);
 	BIO_clear_flags(bio, BIO_FLAGS_WRITE | BIO_FLAGS_READ | BIO_FLAGS_IO_SPECIAL);
+	/* OpenSSL answers what it reads on its own (a TLS 1.3 KeyUpdate response, an alert) and goes
+	 * on reading: no writer waits for that output, so the BIO that buffers it has to bound it. */
+	(void)BIO_set_replying(SSL_get_wbio(tls->ssl), TRUE);
 	status = SSL_read(tls->ssl, buf, size);
+	(void)BIO_set_replying(SSL_get_wbio(tls->ssl), FALSE);
 	error = SSL_get_error(tls->ssl, status);
 #ifdef WITH_TLS_DATA_LIMIT
 	if (status > 0)
