@@ -1214,8 +1214,10 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcceptSecurityContext(
 		if (!init_context.spnego)
 			return status;
 
-		CopyMemory(init_context.mechTypes.pvBuffer, input_token.mechTypes.pvBuffer,
-		           input_token.mechTypes.cbBuffer);
+		const size_t len = input_token.mechTypes.cbBuffer;
+		if ((len > 0) && (!input_token.mechTypes.pvBuffer || !init_context.mechTypes.pvBuffer))
+			return SEC_E_INVALID_TOKEN;
+		CopyMemory(init_context.mechTypes.pvBuffer, input_token.mechTypes.pvBuffer, len);
 
 		if (!context->mech->preferred)
 		{
