@@ -25,6 +25,7 @@
 #include <freerdp/codec/nsc.h>
 #include <freerdp/api.h>
 
+FREERDP_LOCAL BOOL nsc_decode(NSC_CONTEXT* WINPR_RESTRICT context);
 FREERDP_LOCAL void nsc_init_sse2_int(NSC_CONTEXT* WINPR_RESTRICT context);
 static inline void nsc_init_sse2(NSC_CONTEXT* WINPR_RESTRICT context)
 {

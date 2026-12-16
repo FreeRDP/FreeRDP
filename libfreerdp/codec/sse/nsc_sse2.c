@@ -23,6 +23,7 @@
 #include <freerdp/config.h>
 
 #include "../nsc_types.h"
+#include "../nsc_decode.h"
 #include "nsc_sse2.h"
 
 #include "../../core/simd.h"
@@ -39,6 +40,139 @@
 #include <freerdp/codec/color.h>
 #include <winpr/crt.h>
 #include <winpr/sysinfo.h>
+
+static BOOL nsc_decode_sse2_available(void)
+{
+	return IsProcessorFeaturePresent(PF_SSE2_INSTRUCTIONS_AVAILABLE);
+}
+
+static inline __m128i nsc_decode_load8_zero(const BYTE* WINPR_RESTRICT src, size_t offset)
+{
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i value = _mm_loadl_epi64(WINPR_PACKED_ALIGN_CAST(const __m128i*, &src[offset]));
+	return _mm_unpacklo_epi8(value, zero);
+}
+
+static inline __m128i nsc_decode_restore_chroma(__m128i value, BYTE shift)
+{
+	value = _mm_slli_epi16(value, shift);
+	value = _mm_slli_epi16(value, 8);
+	return _mm_srai_epi16(value, 8);
+}
+
+static inline __m128i nsc_decode_load8_chroma(const BYTE* WINPR_RESTRICT src, size_t offset,
+                                              BYTE shift)
+{
+	return nsc_decode_restore_chroma(nsc_decode_load8_zero(src, offset), shift);
+}
+
+static inline __m128i nsc_decode_load8_chroma_subsampled(const BYTE* WINPR_RESTRICT src,
+                                                         size_t offset, BYTE shift)
+{
+	int chunk = 0;
+	memcpy(&chunk, &src[offset], sizeof(chunk));
+
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i packed = _mm_cvtsi32_si128(chunk);
+	const __m128i duplicated = _mm_unpacklo_epi8(packed, packed);
+	const __m128i value = _mm_unpacklo_epi8(duplicated, zero);
+	return nsc_decode_restore_chroma(value, shift);
+}
+
+static inline void nsc_decode_store8_bgra(BYTE* WINPR_RESTRICT dst, __m128i b_val, __m128i g_val,
+                                          __m128i r_val, __m128i a_val)
+{
+	const __m128i b8 = _mm_packus_epi16(b_val, b_val);
+	const __m128i g8 = _mm_packus_epi16(g_val, g_val);
+	const __m128i r8 = _mm_packus_epi16(r_val, r_val);
+	const __m128i a8 = _mm_packus_epi16(a_val, a_val);
+	const __m128i bg = _mm_unpacklo_epi8(b8, g8);
+	const __m128i ra = _mm_unpacklo_epi8(r8, a8);
+
+	_mm_storeu_si128(WINPR_PACKED_ALIGN_CAST(__m128i*, &dst[0]), _mm_unpacklo_epi16(bg, ra));
+	_mm_storeu_si128(WINPR_PACKED_ALIGN_CAST(__m128i*, &dst[16]), _mm_unpackhi_epi16(bg, ra));
+}
+
+static BOOL nsc_decode_sse2_int(NSC_CONTEXT* WINPR_RESTRICT context)
+{
+	if (!context)
+		return FALSE;
+
+	BYTE* WINPR_RESTRICT bmpdata = context->BitmapData;
+	if (!bmpdata)
+		return FALSE;
+
+	const UINT32 width = context->width;
+	const UINT32 height = context->height;
+	const UINT64 required = 4ull * width * height;
+	if (required > context->BitmapDataLength)
+		return FALSE;
+
+	const UINT16 rw = ROUND_UP_TO(context->width, 8);
+	WINPR_ASSERT(context->ColorLossLevel >= 1);
+	const BYTE shift = WINPR_ASSERTING_INT_CAST(BYTE, context->ColorLossLevel - 1);
+	const BOOL subsampled = context->ChromaSubsamplingLevel != 0;
+
+	for (size_t y = 0; y < height; y++)
+	{
+		const BYTE* yplane = nullptr;
+		const BYTE* coplane = nullptr;
+		const BYTE* cgplane = nullptr;
+		const BYTE* aplane = context->priv->PlaneBuffers[3] + y * width; /* A */
+		BYTE* dst = bmpdata + y * width * 4;
+
+		if (subsampled)
+		{
+			yplane = context->priv->PlaneBuffers[0] + y * rw;                /* Y */
+			coplane = context->priv->PlaneBuffers[1] + (y >> 1) * (rw >> 1); /* Co */
+			cgplane = context->priv->PlaneBuffers[2] + (y >> 1) * (rw >> 1); /* Cg */
+		}
+		else
+		{
+			yplane = context->priv->PlaneBuffers[0] + y * width;  /* Y */
+			coplane = context->priv->PlaneBuffers[1] + y * width; /* Co */
+			cgplane = context->priv->PlaneBuffers[2] + y * width; /* Cg */
+		}
+
+		UINT32 x = 0;
+		for (; x + 8 <= width; x += 8)
+		{
+			const size_t cx = subsampled ? x / 2 : x;
+			const __m128i y_val = nsc_decode_load8_zero(yplane, x);
+			const __m128i co_val = subsampled
+			                           ? nsc_decode_load8_chroma_subsampled(coplane, cx, shift)
+			                           : nsc_decode_load8_chroma(coplane, cx, shift);
+			const __m128i cg_val = subsampled
+			                           ? nsc_decode_load8_chroma_subsampled(cgplane, cx, shift)
+			                           : nsc_decode_load8_chroma(cgplane, cx, shift);
+			const __m128i a_val = nsc_decode_load8_zero(aplane, x);
+			const __m128i r_val = _mm_sub_epi16(_mm_add_epi16(y_val, co_val), cg_val);
+			const __m128i g_val = _mm_add_epi16(y_val, cg_val);
+			const __m128i b_val = _mm_sub_epi16(_mm_sub_epi16(y_val, co_val), cg_val);
+
+			nsc_decode_store8_bgra(&dst[4ull * x], b_val, g_val, r_val, a_val);
+		}
+
+		for (; x < width; x++)
+		{
+			const size_t cx = subsampled ? x / 2 : x;
+			const INT16 y_val = (INT16)yplane[x];
+			const INT16 co_val = (INT16)(INT8)(((INT16)coplane[cx]) << shift);
+			const INT16 cg_val = (INT16)(INT8)(((INT16)cgplane[cx]) << shift);
+			const INT16 r_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + co_val - cg_val);
+			const INT16 g_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + cg_val);
+			const INT16 b_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val - co_val - cg_val);
+			BYTE* out = &dst[4ull * x];
+
+			out[0] = MINMAX(b_val, 0, 0xFF);
+			out[1] = MINMAX(g_val, 0, 0xFF);
+			out[2] = MINMAX(r_val, 0, 0xFF);
+			out[3] = aplane[x];
+		}
+	}
+
+	return TRUE;
+}
 
 static inline size_t nsc_encode_next_bgrx32(const BYTE* src, __m128i* r_val, __m128i* g_val,
                                             __m128i* b_val, __m128i* a_val)
@@ -501,6 +635,15 @@ static BOOL nsc_encode_sse2(NSC_CONTEXT* WINPR_RESTRICT context, const BYTE* WIN
 	return TRUE;
 }
 #endif
+
+BOOL nsc_decode(NSC_CONTEXT* WINPR_RESTRICT context)
+{
+#if defined(SSE_AVX_INTRINSICS_ENABLED)
+	if (nsc_decode_sse2_available())
+		return nsc_decode_sse2_int(context);
+#endif
+	return nsc_decode_scalar(context);
+}
 
 void nsc_init_sse2_int(NSC_CONTEXT* WINPR_RESTRICT context)
 {

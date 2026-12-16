@@ -39,6 +39,7 @@ set(CODEC_SRCS
     nsc.c
     nsc_encode.c
     nsc_encode.h
+    nsc_decode.h
     nsc_types.h
     ncrush.c
     xcrush.c
