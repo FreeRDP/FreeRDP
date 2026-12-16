@@ -23,6 +23,7 @@
 #include <freerdp/config.h>
 
 #include "../nsc_types.h"
+#include "../nsc_decode.h"
 #include "nsc_sse2.h"
 
 #include "../../core/simd.h"
@@ -501,6 +502,11 @@ static BOOL nsc_encode_sse2(NSC_CONTEXT* WINPR_RESTRICT context, const BYTE* WIN
 	return TRUE;
 }
 #endif
+
+BOOL nsc_decode(NSC_CONTEXT* WINPR_RESTRICT context)
+{
+	return nsc_decode_scalar(context);
+}
 
 void nsc_init_sse2_int(NSC_CONTEXT* WINPR_RESTRICT context)
 {
