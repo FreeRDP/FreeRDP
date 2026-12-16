@@ -292,8 +292,10 @@ static wStream* winpr_bitmap_construct_header_stream(size_t width, size_t height
 	bi.biPlanes = 1;
 	bi.biBitCount = (UINT16)bpp;
 	bi.biCompression = BI_RGB;
-	bi.biXPelsPerMeter = (INT32)width;
-	bi.biYPelsPerMeter = (INT32)height;
+	/* The resolution is unknown. It must not depend on the size: readers derive the physical
+	 * size of the image from it, which would distort the aspect ratio. */
+	bi.biXPelsPerMeter = 0;
+	bi.biYPelsPerMeter = 0;
 	bi.biClrUsed = 0;
 	bi.biClrImportant = 0;
 

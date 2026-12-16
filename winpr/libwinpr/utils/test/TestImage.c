@@ -470,6 +470,51 @@ fail:
 	return rc;
 }
 
+/* The written resolution must describe square pixels, whatever the size of the image */
+static BOOL test_write_resolution(void)
+{
+	BOOL rc = FALSE;
+	BYTE pixels[3 * 4 * 2] = WINPR_C_ARRAY_INIT;
+	size_t outSize = 0;
+
+	wImage* image = winpr_image_new();
+	if (!image)
+		return FALSE;
+
+	image->width = 3;
+	image->height = 2;
+	image->bitsPerPixel = 32;
+	image->bytesPerPixel = 4;
+	image->scanline = image->width * image->bytesPerPixel;
+	image->data = pixels;
+
+	BYTE* out = winpr_image_write_buffer(image, WINPR_IMAGE_BITMAP, &outSize);
+	image->data = nullptr;
+	if (!out || (outSize < WINPR_IMAGE_BMP_HEADER_LEN))
+	{
+		(void)fprintf(stderr, "[%s] winpr_image_write_buffer failed\n", __func__);
+		goto fail;
+	}
+
+	{
+		const INT32 xPelsPerMeter = winpr_Data_Get_INT32(&out[38]);
+		const INT32 yPelsPerMeter = winpr_Data_Get_INT32(&out[42]);
+		if (xPelsPerMeter != yPelsPerMeter)
+		{
+			(void)fprintf(stderr,
+			              "[%s] biXPelsPerMeter=%" PRId32 " != biYPelsPerMeter=%" PRId32 "\n",
+			              __func__, xPelsPerMeter, yPelsPerMeter);
+			goto fail;
+		}
+	}
+
+	rc = TRUE;
+fail:
+	free(out);
+	winpr_image_free(image, TRUE);
+	return rc;
+}
+
 /* Rows that are not padded to 4 bytes, as a 24 bpp PNG decodes to, are padded when writing */
 static BOOL test_write_unpadded_rows(void)
 {
@@ -670,7 +715,7 @@ int TestImage(int argc, char* argv[])
 	    !test_bmp_offbits(BI_RGB, 0, FALSE) || !test_bmp_offbits(BI_RGB, 12, TRUE))
 		rc -= 16;
 
-	if (!test_write_bottom_up())
+	if (!test_write_bottom_up() || !test_write_resolution())
 		rc -= 32;
 
 	if (!test_write_unpadded_rows())
