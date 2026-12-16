@@ -105,6 +105,8 @@ static SSIZE_T crypto_rsa_common(const BYTE* input, size_t length, UINT32 key_le
 		goto fail;
 	if (!BN_bin2bn(input_reverse, (int)length, x))
 		goto fail;
+
+	BN_set_flags(exp, BN_FLG_CONSTTIME);
 	if (BN_mod_exp(y, x, exp, mod, ctx) != 1)
 		goto fail;
 	{
@@ -128,10 +130,10 @@ static SSIZE_T crypto_rsa_common(const BYTE* input, size_t length, UINT32 key_le
 fail:
 	BN_free(y);
 	BN_clear_free(x);
-	BN_free(exp);
+	BN_clear_free(exp);
 	BN_free(mod);
 	BN_CTX_free(ctx);
-	free(input_reverse);
+	winpr_znfree(input_reverse, bufferSize);
 	return output_length;
 }
 
