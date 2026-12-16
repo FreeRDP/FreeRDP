@@ -862,6 +862,14 @@ static BOOL freerdp_dsp_decode_faad(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 		unsigned long samplerate = 0;
 		unsigned char channels = 0;
 
+		/* NeAACDecInit must only be called once per handle: every call allocates decoder
+		 * state that only NeAACDecClose releases. Start each setup from a fresh handle, this
+		 * might be a retry after a failed setup or the first data after a context reset. */
+		NeAACDecClose(context->faad);
+		context->faad = NeAACDecOpen();
+		if (!context->faad)
+			return FALSE;
+
 		cnv.cpv = src;
 		const long err = NeAACDecInit(context->faad, /* API is not modifying content */ cnv.pv,
 		                              size, &samplerate, &channels);
