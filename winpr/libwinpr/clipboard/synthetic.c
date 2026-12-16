@@ -961,11 +961,13 @@ static void* clipboard_synthesize_ms_html_format(wClipboard* clipboard, UINT32 f
 	if (formatId == ClipboardGetFormatId(clipboard, mime_ms_html))
 	{
 		const size_t SrcSize = (size_t)*pSize;
-		const size_t DstSize = SrcSize + 200;
+		size_t DstSize = 0;
 		char* body = nullptr;
 		char num[20] = WINPR_C_ARRAY_INIT;
 
 		/* Create a copy, we modify the input data */
+		if (SrcSize > SIZE_MAX - 1)
+			goto fail;
 		pSrcData.pv = calloc(1, SrcSize + 1);
 		if (!pSrcData.pv)
 			goto fail;
@@ -987,7 +989,7 @@ static void* clipboard_synthesize_ms_html_format(wClipboard* clipboard, UINT32 f
 			if ((pSrcData.cpb[0] == 0xFF) && (pSrcData.cpb[1] == 0xFE))
 			{
 				char* utfString = ConvertWCharNToUtf8Alloc(&pSrcData.pv[1],
-				                                           (SrcSize / sizeof(WCHAR)) - 1, nullptr);
+				                                           (SrcSize / sizeof(WCHAR)) - 1, &DstSize);
 				free(pSrcData.pv);
 				pSrcData.cpc = utfString;
 				if (!utfString)
@@ -995,6 +997,10 @@ static void* clipboard_synthesize_ms_html_format(wClipboard* clipboard, UINT32 f
 			}
 		}
 
+		if (DstSize > SIZE_MAX - 200)
+			goto fail;
+
+		DstSize += 200;
 		pDstData = (char*)calloc(1, DstSize);
 
 		if (!pDstData)
@@ -1025,14 +1031,14 @@ static void* clipboard_synthesize_ms_html_format(wClipboard* clipboard, UINT32 f
 			goto fail;
 
 		/* StartFragment */
-		(void)sprintf_s(num, sizeof(num), "%010" PRIuz "", strnlen(pDstData, SrcSize + 200));
+		(void)sprintf_s(num, sizeof(num), "%010" PRIuz "", strnlen(pDstData, DstSize));
 		CopyMemory(&pDstData[69], num, 10);
 
 		if (!winpr_str_append(pSrcData.cpc, pDstData, DstSize, nullptr))
 			goto fail;
 
 		/* EndFragment */
-		(void)sprintf_s(num, sizeof(num), "%010" PRIuz "", strnlen(pDstData, SrcSize + 200));
+		(void)sprintf_s(num, sizeof(num), "%010" PRIuz "", strnlen(pDstData, DstSize));
 		CopyMemory(&pDstData[93], num, 10);
 
 		if (!winpr_str_append("<!--EndFragment-->", pDstData, DstSize, nullptr))
@@ -1049,9 +1055,14 @@ static void* clipboard_synthesize_ms_html_format(wClipboard* clipboard, UINT32 f
 		CopyMemory(&pDstData[43], num, 10);
 		*pSize = (UINT32)strnlen(pDstData, DstSize) + 1;
 	}
-fail:
+
 	free(pSrcData.pv);
 	return pDstData;
+
+fail:
+	free(pSrcData.pv);
+	free(pDstData);
+	return nullptr;
 }
 
 WINPR_ATTR_MALLOC(free, 1)
