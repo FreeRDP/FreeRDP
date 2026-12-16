@@ -2799,8 +2799,11 @@ static UINT rdpgfx_recv_pdu(GENERIC_CHANNEL_CALLBACK* callback, wStream* data)
 
 		case RDPGFX_CMDID_CAPSCONFIRM:
 			if ((error = rdpgfx_recv_caps_confirm_pdu(callback, s)))
+			{
 				WLog_Print(gfx->base.log, WLOG_ERROR,
 				           "rdpgfx_recv_caps_confirm_pdu failed with error %" PRIu32 "!", error);
+				break;
+			}
 
 			if ((error = rdpgfx_send_cache_offer(gfx)))
 				WLog_Print(gfx->base.log, WLOG_ERROR,
