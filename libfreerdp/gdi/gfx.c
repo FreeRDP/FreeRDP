@@ -221,6 +221,12 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
 		const UINT32 width = (UINT32)MAX(0, gdi->width);
 		const UINT32 height = (UINT32)MAX(0, gdi->height);
 
+		if (!context->codecs)
+		{
+			WLog_ERR(TAG, "global GDI codecs aren't set");
+			goto fail;
+		}
+
 		if (!freerdp_client_codecs_reset(
 		        context->codecs, freerdp_settings_get_codecs_flags(settings), width, height))
 		{
@@ -1608,11 +1614,12 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
 
 	if (!freerdp_settings_get_bool(gdi->context->settings, FreeRDP_DeactivateClientDecoding))
 	{
-		WINPR_ASSERT(context->codecs);
+		/* nullptr if gdi_graphics_pipeline_init_ex failed to set up the codecs */
 		surface->codecs = context->codecs;
 
 		if (!surface->codecs)
 		{
+			WLog_ERR(TAG, "global GDI codecs aren't set");
 			free(surface);
 			goto fail;
 		}
@@ -2426,6 +2433,11 @@ BOOL gdi_graphics_pipeline_init_ex(rdpGdi* gdi, RdpgfxClientContext* gfx,
 	gfx->UnmapWindowForSurface = unmap;
 	gfx->UpdateSurfaceArea = update;
 
+	/* The callbacks installed above lock gfx->mux and stay registered if the codec setup below
+	 * fails, so the lock must be initialized before anything can fail. */
+	InitializeCriticalSection(&gfx->mux);
+	PROFILER_CREATE(gfx->SurfaceProfiler, "GFX-PROFILER")
+
 	if (!freerdp_settings_get_bool(settings, FreeRDP_DeactivateClientDecoding))
 	{
 		const UINT32 w = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
@@ -2436,10 +2448,13 @@ BOOL gdi_graphics_pipeline_init_ex(rdpGdi* gdi, RdpgfxClientContext* gfx,
 		if (!gfx->codecs)
 			return FALSE;
 		if (!freerdp_client_codecs_prepare(gfx->codecs, FREERDP_CODEC_ALL, w, h))
+		{
+			/* Do not leave half initialized codecs behind, the callbacks reject nullptr */
+			freerdp_client_codecs_free(gfx->codecs);
+			gfx->codecs = nullptr;
 			return FALSE;
+		}
 	}
-	InitializeCriticalSection(&gfx->mux);
-	PROFILER_CREATE(gfx->SurfaceProfiler, "GFX-PROFILER")
 
 	/**
 	 * gdi->graphicsReset will be removed in FreeRDP v3 from public headers,
