@@ -1096,6 +1096,11 @@ BOOL rdp_recv_client_info(rdpRdp* rdp, wStream* s)
 			if (!rdp_decrypt(rdp, s, &length, securityFlags))
 				return FALSE;
 		}
+		else if (rdp->do_crypt)
+		{
+			WLog_ERR(TAG, "Client Info PDU is not encrypted although encryption was negotiated");
+			return FALSE;
+		}
 	}
 
 	return rdp_read_info_packet(rdp, s, length);

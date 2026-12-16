@@ -1610,6 +1610,14 @@ BOOL fastpath_decrypt(rdpFastPath* fastpath, wStream* s, UINT16* length)
 		if (!rdp_decrypt(fastpath->rdp, s, length, flags))
 			return FALSE;
 	}
+	else if (fastpath->rdp->do_crypt &&
+	         freerdp_settings_get_bool(fastpath->rdp->settings, FreeRDP_ServerMode))
+	{
+		/* With encryption level low only the server may send unencrypted, never the client */
+		WLog_Print(fastpath->log, WLOG_ERROR,
+		           "client sent unencrypted FastPath input although encryption was negotiated");
+		return FALSE;
+	}
 
 	return TRUE;
 }

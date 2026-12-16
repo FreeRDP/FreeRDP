@@ -472,6 +472,16 @@ static state_run_t peer_recv_tpkt_pdu(freerdp_peer* client, wStream* s)
 	if (!rdp_handle_optional_rdp_decryption(rdp, s, &length, &securityFlags))
 		return STATE_RUN_FAILED;
 
+	const BOOL isMessageChannel =
+	    (rdp->mcs->messageChannelId > 0) && (channelId == rdp->mcs->messageChannelId);
+
+	/* licensing (handled above) and message channel PDUs may be sent unencrypted */
+	if (rdp->do_crypt && !isMessageChannel && !(securityFlags & SEC_ENCRYPT))
+	{
+		WLog_ERR(TAG, "client sent an unencrypted PDU although encryption was negotiated");
+		return STATE_RUN_FAILED;
+	}
+
 	if (channelId == MCS_GLOBAL_CHANNEL_ID)
 	{
 		char buffer[256] = WINPR_C_ARRAY_INIT;
@@ -511,7 +521,7 @@ static state_run_t peer_recv_tpkt_pdu(freerdp_peer* client, wStream* s)
 				return STATE_RUN_FAILED;
 		}
 	}
-	else if ((rdp->mcs->messageChannelId > 0) && (channelId == rdp->mcs->messageChannelId))
+	else if (isMessageChannel)
 	{
 		if (!settings->UseRdpSecurityLayer)
 		{
