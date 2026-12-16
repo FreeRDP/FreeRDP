@@ -69,7 +69,6 @@ if(WITH_OPENCL)
   list(APPEND PRIMITIVES_OPENCL_SRCS ${HDR_FILE})
 
   include_directories(${CMAKE_CURRENT_BINARY_DIR}/opencl)
-  freerdp_include_directory_add(${OpenCL_INCLUDE_DIRS})
   freerdp_library_add(OpenCL::OpenCL)
   freerdp_pc_add_requires_private("OpenCL")
 endif()
@@ -86,6 +85,9 @@ set(PRIMITIVES_SRCS ${PRIMITIVES_SRCS} ${PRIMITIVES_OPT_SRCS})
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 add_library(freerdp-primitives OBJECT ${PRIMITIVES_SRCS})
+if(WITH_OPENCL)
+  target_link_libraries(freerdp-primitives PRIVATE OpenCL::OpenCL)
+endif()
 
 include(CompilerDetect)
 include(DetectIntrinsicSupport)
