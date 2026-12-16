@@ -768,22 +768,14 @@ static void create_irp_thread(SERIAL_DEVICE* serial, IRP* irp)
 	}
 
 	{
+		/* irp is owned by the thread once resumed */
+		const BOOL isClose = irp->MajorFunction == IRP_MJ_CLOSE;
 		const BOOL added = ListDictionary_Add(serial->IrpThreads, (void*)key, irpThread);
 
 		/* Start the thread before the list is unlocked: IRP_MJ_CLOSE terminates and closes every
 		 * thread it finds in the list, which must not happen to a thread not yet started. */
 		if (added)
-		{
-			/* irp is owned by the thread once resumed */
-			const BOOL isClose = irp->MajorFunction == IRP_MJ_CLOSE;
-
 			ResumeThread(irpThread);
-
-			/* The close request waits for all other IRP threads and then invalidates the device
-			 * handle, do not start any other request meanwhile. */
-			if (isClose)
-				(void)WaitForSingleObject(irpThread, INFINITE);
-		}
 		ListDictionary_Unlock(serial->IrpThreads);
 
 		if (!added)
@@ -791,6 +783,13 @@ static void create_irp_thread(SERIAL_DEVICE* serial, IRP* irp)
 			WLog_Print(serial->log, WLOG_ERROR, "ListDictionary_Add failed!");
 			goto error_handle;
 		}
+
+		/* The close request waits for all other IRP threads and then invalidates the device
+		 * handle, do not start any other request meanwhile.
+		 * NB: wait with the list unlocked, the close thread locks it itself. Its handle stays
+		 * valid meanwhile: it skips its own entry and only this thread removes terminated ones. */
+		if (isClose)
+			(void)WaitForSingleObject(irpThread, INFINITE);
 	}
 
 	return;
