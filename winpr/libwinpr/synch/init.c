@@ -57,7 +57,13 @@ BOOL winpr_InitOnceExecuteOnce(PINIT_ONCE InitOnce, PINIT_ONCE_FN InitFn, PVOID 
 	{
 		/* atomic read (full barrier), pairs with the atomic stores below, so a thread that sees the
 		 * completed state also sees everything InitFn wrote */
-		switch ((ULONG_PTR)InterlockedCompareExchangePointer(&InitOnce->Ptr, nullptr, nullptr) & 3)
+		union
+		{
+			void* pv;
+			ULONG_PTR up;
+		} cnv;
+		cnv.pv = InterlockedCompareExchangePointer(&InitOnce->Ptr, nullptr, nullptr);
+		switch (cnv.up & 3u)
 		{
 			case 2:
 				/* already completed successfully */
