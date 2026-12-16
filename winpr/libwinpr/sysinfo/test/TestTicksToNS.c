@@ -22,7 +22,7 @@ int TestTicksToNS(int argc, char* argv[])
 		{ 1, HZ, 100 },
 		{ 1844 * HZ, HZ, 1844000000000ull },
 		{ 1845 * HZ, HZ, 1845000000000ull }, /* count * 10^9 no longer fits 64 bits */
-		{ 365 * 86400 * HZ + 1, HZ, 31536000000000100ull },
+		{ 365ull * 86400ull * HZ + 1, HZ, 31536000000000100ull },
 		{ 3 * 3579545ull, 3579545ull, 3000000000ull },
 		{ 86400 * 3000000000ull, 3000000000ull, 86400000000000ull },
 	};
