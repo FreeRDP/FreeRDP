@@ -205,13 +205,19 @@ BOOL readBitmapInfoHeader(wStream* s, WINPR_BITMAP_INFO_HEADER* bi, size_t* poff
 	switch (bi->biCompression)
 	{
 		case BI_RGB:
-			if (bi->biBitCount <= 8)
+		{
+			/* Up to 8 bpp the color table has biClrUsed or 2^biBitCount entries. With more bits
+			 * per pixel an optional color table of biClrUsed entries precedes the pixel data. */
+			UINT64 used = bi->biClrUsed;
+			if ((used == 0) && (bi->biBitCount <= 8))
+				used = 1ull << bi->biBitCount;
+			if (used > (UINT32_MAX / sizeof(RGBQUAD)))
 			{
-				DWORD used = bi->biClrUsed;
-				if (used == 0)
-					used = 1u << bi->biBitCount;
-				offset += sizeof(RGBQUAD) * used;
+				WLog_ERR(TAG, "invalid biClrUsed=%" PRIu32, bi->biClrUsed);
+				return FALSE;
 			}
+			offset += WINPR_ASSERTING_INT_CAST(size_t, used * sizeof(RGBQUAD));
+
 			if (bi->biSizeImage == 0)
 			{
 				const UINT64 rawustride =
@@ -232,11 +238,19 @@ BOOL readBitmapInfoHeader(wStream* s, WINPR_BITMAP_INFO_HEADER* bi, size_t* poff
 				}
 				bi->biSizeImage = WINPR_ASSERTING_INT_CAST(uint32_t, usize);
 			}
-			break;
+		}
+		break;
 		case BI_BITFIELDS:
 			/* BITMAPV4HEADER and BITMAPV5HEADER include the color masks in biSize. */
 			if (bi->biSize == sizeof(WINPR_BITMAP_INFO_HEADER))
 				offset += sizeof(DWORD) * 3; // 3 DWORD color masks
+			/* the optional color table of biClrUsed entries follows the masks */
+			if (bi->biClrUsed > (UINT32_MAX / sizeof(RGBQUAD)))
+			{
+				WLog_ERR(TAG, "invalid biClrUsed=%" PRIu32, bi->biClrUsed);
+				return FALSE;
+			}
+			offset += sizeof(RGBQUAD) * bi->biClrUsed;
 			break;
 		default:
 			WLog_ERR(TAG, "unsupported biCompression %" PRIu32, bi->biCompression);
