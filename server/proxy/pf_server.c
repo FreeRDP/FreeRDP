@@ -830,8 +830,6 @@ fail:
 	/* Abort the client. */
 	proxy_data_abort_connect(pdata);
 
-	(void)pf_modules_run_hook(pdata->module, HOOK_TYPE_SERVER_SESSION_END, pdata, client);
-
 	PROXY_LOG_INFO(TAG, ps, "freeing server's channels");
 
 	WINPR_ASSERT(client->Close);
@@ -839,6 +837,13 @@ fail:
 
 	WINPR_ASSERT(client->Disconnect);
 	client->Disconnect(client);
+
+	/* The client thread runs module hooks and filters until it exits. Only then may the modules
+	 * free their session data. */
+	if (pdata->client_thread)
+		(void)WaitForSingleObject(pdata->client_thread, INFINITE);
+
+	(void)pf_modules_run_hook(pdata->module, HOOK_TYPE_SERVER_SESSION_END, pdata, client);
 
 out_free_peer:
 	PROXY_LOG_INFO(TAG, ps, "freeing proxy data");
