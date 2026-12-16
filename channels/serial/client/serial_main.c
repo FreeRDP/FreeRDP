@@ -53,6 +53,7 @@
 typedef struct
 {
 	DEVICE device;
+	char* name;
 	BOOL permissive;
 	SERIAL_DRIVER_ID ServerSerialDriverId;
 	HANDLE hComm;
@@ -907,6 +908,7 @@ static UINT serial_free(DEVICE* device)
 	Stream_Free(serial->device.data, TRUE);
 	MessageQueue_Free(serial->MainIrpQueue);
 	ListDictionary_Free(serial->IrpThreads);
+	free(serial->name);
 	free(serial);
 	return CHANNEL_RC_OK;
 }
@@ -993,10 +995,20 @@ FREERDP_ENTRY_POINT(
 
 		serial->log = log;
 		serial->device.type = RDPDR_DTYP_SERIAL;
-		serial->device.name = name;
 		serial->device.IRPRequest = serial_irp_request;
 		serial->device.Free = serial_free;
 		serial->rdpcontext = pEntryPoints->rdpcontext;
+
+		/* pEntryPoints->device is owned by the caller and may be freed once this function
+		 * returns, so do not keep references to its strings. */
+		serial->name = _strdup(name);
+		if (!serial->name)
+		{
+			WLog_Print(serial->log, WLOG_ERROR, "_strdup failed!");
+			error = CHANNEL_RC_NO_MEMORY;
+			goto error_out;
+		}
+		serial->device.name = serial->name;
 		len = strlen(name);
 		serial->device.data = Stream_New(nullptr, len + 1);
 

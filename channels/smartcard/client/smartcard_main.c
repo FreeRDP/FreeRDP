@@ -321,6 +321,7 @@ static UINT smartcard_free_(SMARTCARD_DEVICE* smartcard)
 	Stream_Free(smartcard->device.data, TRUE);
 
 	smartcard_call_context_free(smartcard->callctx);
+	free(smartcard->name);
 	ListDictionary_Free(smartcard->rgOutstandingMessages);
 	DeleteCriticalSection(&smartcard->lock);
 
@@ -794,7 +795,10 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE DeviceServiceEntry(PDEVICE_SERVICE_ENTRY_POIN
 
 	if (pEntryPoints->device->Name)
 	{
-		if (!smartcard_call_context_add(smartcard->callctx, pEntryPoints->device->Name))
+		/* pEntryPoints->device is owned by the caller and may be freed once this function
+		 * returns, smartcard_call_context_add only stores the pointer. */
+		smartcard->name = _strdup(pEntryPoints->device->Name);
+		if (!smartcard->name || !smartcard_call_context_add(smartcard->callctx, smartcard->name))
 		{
 			error = CHANNEL_RC_NO_MEMORY;
 			goto fail;
