@@ -948,8 +948,16 @@ static BOOL tls_prepare(rdpTls* tls, BIO* underlying, SSL_METHOD* method, int op
 	}
 
 	SSL_CTX_set_mode(tls->ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE);
+	/* The transport only checks the abort event and its timeouts between two reads, so SSL_read
+	 * must return after a record without application data (KeyUpdate, NewSessionTicket,
+	 * HelloRequest, ...) instead of continuing with the next one for as long as the peer keeps
+	 * sending them. OpenSSL only does that with SSL_MODE_AUTO_RETRY cleared (set by default since
+	 * 1.1.1) and only once its read buffer is empty. With read ahead the peer controls how that
+	 * buffer is filled and buffered records are hidden from the socket event, so read record by
+	 * record. */
+	SSL_CTX_clear_mode(tls->ctx, SSL_MODE_AUTO_RETRY);
 	SSL_CTX_set_options(tls->ctx, WINPR_ASSERTING_INT_CAST(uint64_t, options));
-	SSL_CTX_set_read_ahead(tls->ctx, 1);
+	SSL_CTX_set_read_ahead(tls->ctx, 0);
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
 	UINT16 version = freerdp_settings_get_uint16(settings, FreeRDP_TLSMinVersion);
 	if (!SSL_CTX_set_min_proto_version(tls->ctx, version))
