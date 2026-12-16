@@ -2327,6 +2327,21 @@ static int nla_decode_ts_request(rdpNla* nla, wStream* s)
 				/* clientNonce [5] OCTET STRING */
 				if (WinPrAsn1DecReadOctetString(&dec2, &octet_string, FALSE) == 0)
 					return -1;
+				/* [MS-CSSP] 2.2.1 TSRequest: the nonce is exactly 32 bytes.
+				 * The binding hash is SHA256(magic || nonce || SubjectPublicKey) without length
+				 * fields, any other size allows shifting bytes between nonce and public key. */
+				if (octet_string.len != NonceLength)
+				{
+					WLog_ERR(TAG, "invalid clientNonce length %" PRIuz ", expected %" PRIu32,
+					         octet_string.len, NonceLength);
+					return -1;
+				}
+				/* The nonce is chosen by the client, never let the server replace it. */
+				if (!nla->server)
+				{
+					WLog_WARN(TAG, "ignoring clientNonce received from server");
+					break;
+				}
 				if (!nla_sec_buffer_alloc_from_data(&nla->ClientNonce, octet_string.data, 0,
 				                                    octet_string.len))
 					return -1;
