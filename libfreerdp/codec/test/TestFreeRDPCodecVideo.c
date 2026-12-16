@@ -204,6 +204,10 @@ static BOOL convert_once(FREERDP_VIDEO_CONTEXT* video, UINT32 width, UINT32 heig
  * (run under ASan to see it). */
 static BOOL test_remote_sizes(void)
 {
+	/* without FFmpeg there is no raw conversion and no size limit of its own */
+	if (!freerdp_video_available())
+		return TRUE;
+
 	BOOL rc = FALSE;
 	BYTE* raw = calloc(1, 1ull * WIDTH * HEIGHT * 4);
 	wStream* out = Stream_New(nullptr, 1024);
@@ -247,6 +251,35 @@ fail:
 	return rc;
 }
 
+/* FFmpeg takes sizes as int: a larger one is refused where it is set */
+static BOOL test_too_large_refused(void)
+{
+	/* without FFmpeg there is no raw conversion and no size limit of its own */
+	if (!freerdp_video_available())
+		return TRUE;
+
+	const UINT32 large = 1u + INT32_MAX;
+	BOOL rc = FALSE;
+	FREERDP_VIDEO_CONTEXT* wide = freerdp_video_context_new(large, HEIGHT);
+	FREERDP_VIDEO_CONTEXT* high = freerdp_video_context_new(WIDTH, large);
+	FREERDP_VIDEO_CONTEXT* video = freerdp_video_context_new(WIDTH, HEIGHT);
+	if (!video || wide || high)
+		goto fail;
+
+	if (freerdp_video_context_reconfigure(video, large, HEIGHT, 30, 0,
+	                                      H264_CAMERA_VIDEO_REAL_TIME) ||
+	    freerdp_video_context_reconfigure(video, WIDTH, large, 30, 0, H264_CAMERA_VIDEO_REAL_TIME))
+		goto fail;
+	rc = TRUE;
+
+fail:
+	(void)printf("sizes over INT32_MAX: %s\n", rc ? "refused" : "ACCEPTED");
+	freerdp_video_context_free(wide);
+	freerdp_video_context_free(high);
+	freerdp_video_context_free(video);
+	return rc;
+}
+
 int TestFreeRDPCodecVideo(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -258,6 +291,8 @@ int TestFreeRDPCodecVideo(int argc, char* argv[])
 	if (!test_short_sample_refused())
 		return -1;
 	if (!test_remote_sizes())
+		return -1;
+	if (!test_too_large_refused())
 		return -1;
 	return 0;
 }

@@ -173,6 +173,13 @@ BOOL freerdp_video_available(void)
 	return freerdp_swscale_available() && freerdp_avutil_available();
 }
 
+/* FFmpeg takes sizes as int: checked where the context's size is set, so each later cast of
+ * context->width and context->height to int is safe */
+static BOOL video_size_fits_int(UINT32 width, UINT32 height)
+{
+	return (width <= INT32_MAX) && (height <= INT32_MAX);
+}
+
 FREERDP_VIDEO_CONTEXT* freerdp_video_context_new(UINT32 width, UINT32 height)
 {
 	FREERDP_VIDEO_CONTEXT* context = nullptr;
@@ -189,6 +196,11 @@ FREERDP_VIDEO_CONTEXT* freerdp_video_context_new(UINT32 width, UINT32 height)
 		return nullptr;
 
 	context->log = log;
+	if (!video_size_fits_int(width, height))
+	{
+		WLog_Print(context->log, WLOG_ERROR, "Invalid dimensions: %ux%u", width, height);
+		goto fail;
+	}
 	context->width = width;
 	context->height = height;
 
@@ -197,49 +209,47 @@ FREERDP_VIDEO_CONTEXT* freerdp_video_context_new(UINT32 width, UINT32 height)
 	/* an avcodec without it still converts the raw formats: only MJPEG input is refused
 	 * (freerdp_video_conversion_supported, freerdp_video_decode_mjpeg) */
 	const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
-	if (!codec)
-		return context;
-
-	context->mjpegDecoder = avcodec_alloc_context3(codec);
-	if (!context->mjpegDecoder)
+	if (codec)
 	{
-		WLog_Print(context->log, WLOG_ERROR, "avcodec_alloc_context3 failed");
-		goto fail;
-	}
+		context->mjpegDecoder = avcodec_alloc_context3(codec);
+		if (!context->mjpegDecoder)
+		{
+			WLog_Print(context->log, WLOG_ERROR, "avcodec_alloc_context3 failed");
+			goto fail;
+		}
 
-	context->mjpegDecoder->width = (int)width;
-	context->mjpegDecoder->height = (int)height;
-	/* Abort on minor errors to skip corrupted frames */
-	context->mjpegDecoder->err_recognition |= AV_EF_EXPLODE;
+		context->mjpegDecoder->width = (int)width;
+		context->mjpegDecoder->height = (int)height;
+		/* Abort on minor errors to skip corrupted frames */
+		context->mjpegDecoder->err_recognition |= AV_EF_EXPLODE;
 
-	if (avcodec_open2(context->mjpegDecoder, codec, nullptr) < 0)
-	{
-		WLog_Print(context->log, WLOG_ERROR, "avcodec_open2 failed");
-		goto fail;
-	}
+		if (avcodec_open2(context->mjpegDecoder, codec, nullptr) < 0)
+		{
+			WLog_Print(context->log, WLOG_ERROR, "avcodec_open2 failed");
+			goto fail;
+		}
 
-	context->mjpegPacket = av_packet_alloc();
-	if (!context->mjpegPacket)
-	{
-		WLog_Print(context->log, WLOG_ERROR, "av_packet_alloc failed");
-		goto fail;
-	}
+		context->mjpegPacket = av_packet_alloc();
+		if (!context->mjpegPacket)
+		{
+			WLog_Print(context->log, WLOG_ERROR, "av_packet_alloc failed");
+			goto fail;
+		}
 
-	context->mjpegFrame = av_frame_alloc();
-	if (!context->mjpegFrame)
-	{
-		WLog_Print(context->log, WLOG_ERROR, "av_frame_alloc failed");
-		goto fail;
+		context->mjpegFrame = av_frame_alloc();
+		if (!context->mjpegFrame)
+		{
+			WLog_Print(context->log, WLOG_ERROR, "av_frame_alloc failed");
+			goto fail;
+		}
 	}
 #endif
 
 	return context;
 
-#if defined(WITH_MJPEG_DECODER)
 fail:
 	freerdp_video_context_free(context);
 	return nullptr;
-#endif
 }
 
 void freerdp_video_context_free(FREERDP_VIDEO_CONTEXT* context)
@@ -282,7 +292,7 @@ BOOL freerdp_video_context_reconfigure(FREERDP_VIDEO_CONTEXT* context, UINT32 wi
 {
 	WINPR_ASSERT(context);
 
-	if (width == 0 || height == 0)
+	if ((width == 0) || (height == 0) || !video_size_fits_int(width, height))
 	{
 		WLog_Print(context->log, WLOG_ERROR, "Invalid dimensions: %ux%u", width, height);
 		return FALSE;
