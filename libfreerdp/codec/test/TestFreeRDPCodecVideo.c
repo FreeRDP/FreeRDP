@@ -92,11 +92,11 @@ static size_t frame_size(FREERDP_VIDEO_FORMAT format)
 		case FREERDP_VIDEO_FORMAT_NV12:
 			return WIDTH * HEIGHT * 3 / 2;
 		case FREERDP_VIDEO_FORMAT_YUYV422:
-			return WIDTH * HEIGHT * 2;
+			return 1ull * WIDTH * HEIGHT * 2;
 		case FREERDP_VIDEO_FORMAT_RGB24:
-			return WIDTH * HEIGHT * 3;
+			return 1ull * WIDTH * HEIGHT * 3;
 		case FREERDP_VIDEO_FORMAT_RGB32:
-			return WIDTH * HEIGHT * 4;
+			return 1ull * WIDTH * HEIGHT * 4;
 		default:
 			return 0;
 	}
@@ -112,7 +112,7 @@ static BOOL test_announced_conversions_work(void)
 		FREERDP_VIDEO_FORMAT_RGB32,
 	};
 	BOOL rc = TRUE;
-	BYTE* raw = calloc(1, WIDTH * HEIGHT * 4);
+	BYTE* raw = calloc(1, 1ull * WIDTH * HEIGHT * 4);
 	wStream* out = Stream_New(nullptr, 1024);
 	if (!raw || !out)
 		goto fail;
@@ -205,7 +205,7 @@ static BOOL convert_once(FREERDP_VIDEO_CONTEXT* video, UINT32 width, UINT32 heig
 static BOOL test_remote_sizes(void)
 {
 	BOOL rc = FALSE;
-	BYTE* raw = calloc(1, WIDTH * HEIGHT * 4);
+	BYTE* raw = calloc(1, 1ull * WIDTH * HEIGHT * 4);
 	wStream* out = Stream_New(nullptr, 1024);
 	FREERDP_VIDEO_CONTEXT* video = freerdp_video_context_new(WIDTH * 2, HEIGHT);
 	if (!raw || !out || !video)
@@ -228,14 +228,14 @@ static BOOL test_remote_sizes(void)
 		const BOOL big =
 		    convert_once(video, WIDTH * 2, HEIGHT, FREERDP_VIDEO_FORMAT_NV12, raw,
 		                 WIDTH * 2 * HEIGHT * 3 / 2, FREERDP_VIDEO_FORMAT_YUYV422, out);
-		const BOOL small =
+		const BOOL shrunk =
 		    convert_once(video, WIDTH / 2, HEIGHT / 2, FREERDP_VIDEO_FORMAT_NV12, raw,
 		                 (WIDTH / 2) * (HEIGHT / 2) * 3 / 2, FREERDP_VIDEO_FORMAT_YUYV422, out);
-		const size_t smallSize = Stream_GetPosition(out);
+		const size_t shrunkSize = Stream_GetPosition(out);
 		(void)printf("NV12 %dx%d then %dx%d: %s, %s (%" PRIuz " bytes)\n", WIDTH * 2, HEIGHT,
 		             WIDTH / 2, HEIGHT / 2, big ? "converts" : "FAILS",
-		             small ? "converts" : "FAILS", smallSize);
-		if (!big || !small || (smallSize != (size_t)(WIDTH / 2) * (HEIGHT / 2) * 2))
+		             shrunk ? "converts" : "FAILS", shrunkSize);
+		if (!big || !shrunk || (shrunkSize != (size_t)(WIDTH / 2) * (HEIGHT / 2) * 2))
 			goto fail;
 	}
 	rc = TRUE;
