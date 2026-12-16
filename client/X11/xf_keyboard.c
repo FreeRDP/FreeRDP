@@ -1106,7 +1106,7 @@ void xf_keyboard_reconcile(xfContext* xfc)
 	XQueryKeymap(xfc->display, physical);
 	for (size_t code = 0; code < ARRAYSIZE(xfc->KeyboardState); code++)
 	{
-		if (!xfc->KeyboardState[code] || (physical[code / 8] & (1U << (code % 8))))
+		if (!xfc->KeyboardState[code] || (physical[code / 8] & (1 << (code % 8))))
 			continue;
 		XKeyEvent event = { .type = KeyRelease,
 			                .display = xfc->display,

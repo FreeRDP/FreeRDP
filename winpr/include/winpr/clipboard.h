@@ -132,12 +132,12 @@ extern "C"
 
 	/**
 	 * @brief parse uri to local file
-	 * @param uri
-	 * @param uri_len
-	 * @return local file
+	 * @param uri the URI to parse
+	 * @param uri_len The length in bytes of \ref uri
+	 * @return Allocated local file path or \ref NULL in case of failure
 	 * @since version 3.35.0
 	 */
-	WINPR_ATTR_NODISCARD
+	WINPR_ATTR_MALLOC(free, 1)
 	WINPR_API char* parse_uri_to_local_file(const char* uri, size_t uri_len);
 
 #ifdef __cplusplus

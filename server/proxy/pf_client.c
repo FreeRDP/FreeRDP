@@ -514,11 +514,13 @@ static BOOL sendQueuedChannelData(pClientContext* pc)
 
 	if (pc->connected)
 	{
-		proxyChannelDataEventInfo* ev = nullptr;
-
 		Queue_Lock(pc->cached_server_channel_data);
-		while (rc && (ev = Queue_Dequeue(pc->cached_server_channel_data)))
+		while (rc)
 		{
+			proxyChannelDataEventInfo* ev = Queue_Dequeue(pc->cached_server_channel_data);
+			if (!ev)
+				break;
+
 			UINT16 channelId = 0;
 			WINPR_ASSERT(pc->cctx.context.instance);
 
