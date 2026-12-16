@@ -55,7 +55,7 @@ class SdlInputWidgetPairList : public SdlWidgetList
 		INPUT_BUTTON_CANCEL = -2
 	};
 
-	[[nodiscard]] ssize_t next(ssize_t current);
+	[[nodiscard]] ssize_t next(ssize_t current, bool backward = false);
 	[[nodiscard]] bool valid(ssize_t current) const;
 	[[nodiscard]] std::shared_ptr<SdlInputWidgetPair> get(ssize_t index);
 

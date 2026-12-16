@@ -67,7 +67,7 @@ SdlInputWidgetPairList::SdlInputWidgetPairList(const std::string& title,
 	}
 }
 
-ssize_t SdlInputWidgetPairList::next(ssize_t current)
+ssize_t SdlInputWidgetPairList::next(ssize_t current, bool backward)
 {
 	size_t iteration = 0;
 	auto val = static_cast<size_t>(current);
@@ -77,13 +77,10 @@ ssize_t SdlInputWidgetPairList::next(ssize_t current)
 		if (iteration >= m_list.size())
 			return -1;
 
-		if (iteration == 0)
-		{
-			if (current < 0)
-				val = 0;
-			else
-				val++;
-		}
+		if ((iteration == 0) && (current < 0))
+			val = backward ? m_list.size() - 1 : 0;
+		else if (backward)
+			val += m_list.size() - 1;
 		else
 			val++;
 		iteration++;
@@ -203,7 +200,9 @@ int SdlInputWidgetPairList::run(std::vector<std::string>& result)
 							}
 							break;
 							case SDLK_TAB:
-								m_currentActiveTextInput = next(m_currentActiveTextInput);
+								m_currentActiveTextInput =
+								    next(m_currentActiveTextInput,
+								         (event.key.mod & SDL_KMOD_SHIFT) != 0);
 								break;
 							case SDLK_RETURN:
 							case SDLK_RETURN2:
