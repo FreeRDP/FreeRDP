@@ -786,7 +786,6 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ListReadersW_Call(scard_call_context*
 	LONG status = 0;
 	ListReaders_Return ret = WINPR_C_ARRAY_INIT;
 	DWORD cchReaders = 0;
-	ListReaders_Call* call = nullptr;
 	union
 	{
 		const BYTE* bp;
@@ -804,9 +803,12 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ListReadersW_Call(scard_call_context*
 	WINPR_ASSERT(smartcard);
 	WINPR_ASSERT(operation);
 
-	call = &operation->call.listReaders;
+	ListReaders_Call* call = &operation->call.listReaders;
 
 	string.bp = call->mszGroups;
+	if ((call->cBytes % 2) != 0)
+		return SCARD_E_INVALID_VALUE;
+
 	cchReaders = SCARD_AUTOALLOCATE;
 	status = ret.ReturnCode = wrap(smartcard, SCardListReadersW, operation->hContext, string.wz,
 	                               (LPWSTR)&mszReaders.pw, &cchReaders);
