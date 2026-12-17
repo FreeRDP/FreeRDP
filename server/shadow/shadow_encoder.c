@@ -531,6 +531,19 @@ static int shadow_encoder_uninit_av2(rdpShadowEncoder* encoder)
 }
 #endif
 
+#if defined(WITH_GFX_AZURE)
+static int shadow_encoder_uninit_hevc(rdpShadowEncoder* encoder)
+{
+	WINPR_ASSERT(encoder);
+
+	freerdp_hevc_context_free(encoder->hevc);
+	encoder->hevc = nullptr;
+
+	encoder->codecs &= (UINT32) ~(FREERDP_CODEC_HEVC_I420 | FREERDP_CODEC_HEVC_I444);
+	return 1;
+}
+#endif
+
 static int shadow_encoder_uninit_progressive(rdpShadowEncoder* encoder)
 {
 	WINPR_ASSERT(encoder);
@@ -567,6 +580,10 @@ static int shadow_encoder_uninit(rdpShadowEncoder* encoder)
 #endif
 #if defined(WITH_GFX_AV2)
 	shadow_encoder_uninit_av2(encoder);
+#endif
+
+#if defined(WITH_GFX_AZURE)
+	shadow_encoder_uninit_hevc(encoder);
 #endif
 
 	shadow_encoder_uninit_progressive(encoder);
