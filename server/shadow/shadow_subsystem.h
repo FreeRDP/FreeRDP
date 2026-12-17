@@ -19,6 +19,7 @@
 #ifndef FREERDP_SERVER_SHADOW_SUBSYSTEM_H
 #define FREERDP_SERVER_SHADOW_SUBSYSTEM_H
 
+#include <freerdp/settings.h>
 #include <freerdp/server/shadow.h>
 
 #include <winpr/crt.h>
@@ -93,6 +94,56 @@ extern "C"
 
 		return shadow_monitor_layout_bounds(subsystem->monitors, subsystem->numMonitors,
 		                                    &subsystem->virtualScreen);
+	}
+
+	/** Give a client's settings the monitors the server shares. The monitors a client sent when it
+	 *  connected are in the same settings, and are not what it is shown.
+	 *  The shared layout is the one from the start: if it does not cover a desktop of
+	 *  width x height (resized since, or only a part is shared), that desktop is one monitor. */
+	WINPR_ATTR_NODISCARD static inline BOOL shadow_monitor_layout_apply(const rdpSettings* shared,
+	                                                                    UINT32 width, UINT32 height,
+	                                                                    rdpSettings* settings)
+	{
+		if (!shared || !settings || (width < 1) || (height < 1) || (width > INT32_MAX) ||
+		    (height > INT32_MAX))
+			return FALSE;
+
+		rdpMonitor monitors[16] = WINPR_C_ARRAY_INIT;
+		MONITOR_DEF defs[ARRAYSIZE(monitors)] = WINPR_C_ARRAY_INIT;
+		MONITOR_DEF bounds = WINPR_C_ARRAY_INIT;
+		UINT32 count = freerdp_settings_get_uint32(shared, FreeRDP_MonitorCount);
+		BOOL fits = (count > 0) && (count <= ARRAYSIZE(monitors));
+
+		for (UINT32 index = 0; fits && (index < count); index++)
+		{
+			const rdpMonitor* monitor =
+			    freerdp_settings_get_pointer_array(shared, FreeRDP_MonitorDefArray, index);
+			if (!monitor)
+				return FALSE;
+			monitors[index] = *monitor;
+			defs[index].left = monitor->x;
+			defs[index].top = monitor->y;
+			defs[index].right = monitor->x + monitor->width - 1;
+			defs[index].bottom = monitor->y + monitor->height - 1;
+		}
+
+		fits = fits && shadow_monitor_layout_bounds(defs, count, &bounds) &&
+		       ((INT64)bounds.right - bounds.left + 1 == width) &&
+		       ((INT64)bounds.bottom - bounds.top + 1 == height);
+		if (!fits)
+		{
+			const rdpMonitor single = { .width = (INT32)width,
+				                        .height = (INT32)height,
+				                        .is_primary = TRUE,
+				                        .attributes = { .physicalWidth = width,
+				                                        .physicalHeight = height,
+				                                        .orientation = ORIENTATION_LANDSCAPE,
+				                                        .desktopScaleFactor = 100,
+				                                        .deviceScaleFactor = 100 } };
+			monitors[0] = single;
+			count = 1;
+		}
+		return freerdp_settings_set_monitor_def_array_sorted(settings, monitors, count);
 	}
 
 	/** @brief Restrict and order the subsystems tried, e.g. "Mutter,X11" */
