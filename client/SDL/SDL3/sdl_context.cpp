@@ -1148,10 +1148,12 @@ bool SdlContext::addDisplayWindow(SDL_DisplayID id)
 
 bool SdlContext::removeDisplayWindow(SDL_DisplayID id)
 {
-	for (auto& w : _windows)
+	for (auto it = _windows.begin(); it != _windows.end();)
 	{
-		if (w.second.displayIndex() == id)
-			_windows.erase(w.first);
+		if (it->second.displayIndex() == id)
+			it = _windows.erase(it);
+		else
+			++it;
 	}
 	return true;
 }
