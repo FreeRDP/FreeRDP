@@ -1,6 +1,7 @@
 #include <winpr/crt.h>
 #include <winpr/string.h>
 #include <winpr/endian.h>
+#include <winpr/ssl.h>
 
 #include "rdpear-common/rdpear_ntlm.h"
 
@@ -19,6 +20,9 @@ int TestRdpearNtlm(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+
+	if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
+		return -1;
 
 	/* WinPR WCHAR strings are UTF-16LE, as the [MS-NLMP] functions take them */
 	const WCHAR password[] = { winpr_wchar_ToLE('P'), winpr_wchar_ToLE('a'), winpr_wchar_ToLE('s'),

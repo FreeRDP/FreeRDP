@@ -23,6 +23,7 @@
 #include <winpr/stream.h>
 #include <winpr/asn1.h>
 #include <winpr/credssp.h>
+#include <winpr/ssl.h>
 
 #include "rdpear-common/rdpear_common.h"
 #include "rdpear-common/rdpear_kerb.h"
@@ -243,6 +244,9 @@ int TestRdpearNtlmV1(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+
+	if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
+		return -1;
 
 	if (test_calculate_nt_response() != 0)
 		return -1;
