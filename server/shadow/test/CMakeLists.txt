@@ -17,6 +17,10 @@ set(${MODULE_PREFIX}_TESTS
     TestShadowWdsPort.c
 )
 
+if(WIN32)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestShadowClipBacking.c)
+endif()
+
 create_test_sourcelist(${MODULE_PREFIX}_SRCS ${${MODULE_PREFIX}_DRIVER} ${${MODULE_PREFIX}_TESTS})
 
 add_executable(${MODULE_NAME} ${${MODULE_PREFIX}_SRCS})
