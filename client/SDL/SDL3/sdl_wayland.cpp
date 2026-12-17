@@ -27,8 +27,6 @@
 #include <winpr/platform.h>
 #include <freerdp/log.h>
 
-#define TAG CLIENT_TAG("sdl.wayland")
-
 #if defined(WITH_SDL_WAYLAND_NATIVE)
 
 #include <sys/mman.h>
@@ -336,6 +334,8 @@ bool sdl_wayland_set_maximized(WINPR_ATTR_UNUSED SDL_Window* window)
 
 /* SDL tells the wl_output of a display since 3.4. */
 #if defined(WITH_SDL_WAYLAND_NATIVE) && SDL_VERSION_ATLEAST(3, 4, 0)
+
+#define TAG CLIENT_TAG("sdl.wayland")
 
 struct SdlWaylandProbe
 {

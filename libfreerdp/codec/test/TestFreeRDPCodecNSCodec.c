@@ -135,8 +135,10 @@ static void nsc_test_fill_planes(NSC_CONTEXT* context, UINT32 width, UINT32 heig
 	{
 		for (size_t x = 0; x < cstride; x++)
 		{
-			const UINT32 co = nsc_test_hash32((UINT32)(x * 19u + y * 131u + seed * 17u));
-			const UINT32 cg = nsc_test_hash32((UINT32)(x * 29u + y * 113u + seed * 31u));
+			const size_t so = x * 19ull + y * 131ull + seed * 17ull;
+			const size_t sg = x * 29ull + y * 113ull + seed * 31ull;
+			const UINT32 co = nsc_test_hash32(WINPR_ASSERTING_INT_CAST(UINT32, so));
+			const UINT32 cg = nsc_test_hash32(WINPR_ASSERTING_INT_CAST(UINT32, sg));
 			context->priv->PlaneBuffers[1][y * cstride + x] = (BYTE)co;
 			context->priv->PlaneBuffers[2][y * cstride + x] = (BYTE)cg;
 		}

@@ -47,6 +47,7 @@
 /* Exposed type definitions in public headers have the wrong type.
  * assert to the correct types internally to trigger the ci checkers on wrong data passed */
 #define get_checked_uint16(value) get_checked_uint16_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
 static inline UINT16 get_checked_uint16_int(UINT32 value, WINPR_ATTR_UNUSED const char* file,
                                             WINPR_ATTR_UNUSED const char* fkt,
                                             WINPR_ATTR_UNUSED size_t line)
@@ -56,6 +57,7 @@ static inline UINT16 get_checked_uint16_int(UINT32 value, WINPR_ATTR_UNUSED cons
 }
 
 #define get_checked_uint8(value) get_checked_uint8_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
 static inline UINT8 get_checked_uint8_int(UINT32 value, WINPR_ATTR_UNUSED const char* file,
                                           WINPR_ATTR_UNUSED const char* fkt,
                                           WINPR_ATTR_UNUSED size_t line)
@@ -65,6 +67,7 @@ static inline UINT8 get_checked_uint8_int(UINT32 value, WINPR_ATTR_UNUSED const 
 }
 
 #define get_checked_int16(value) get_checked_int16_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
 static inline INT16 get_checked_int16_int(INT32 value, WINPR_ATTR_UNUSED const char* file,
                                           WINPR_ATTR_UNUSED const char* fkt,
                                           WINPR_ATTR_UNUSED size_t line)
@@ -75,6 +78,7 @@ static inline INT16 get_checked_int16_int(INT32 value, WINPR_ATTR_UNUSED const c
 }
 
 #define check_val_fits_int16(value) check_val_fits_int16_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
 static inline BOOL check_val_fits_int16_int(INT32 value, WINPR_ATTR_UNUSED const char* file,
                                             WINPR_ATTR_UNUSED const char* fkt,
                                             WINPR_ATTR_UNUSED size_t line)
@@ -105,6 +109,7 @@ static inline BOOL check_val_fits_int16_int(INT32 value, WINPR_ATTR_UNUSED const
 
 #define gdi_rob3_code_string_checked(value) \
 	gdi_rob3_code_string_checked_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
 static inline const char* gdi_rob3_code_string_checked_int(UINT32 rob,
                                                            WINPR_ATTR_UNUSED const char* file,
                                                            WINPR_ATTR_UNUSED const char* fkt,
@@ -116,6 +121,7 @@ static inline const char* gdi_rob3_code_string_checked_int(UINT32 rob,
 
 #define gdi_rop3_code_checked(value) \
 	gdi_rop3_code_checked_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
 static inline DWORD gdi_rop3_code_checked_int(UINT32 code, WINPR_ATTR_UNUSED const char* file,
                                               WINPR_ATTR_UNUSED const char* fkt,
                                               WINPR_ATTR_UNUSED size_t line)
@@ -198,6 +204,7 @@ BYTE get_primary_drawing_order_field_bytes(UINT32 orderType, BOOL* pValid)
 	}
 }
 
+WINPR_ATTR_NODISCARD
 static BYTE get_cbr2_bpp(UINT32 bpp, BOOL* pValid)
 {
 	if (pValid)
@@ -220,6 +227,7 @@ static BYTE get_cbr2_bpp(UINT32 bpp, BOOL* pValid)
 	}
 }
 
+WINPR_ATTR_NODISCARD
 static BYTE get_bmf_bpp(UINT32 bmf, BOOL* pValid)
 {
 	if (pValid)
@@ -244,6 +252,8 @@ static BYTE get_bmf_bpp(UINT32 bmf, BOOL* pValid)
 			return 0;
 	}
 }
+
+WINPR_ATTR_NODISCARD
 static BYTE get_bpp_bmf(UINT32 bpp, BOOL* pValid)
 {
 	if (pValid)
@@ -268,6 +278,7 @@ static BYTE get_bpp_bmf(UINT32 bpp, BOOL* pValid)
 	}
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL check_order_activated(wLog* log, const rdpSettings* settings, const char* orderName,
                                   BOOL condition, const char* extendedMessage)
 {
@@ -297,6 +308,7 @@ static BOOL check_order_activated(wLog* log, const rdpSettings* settings, const 
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL check_alt_order_supported(wLog* log, rdpSettings* settings, BYTE orderType,
                                       const char* orderName)
 {
@@ -347,6 +359,7 @@ static BOOL check_alt_order_supported(wLog* log, rdpSettings* settings, BYTE ord
 	return check_order_activated(log, settings, orderName, condition, extendedMessage);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL check_secondary_order_supported(wLog* log, rdpSettings* settings, BYTE orderType,
                                             const char* orderName)
 {
@@ -407,6 +420,7 @@ static BOOL check_secondary_order_supported(wLog* log, rdpSettings* settings, BY
 	return check_order_activated(log, settings, orderName, condition, extendedMessage);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL check_primary_order_supported(wLog* log, const rdpSettings* settings, UINT32 orderType,
                                           const char* orderName)
 {
@@ -513,6 +527,7 @@ static BOOL check_primary_order_supported(wLog* log, const rdpSettings* settings
 
 WINPR_PRAGMA_DIAG_PUSH
 WINPR_PRAGMA_DIAG_IGNORED_FORMAT_NONLITERAL
+WINPR_ATTR_NODISCARD
 const char* primary_order_string(UINT32 orderType, char* buffer, size_t len)
 {
 	const char* orders[] = { "[0x%02" PRIx8 "] DstBlt",
@@ -552,6 +567,7 @@ const char* primary_order_string(UINT32 orderType, char* buffer, size_t len)
 	return buffer;
 }
 
+WINPR_ATTR_NODISCARD
 const char* secondary_order_string(UINT32 orderType, char* buffer, size_t len)
 {
 	const char* orders[] = { "[0x%02" PRIx8 "] Cache Bitmap",
@@ -572,6 +588,7 @@ const char* secondary_order_string(UINT32 orderType, char* buffer, size_t len)
 	return buffer;
 }
 
+WINPR_ATTR_NODISCARD
 const char* altsec_order_string(BYTE orderType, char* buffer, size_t len)
 {
 	const char* orders[] = {
@@ -593,6 +610,7 @@ const char* altsec_order_string(BYTE orderType, char* buffer, size_t len)
 }
 WINPR_PRAGMA_DIAG_POP
 
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_coord(wStream* s, INT32* coord, BOOL delta)
 {
 	INT8 lsi8 = 0;
@@ -633,6 +651,7 @@ static inline BOOL update_read_coord(wStream* s, INT32* coord, BOOL delta)
 #define update_write_coord(s, coord) \
 	update_write_coord_int((s), (coord), #coord, __FILE__, __func__, __LINE__)
 
+WINPR_ATTR_NODISCARD
 static inline BOOL update_write_coord_int(wStream* s, INT32 coord, const char* name,
                                           const char* file, const char* fkt, size_t line)
 {
@@ -651,6 +670,7 @@ static inline BOOL update_write_coord_int(wStream* s, INT32 coord, const char* n
 	Stream_Write_UINT16(s, (UINT16)coord);
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_color(wStream* s, UINT32* color)
 {
 	BYTE byte = 0;
@@ -667,6 +687,7 @@ static inline BOOL update_read_color(wStream* s, UINT32* color)
 	*color |= ((UINT32)byte << 16) & 0xFF0000;
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_write_color(wStream* s, UINT32 color)
 {
 	BYTE byte = 0;
@@ -678,6 +699,7 @@ static inline BOOL update_write_color(wStream* s, UINT32 color)
 	Stream_Write_UINT8(s, byte);
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_colorref(wStream* s, UINT32* color)
 {
 	BYTE byte = 0;
@@ -695,10 +717,12 @@ static inline BOOL update_read_colorref(wStream* s, UINT32* color)
 	Stream_Seek_UINT8(s);
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_color_quad(wStream* s, UINT32* color)
 {
 	return update_read_colorref(s, color);
 }
+
 static inline void update_write_color_quad(wStream* s, UINT32 color)
 {
 	BYTE byte = 0;
@@ -709,6 +733,7 @@ static inline void update_write_color_quad(wStream* s, UINT32 color)
 	byte = color & 0xFF;
 	Stream_Write_UINT8(s, byte);
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_2byte_unsigned(wStream* s, UINT32* value)
 {
 	BYTE byte = 0;
@@ -734,6 +759,7 @@ static inline BOOL update_read_2byte_unsigned(wStream* s, UINT32* value)
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_write_2byte_unsigned(wStream* s, UINT32 value)
 {
 	BYTE byte = 0;
@@ -756,6 +782,7 @@ static inline BOOL update_write_2byte_unsigned(wStream* s, UINT32 value)
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_2byte_signed(wStream* s, INT32* value)
 {
 	BYTE byte = 0;
@@ -782,6 +809,7 @@ static inline BOOL update_read_2byte_signed(wStream* s, INT32* value)
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_write_2byte_signed(wStream* s, INT32 value)
 {
 	BYTE byte = 0;
@@ -819,6 +847,7 @@ static inline BOOL update_write_2byte_signed(wStream* s, INT32 value)
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_4byte_unsigned(wStream* s, UINT32* value)
 {
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 1))
@@ -860,6 +889,7 @@ static inline BOOL update_read_4byte_unsigned(wStream* s, UINT32* value)
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_write_4byte_unsigned(wStream* s, UINT32 value)
 {
 	BYTE byte = 0;
@@ -901,6 +931,7 @@ static inline BOOL update_write_4byte_unsigned(wStream* s, UINT32 value)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_delta(wStream* s, INT32* value)
 {
 	BYTE byte = 0;
@@ -929,6 +960,7 @@ static inline BOOL update_read_delta(wStream* s, INT32* value)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_brush(wStream* s, rdpBrush* brush, BYTE fieldFlags)
 {
 	if (fieldFlags & ORDER_FIELD_01)
@@ -973,6 +1005,10 @@ static inline BOOL update_read_brush(wStream* s, rdpBrush* brush, BYTE fieldFlag
 		if (brush->bpp == 0)
 			brush->bpp = 1;
 	}
+	else
+	{
+		brush->bpp = 1;
+	}
 
 	if (fieldFlags & ORDER_FIELD_05)
 	{
@@ -993,6 +1029,8 @@ static inline BOOL update_read_brush(wStream* s, rdpBrush* brush, BYTE fieldFlag
 
 	return TRUE;
 }
+
+WINPR_ATTR_NODISCARD
 static inline BOOL update_write_brush(wStream* s, rdpBrush* brush, BYTE fieldFlags)
 {
 	if (fieldFlags & ORDER_FIELD_01)
@@ -1052,6 +1090,7 @@ static inline BOOL update_write_brush(wStream* s, rdpBrush* brush, BYTE fieldFla
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_delta_rects(wStream* s, DELTA_RECT* rectangles, const UINT32* nr)
 {
 	UINT32 number = *nr;
@@ -1116,6 +1155,7 @@ static inline BOOL update_read_delta_rects(wStream* s, DELTA_RECT* rectangles, c
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL update_read_delta_points(wStream* s, DELTA_POINT** points, UINT32 number,
                                             WINPR_ATTR_UNUSED INT16 x, WINPR_ATTR_UNUSED INT16 y)
 {
@@ -1162,6 +1202,7 @@ static inline BOOL update_read_delta_points(wStream* s, DELTA_POINT** points, UI
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL order_field_flag_is_set(const ORDER_INFO* orderInfo, BYTE number)
 {
 	const UINT32 mask = (UINT32)(1UL << ((UINT32)number - 1UL));
@@ -1169,6 +1210,7 @@ static BOOL order_field_flag_is_set(const ORDER_INFO* orderInfo, BYTE number)
 	return set;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_byte(const char* orderName, const ORDER_INFO* orderInfo,
                                          wStream* s, BYTE number, UINT32* target, BOOL optional)
 {
@@ -1188,6 +1230,7 @@ static inline BOOL read_order_field_byte(const char* orderName, const ORDER_INFO
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_2bytes(const char* orderName, const ORDER_INFO* orderInfo,
                                            wStream* s, BYTE number, UINT32* target1,
                                            UINT32* target2, BOOL optional)
@@ -1210,6 +1253,7 @@ static inline BOOL read_order_field_2bytes(const char* orderName, const ORDER_IN
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_uint16(const char* orderName, const ORDER_INFO* orderInfo,
                                            wStream* s, BYTE number, UINT32* target, BOOL optional)
 {
@@ -1231,6 +1275,7 @@ static inline BOOL read_order_field_uint16(const char* orderName, const ORDER_IN
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_int16(const char* orderName, const ORDER_INFO* orderInfo,
                                           wStream* s, BYTE number, INT32* target, BOOL optional)
 {
@@ -1252,6 +1297,7 @@ static inline BOOL read_order_field_int16(const char* orderName, const ORDER_INF
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_uint32(const char* orderName, const ORDER_INFO* orderInfo,
                                            wStream* s, BYTE number, UINT32* target, BOOL optional)
 {
@@ -1273,6 +1319,7 @@ static inline BOOL read_order_field_uint32(const char* orderName, const ORDER_IN
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_coord(const char* orderName, const ORDER_INFO* orderInfo,
                                           wStream* s, UINT32 NO, INT32* TARGET, BOOL optional)
 {
@@ -1290,6 +1337,7 @@ static inline BOOL read_order_field_coord(const char* orderName, const ORDER_INF
 	return update_read_coord(s, TARGET, orderInfo->deltaCoordinates);
 }
 
+WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_color(const char* orderName, const ORDER_INFO* orderInfo,
                                           wStream* s, UINT32 NO, UINT32* TARGET, BOOL optional)
 {
@@ -1309,6 +1357,7 @@ static inline BOOL read_order_field_color(const char* orderName, const ORDER_INF
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static inline BOOL FIELD_SKIP_BUFFER16(wStream* s, UINT32 TARGET_LEN)
 {
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 2))
@@ -1325,6 +1374,7 @@ static inline BOOL FIELD_SKIP_BUFFER16(wStream* s, UINT32 TARGET_LEN)
 	return TRUE;
 }
 /* Primary Drawing Orders */
+WINPR_ATTR_NODISCARD
 static BOOL update_read_dstblt_order(const char* orderName, wStream* s, const ORDER_INFO* orderInfo,
                                      DSTBLT_ORDER* dstblt)
 {
@@ -1365,6 +1415,7 @@ BOOL update_write_dstblt_order(wStream* s, ORDER_INFO* orderInfo, const DSTBLT_O
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_patblt_order(const char* orderName, wStream* s, const ORDER_INFO* orderInfo,
                                      PATBLT_ORDER* patblt)
 {
@@ -1407,18 +1458,21 @@ BOOL update_write_patblt_order(wStream* s, ORDER_INFO* orderInfo, PATBLT_ORDER* 
 	orderInfo->fieldFlags |= ORDER_FIELD_05;
 	Stream_Write_UINT8(s, get_checked_uint8(patblt->bRop));
 	orderInfo->fieldFlags |= ORDER_FIELD_06;
-	update_write_color(s, patblt->backColor);
+	if (!update_write_color(s, patblt->backColor))
+		return FALSE;
 	orderInfo->fieldFlags |= ORDER_FIELD_07;
-	update_write_color(s, patblt->foreColor);
+	if (!update_write_color(s, patblt->foreColor))
+		return FALSE;
 	orderInfo->fieldFlags |= ORDER_FIELD_08;
 	orderInfo->fieldFlags |= ORDER_FIELD_09;
 	orderInfo->fieldFlags |= ORDER_FIELD_10;
 	orderInfo->fieldFlags |= ORDER_FIELD_11;
 	orderInfo->fieldFlags |= ORDER_FIELD_12;
-	update_write_brush(s, &patblt->brush, get_checked_uint8((orderInfo->fieldFlags >> 7) & 0x1F));
-	return TRUE;
+	return update_write_brush(s, &patblt->brush,
+	                          get_checked_uint8((orderInfo->fieldFlags >> 7) & 0x1F));
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_scrblt_order(const char* orderName, wStream* s, const ORDER_INFO* orderInfo,
                                      SCRBLT_ORDER* scrblt)
 {
@@ -1471,6 +1525,7 @@ BOOL update_write_scrblt_order(wStream* s, ORDER_INFO* orderInfo, const SCRBLT_O
 	orderInfo->fieldFlags |= ORDER_FIELD_07;
 	return (update_write_coord(s, scrblt->nYSrc));
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_opaque_rect_order(const char* orderName, wStream* s,
                                           const ORDER_INFO* orderInfo,
                                           OPAQUE_RECT_ORDER* opaque_rect)
@@ -1555,6 +1610,7 @@ BOOL update_write_opaque_rect_order(wStream* s, ORDER_INFO* orderInfo,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_draw_nine_grid_order(const char* orderName, wStream* s,
                                              const ORDER_INFO* orderInfo,
                                              DRAW_NINE_GRID_ORDER* draw_nine_grid)
@@ -1566,6 +1622,7 @@ static BOOL update_read_draw_nine_grid_order(const char* orderName, wStream* s,
 	        read_order_field_uint16(orderName, orderInfo, s, 5, &draw_nine_grid->bitmapId, FALSE));
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_multi_dstblt_order(const char* orderName, wStream* s,
                                            const ORDER_INFO* orderInfo,
                                            MULTI_DSTBLT_ORDER* multi_dstblt)
@@ -1598,6 +1655,7 @@ static BOOL update_read_multi_dstblt_order(const char* orderName, wStream* s,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_multi_patblt_order(const char* orderName, wStream* s,
                                            const ORDER_INFO* orderInfo,
                                            MULTI_PATBLT_ORDER* multi_patblt)
@@ -1642,6 +1700,7 @@ static BOOL update_read_multi_patblt_order(const char* orderName, wStream* s,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_multi_scrblt_order(const char* orderName, wStream* s,
                                            const ORDER_INFO* orderInfo,
                                            MULTI_SCRBLT_ORDER* multi_scrblt)
@@ -1681,6 +1740,7 @@ static BOOL update_read_multi_scrblt_order(const char* orderName, wStream* s,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_multi_opaque_rect_order(const char* orderName, wStream* s,
                                                 const ORDER_INFO* orderInfo,
                                                 MULTI_OPAQUE_RECT_ORDER* multi_opaque_rect)
@@ -1744,6 +1804,7 @@ static BOOL update_read_multi_opaque_rect_order(const char* orderName, wStream* 
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_multi_draw_nine_grid_order(const char* orderName, wStream* s,
                                                    const ORDER_INFO* orderInfo,
                                                    MULTI_DRAW_NINE_GRID_ORDER* multi_draw_nine_grid)
@@ -1782,6 +1843,7 @@ static BOOL update_read_multi_draw_nine_grid_order(const char* orderName, wStrea
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_line_to_order(const char* orderName, wStream* s,
                                       const ORDER_INFO* orderInfo, LINE_TO_ORDER* line_to)
 {
@@ -1825,7 +1887,8 @@ BOOL update_write_line_to_order(wStream* s, ORDER_INFO* orderInfo, const LINE_TO
 	if (!update_write_coord(s, line_to->nYEnd))
 		return FALSE;
 	orderInfo->fieldFlags |= ORDER_FIELD_06;
-	update_write_color(s, line_to->backColor);
+	if (!update_write_color(s, line_to->backColor))
+		return FALSE;
 	orderInfo->fieldFlags |= ORDER_FIELD_07;
 	Stream_Write_UINT8(s, get_checked_uint8(line_to->bRop2));
 	orderInfo->fieldFlags |= ORDER_FIELD_08;
@@ -1833,10 +1896,10 @@ BOOL update_write_line_to_order(wStream* s, ORDER_INFO* orderInfo, const LINE_TO
 	orderInfo->fieldFlags |= ORDER_FIELD_09;
 	Stream_Write_UINT8(s, get_checked_uint8(line_to->penWidth));
 	orderInfo->fieldFlags |= ORDER_FIELD_10;
-	update_write_color(s, line_to->penColor);
-	return TRUE;
+	return update_write_color(s, line_to->penColor);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_polyline_order(const char* orderName, wStream* s,
                                        const ORDER_INFO* orderInfo, POLYLINE_ORDER* polyline)
 {
@@ -1879,6 +1942,7 @@ static BOOL update_read_polyline_order(const char* orderName, wStream* s,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_memblt_order(const char* orderName, wStream* s, const ORDER_INFO* orderInfo,
                                      MEMBLT_ORDER* memblt)
 {
@@ -1940,6 +2004,7 @@ BOOL update_write_memblt_order(wStream* s, ORDER_INFO* orderInfo, const MEMBLT_O
 	Stream_Write_UINT16(s, get_checked_uint16(memblt->cacheIndex));
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_mem3blt_order(const char* orderName, wStream* s,
                                       const ORDER_INFO* orderInfo, MEM3BLT_ORDER* mem3blt)
 {
@@ -1964,6 +2029,7 @@ static BOOL update_read_mem3blt_order(const char* orderName, wStream* s,
 	mem3blt->bitmap = nullptr;
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_save_bitmap_order(const char* orderName, wStream* s,
                                           const ORDER_INFO* orderInfo,
                                           SAVE_BITMAP_ORDER* save_bitmap)
@@ -1976,6 +2042,7 @@ static BOOL update_read_save_bitmap_order(const char* orderName, wStream* s,
 	        read_order_field_coord(orderName, orderInfo, s, 5, &save_bitmap->nBottomRect, FALSE) &&
 	        read_order_field_byte(orderName, orderInfo, s, 6, &save_bitmap->operation, TRUE));
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_glyph_index_order(const char* orderName, wStream* s,
                                           const ORDER_INFO* orderInfo,
                                           GLYPH_INDEX_ORDER* glyph_index)
@@ -2089,6 +2156,7 @@ BOOL update_write_glyph_index_order(wStream* s, ORDER_INFO* orderInfo,
 	Stream_Write(s, glyph_index->data, glyph_index->cbData);
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_fast_index_order(const char* orderName, wStream* s,
                                          const ORDER_INFO* orderInfo, FAST_INDEX_ORDER* fast_index)
 {
@@ -2125,6 +2193,7 @@ static BOOL update_read_fast_index_order(const char* orderName, wStream* s,
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_fast_glyph_order(const char* orderName, wStream* s,
                                          const ORDER_INFO* orderInfo, FAST_GLYPH_ORDER* fastGlyph)
 {
@@ -2208,6 +2277,7 @@ static BOOL update_read_fast_glyph_order(const char* orderName, wStream* s,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_read_polygon_sc_order(const char* orderName, wStream* s,
                                          const ORDER_INFO* orderInfo, POLYGON_SC_ORDER* polygon_sc)
 {
@@ -2247,6 +2317,7 @@ static BOOL update_read_polygon_sc_order(const char* orderName, wStream* s,
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_polygon_cb_order(const char* orderName, wStream* s,
                                          const ORDER_INFO* orderInfo, POLYGON_CB_ORDER* polygon_cb)
 {
@@ -2297,6 +2368,7 @@ static BOOL update_read_polygon_cb_order(const char* orderName, wStream* s,
 	polygon_cb->bRop2 = (polygon_cb->bRop2 & 0x1F);
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_ellipse_sc_order(const char* orderName, wStream* s,
                                          const ORDER_INFO* orderInfo, ELLIPSE_SC_ORDER* ellipse_sc)
 {
@@ -2308,6 +2380,7 @@ static BOOL update_read_ellipse_sc_order(const char* orderName, wStream* s,
 	        read_order_field_byte(orderName, orderInfo, s, 6, &ellipse_sc->fillMode, TRUE) &&
 	        read_order_field_color(orderName, orderInfo, s, 7, &ellipse_sc->color, TRUE));
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_ellipse_cb_order(const char* orderName, wStream* s,
                                          const ORDER_INFO* orderInfo, ELLIPSE_CB_ORDER* ellipse_cb)
 {
@@ -2447,7 +2520,6 @@ BOOL update_write_cache_bitmap_order(wStream* s, const CACHE_BITMAP_ORDER* cache
 }
 
 WINPR_ATTR_MALLOC(free_cache_bitmap_v2_order, 2)
-WINPR_ATTR_NODISCARD
 static CACHE_BITMAP_V2_ORDER* update_read_cache_bitmap_v2_order(rdpUpdate* update, wStream* s,
                                                                 BOOL compressed, UINT16 flags)
 {
@@ -2811,7 +2883,6 @@ BOOL update_write_cache_bitmap_v3_order(wStream* s, CACHE_BITMAP_V3_ORDER* cache
 }
 
 WINPR_ATTR_MALLOC(free_cache_color_table_order, 2)
-WINPR_ATTR_NODISCARD
 static CACHE_COLOR_TABLE_ORDER* update_read_cache_color_table_order(rdpUpdate* update, wStream* s,
                                                                     WINPR_ATTR_UNUSED UINT16 flags)
 {
@@ -2839,7 +2910,10 @@ static CACHE_COLOR_TABLE_ORDER* update_read_cache_color_table_order(rdpUpdate* u
 	colorTable = (UINT32*)&cache_color_table->colorTable;
 
 	for (UINT32 i = 0; i < cache_color_table->numberColors; i++)
-		update_read_color_quad(s, &colorTable[i]);
+	{
+		if (!update_read_color_quad(s, &colorTable[i]))
+			goto fail;
+	}
 
 	return cache_color_table;
 fail:
@@ -2887,6 +2961,7 @@ BOOL update_write_cache_color_table_order(wStream* s,
 
 	return TRUE;
 }
+WINPR_ATTR_MALLOC(free_cache_glyph_order, 2)
 static CACHE_GLYPH_ORDER* update_read_cache_glyph_order(rdpUpdate* update, wStream* s, UINT16 flags)
 {
 	CACHE_GLYPH_ORDER* cache_glyph_order = calloc(1, sizeof(CACHE_GLYPH_ORDER));
@@ -2992,6 +3067,7 @@ BOOL update_write_cache_glyph_order(wStream* s, const CACHE_GLYPH_ORDER* cache_g
 	return TRUE;
 }
 
+WINPR_ATTR_MALLOC(free_cache_glyph_v2_order, 2)
 static CACHE_GLYPH_V2_ORDER* update_read_cache_glyph_v2_order(rdpUpdate* update, wStream* s,
                                                               UINT16 flags)
 {
@@ -3102,6 +3178,7 @@ BOOL update_write_cache_glyph_v2_order(wStream* s, const CACHE_GLYPH_V2_ORDER* c
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_decompress_brush(wStream* s, BYTE* output, size_t outSize, BYTE bpp)
 {
 	BYTE byte = 0;
@@ -3133,11 +3210,14 @@ static BOOL update_decompress_brush(wStream* s, BYTE* output, size_t outSize, BY
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_compress_brush(WINPR_ATTR_UNUSED wStream* s, WINPR_ATTR_UNUSED const BYTE* input,
                                   WINPR_ATTR_UNUSED BYTE bpp)
 {
 	return FALSE;
 }
+
+WINPR_ATTR_MALLOC(free_cache_brush_order, 1)
 static CACHE_BRUSH_ORDER* update_read_cache_brush_order(rdpUpdate* update, wStream* s,
                                                         WINPR_ATTR_UNUSED UINT16 flags)
 {
@@ -3301,6 +3381,7 @@ BOOL update_write_cache_brush_order(wStream* s, const CACHE_BRUSH_ORDER* cache_b
 	return TRUE;
 }
 /* Alternate Secondary Drawing Orders */
+WINPR_ATTR_NODISCARD
 static BOOL
 update_read_create_offscreen_bitmap_order(wStream* s,
                                           CREATE_OFFSCREEN_BITMAP_ORDER* create_offscreen_bitmap)
@@ -3408,6 +3489,8 @@ BOOL update_write_create_offscreen_bitmap_order(
 
 	return TRUE;
 }
+
+WINPR_ATTR_NODISCARD
 static BOOL update_read_switch_surface_order(wStream* s, SWITCH_SURFACE_ORDER* switch_surface)
 {
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 2))
@@ -3432,6 +3515,8 @@ BOOL update_write_switch_surface_order(wStream* s, const SWITCH_SURFACE_ORDER* s
 	Stream_Write_UINT16(s, (UINT16)switch_surface->bitmapId); /* bitmapId (2 bytes) */
 	return TRUE;
 }
+
+WINPR_ATTR_NODISCARD
 static BOOL
 update_read_create_nine_grid_bitmap_order(wStream* s,
                                           CREATE_NINE_GRID_BITMAP_ORDER* create_nine_grid_bitmap)
@@ -3456,9 +3541,9 @@ update_read_create_nine_grid_bitmap_order(wStream* s,
 	Stream_Read_UINT16(s, nineGridInfo->ulRightWidth);     /* ulRightWidth (2 bytes) */
 	Stream_Read_UINT16(s, nineGridInfo->ulTopHeight);      /* ulTopHeight (2 bytes) */
 	Stream_Read_UINT16(s, nineGridInfo->ulBottomHeight);   /* ulBottomHeight (2 bytes) */
-	update_read_colorref(s, &nineGridInfo->crTransparent); /* crTransparent (4 bytes) */
-	return TRUE;
+	return update_read_colorref(s, &nineGridInfo->crTransparent); /* crTransparent (4 bytes) */
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_frame_marker_order(wStream* s, FRAME_MARKER_ORDER* frame_marker)
 {
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 4))
@@ -3467,6 +3552,7 @@ static BOOL update_read_frame_marker_order(wStream* s, FRAME_MARKER_ORDER* frame
 	Stream_Read_UINT32(s, frame_marker->action); /* action (4 bytes) */
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_stream_bitmap_first_order(wStream* s,
                                                   STREAM_BITMAP_FIRST_ORDER* stream_bitmap_first)
 {
@@ -3501,10 +3587,10 @@ static BOOL update_read_stream_bitmap_first_order(wStream* s,
 		Stream_Read_UINT16(s, stream_bitmap_first->bitmapSize); /* bitmapSize (2 bytes) */
 	}
 
-	FIELD_SKIP_BUFFER16(
+	return FIELD_SKIP_BUFFER16(
 	    s, stream_bitmap_first->bitmapBlockSize); /* bitmapBlockSize(2 bytes) + bitmapBlock */
-	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_stream_bitmap_next_order(wStream* s,
                                                  STREAM_BITMAP_NEXT_ORDER* stream_bitmap_next)
 {
@@ -3513,10 +3599,10 @@ static BOOL update_read_stream_bitmap_next_order(wStream* s,
 
 	Stream_Read_UINT8(s, stream_bitmap_next->bitmapFlags); /* bitmapFlags (1 byte) */
 	Stream_Read_UINT16(s, stream_bitmap_next->bitmapType); /* bitmapType (2 bytes) */
-	FIELD_SKIP_BUFFER16(
+	return FIELD_SKIP_BUFFER16(
 	    s, stream_bitmap_next->bitmapBlockSize); /* bitmapBlockSize(2 bytes) + bitmapBlock */
-	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_draw_gdiplus_first_order(wStream* s,
                                                  DRAW_GDIPLUS_FIRST_ORDER* draw_gdiplus_first)
 {
@@ -3529,6 +3615,7 @@ static BOOL update_read_draw_gdiplus_first_order(wStream* s,
 	Stream_Read_UINT32(s, draw_gdiplus_first->cbTotalEmfSize); /* cbTotalEmfSize (4 bytes) */
 	return Stream_SafeSeek(s, draw_gdiplus_first->cbSize);     /* emfRecords */
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_draw_gdiplus_next_order(wStream* s,
                                                 DRAW_GDIPLUS_NEXT_ORDER* draw_gdiplus_next)
 {
@@ -3536,9 +3623,9 @@ static BOOL update_read_draw_gdiplus_next_order(wStream* s,
 		return FALSE;
 
 	Stream_Seek_UINT8(s);                              /* pad1Octet (1 byte) */
-	FIELD_SKIP_BUFFER16(s, draw_gdiplus_next->cbSize); /* cbSize(2 bytes) + emfRecords */
-	return TRUE;
+	return FIELD_SKIP_BUFFER16(s, draw_gdiplus_next->cbSize); /* cbSize(2 bytes) + emfRecords */
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_draw_gdiplus_end_order(wStream* s, DRAW_GDIPLUS_END_ORDER* draw_gdiplus_end)
 {
 	if (!Stream_CheckAndLogRequiredLength(TAG, s, 11))
@@ -3550,6 +3637,7 @@ static BOOL update_read_draw_gdiplus_end_order(wStream* s, DRAW_GDIPLUS_END_ORDE
 	Stream_Read_UINT32(s, draw_gdiplus_end->cbTotalEmfSize); /* cbTotalEmfSize (4 bytes) */
 	return Stream_SafeSeek(s, draw_gdiplus_end->cbSize);     /* emfRecords */
 }
+WINPR_ATTR_NODISCARD
 static BOOL
 update_read_draw_gdiplus_cache_first_order(wStream* s,
                                            DRAW_GDIPLUS_CACHE_FIRST_ORDER* draw_gdiplus_cache_first)
@@ -3564,6 +3652,7 @@ update_read_draw_gdiplus_cache_first_order(wStream* s,
 	Stream_Read_UINT32(s, draw_gdiplus_cache_first->cbTotalSize); /* cbTotalSize (4 bytes) */
 	return Stream_SafeSeek(s, draw_gdiplus_cache_first->cbSize);  /* emfRecords */
 }
+WINPR_ATTR_NODISCARD
 static BOOL
 update_read_draw_gdiplus_cache_next_order(wStream* s,
                                           DRAW_GDIPLUS_CACHE_NEXT_ORDER* draw_gdiplus_cache_next)
@@ -3574,9 +3663,10 @@ update_read_draw_gdiplus_cache_next_order(wStream* s,
 	Stream_Read_UINT8(s, draw_gdiplus_cache_next->flags);       /* flags (1 byte) */
 	Stream_Read_UINT16(s, draw_gdiplus_cache_next->cacheType);  /* cacheType (2 bytes) */
 	Stream_Read_UINT16(s, draw_gdiplus_cache_next->cacheIndex); /* cacheIndex (2 bytes) */
-	FIELD_SKIP_BUFFER16(s, draw_gdiplus_cache_next->cbSize);    /* cbSize(2 bytes) + emfRecords */
-	return TRUE;
+	return FIELD_SKIP_BUFFER16(s,
+	                           draw_gdiplus_cache_next->cbSize); /* cbSize(2 bytes) + emfRecords */
 }
+WINPR_ATTR_NODISCARD
 static BOOL
 update_read_draw_gdiplus_cache_end_order(wStream* s,
                                          DRAW_GDIPLUS_CACHE_END_ORDER* draw_gdiplus_cache_end)
@@ -3591,6 +3681,7 @@ update_read_draw_gdiplus_cache_end_order(wStream* s,
 	Stream_Read_UINT32(s, draw_gdiplus_cache_end->cbTotalSize); /* cbTotalSize (4 bytes) */
 	return Stream_SafeSeek(s, draw_gdiplus_cache_end->cbSize);  /* emfRecords */
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_field_flags(wStream* s, UINT32* fieldFlags, BYTE flags, BYTE fieldBytes)
 {
 	if (flags & ORDER_ZERO_FIELD_BYTE_BIT0)
@@ -3650,6 +3741,7 @@ BOOL update_write_field_flags(wStream* s, UINT32 fieldFlags, WINPR_ATTR_UNUSED B
 
 	return TRUE;
 }
+WINPR_ATTR_NODISCARD
 static BOOL update_read_bounds(wStream* s, rdpBounds* bounds)
 {
 	BYTE flags = 0;
@@ -3764,6 +3856,7 @@ BOOL update_write_bounds(wStream* s, const ORDER_INFO* orderInfo)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL read_primary_order(wLog* log, const char* orderName, wStream* s,
                                const ORDER_INFO* orderInfo, rdpPrimaryUpdate* primary_pub)
 {
@@ -3882,6 +3975,7 @@ static BOOL read_primary_order(wLog* log, const char* orderName, wStream* s,
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_recv_primary_order(rdpUpdate* update, wStream* s, BYTE flags)
 {
 	BYTE field = 0;
@@ -4164,6 +4258,7 @@ static BOOL update_recv_primary_order(rdpUpdate* update, wStream* s, BYTE flags)
 	return rc;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_recv_secondary_order(rdpUpdate* update, wStream* s, WINPR_ATTR_UNUSED BYTE flags)
 {
 	BOOL rc = FALSE;
@@ -4361,6 +4456,7 @@ static BOOL update_recv_secondary_order(rdpUpdate* update, wStream* s, WINPR_ATT
 	return rc;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL read_altsec_order(wLog* log, wStream* s, BYTE orderType, rdpAltSecUpdate* altsec_pub)
 {
 	BOOL rc = FALSE;
@@ -4441,6 +4537,7 @@ static BOOL read_altsec_order(wLog* log, wStream* s, BYTE orderType, rdpAltSecUp
 	return rc;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL update_recv_altsec_order(rdpUpdate* update, wStream* s, BYTE flags)
 {
 	BYTE orderType = flags >> 2; /* orderType is in higher 6 bits of flags field */

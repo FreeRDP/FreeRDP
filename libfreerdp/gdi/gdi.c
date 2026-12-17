@@ -650,6 +650,9 @@ static BOOL gdi_patblt(rdpContext* context, PATBLT_ORDER* patblt)
 
 			if (brush->bpp > 1)
 			{
+				if (!brush->data || (brush->data == brush->p8x8))
+					goto out_error;
+
 				UINT32 bpp = brush->bpp;
 
 				if ((bpp == 16) &&
@@ -952,6 +955,13 @@ static BOOL gdi_mem3blt(rdpContext* context, MEM3BLT_ORDER* mem3blt)
 
 			if (brush->bpp > 1)
 			{
+				if (!brush->data || (brush->data == brush->p8x8))
+				{
+					ret = FALSE;
+					winpr_aligned_free(data);
+					goto out_fail;
+				}
+
 				UINT32 bpp = brush->bpp;
 
 				const UINT32 ColorDepth =
