@@ -283,6 +283,9 @@ static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const
 					case SDL_EVENT_USER_WINDOW_FIT:
 						sdl->fitPendingWindows();
 						break;
+					case SDL_EVENT_USER_FLOATBAR:
+						sdl->updateFloatbar(static_cast<SDL_TimerID>(windowEvent.user.code));
+						break;
 					case SDL_EVENT_USER_CREATE_WINDOWS:
 					{
 						auto ctx = static_cast<SdlContext*>(windowEvent.user.data1);
