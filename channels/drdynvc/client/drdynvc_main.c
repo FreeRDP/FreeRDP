@@ -2501,6 +2501,13 @@ static UINT drdynvc_order_recv(drdynvcPlugin* drdynvc, wStream* s, UINT32 Thread
 			return drdynvc_process_close_request(drdynvc, Sp, cbChId, s, tunnelType);
 
 		case SOFT_SYNC_REQUEST_PDU:
+			/* Only valid once both ends advertised SOFTSYNC_TCP_TO_UDP */
+			if (!drdynvc_soft_sync_negotiated(drdynvc))
+			{
+				WLog_Print(drdynvc->log, WLOG_WARN, "%s was not negotiated, ignoring",
+				           drdynvc_get_packet_type(Cmd));
+				return CHANNEL_RC_OK;
+			}
 			return drdynvc_process_soft_sync_request(drdynvc, s);
 
 		case SOFT_SYNC_RESPONSE_PDU:

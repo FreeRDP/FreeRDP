@@ -149,6 +149,11 @@ BOOL cliprdr_read_filedescriptor(wStream* s, FILEDESCRIPTORW* descriptor)
 	if (!Stream_Read_UTF16_String(s, descriptor->cFileName,
 	                              ARRAYSIZE(descriptor->cFileName))) /* cFileName (520 bytes) */
 		return FALSE;
+
+	/* [MS-RDPECLIP] 2.2.5.2.3.1 must be \0 terminated */
+	if (_wcsnlen(descriptor->cFileName, ARRAYSIZE(descriptor->cFileName)) ==
+	    ARRAYSIZE(descriptor->cFileName))
+		return FALSE;
 	if (freerdp_path_contains_dotdot(descriptor->cFileName, ARRAYSIZE(descriptor->cFileName)))
 		return FALSE;
 	return TRUE;
@@ -159,6 +164,11 @@ BOOL cliprdr_write_filedescriptor(wStream* s, const FILEDESCRIPTORW* descriptor)
 	WINPR_ASSERT(descriptor);
 
 	if (!Stream_EnsureRemainingCapacity(s, sizeof(FILEDESCRIPTORW)))
+		return FALSE;
+
+	/* [MS-RDPECLIP] 2.2.5.2.3.1 must be \0 terminated */
+	if (_wcsnlen(descriptor->cFileName, ARRAYSIZE(descriptor->cFileName)) ==
+	    ARRAYSIZE(descriptor->cFileName))
 		return FALSE;
 
 	Stream_Write_UINT32(s, descriptor->dwFlags); /* flags (4 bytes) */

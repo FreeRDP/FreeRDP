@@ -23,6 +23,7 @@
 
 #include <openssl/objects.h>
 #include <openssl/bn.h>
+#include <openssl/rsa.h>
 
 #include <freerdp/config.h>
 
@@ -65,6 +66,15 @@ static SSIZE_T crypto_rsa_common(const BYTE* input, size_t length, UINT32 key_le
 	if (key_length >= INT_MAX / 2 - exponent_size)
 		return -1;
 
+	/* BN_mod_exp is used directly, so apply the limit OpenSSL enforces for its own RSA operations
+	 */
+	if (key_length > OPENSSL_RSA_MAX_MODULUS_BITS / 8)
+	{
+		WLog_ERR(TAG, "RSA modulus of %" PRIu32 " bytes exceeds limit of %d bits", key_length,
+		         OPENSSL_RSA_MAX_MODULUS_BITS);
+		return -1;
+	}
+
 	bufferSize = 2ULL * key_length + exponent_size;
 	if (length > bufferSize)
 		bufferSize = length;
@@ -105,6 +115,8 @@ static SSIZE_T crypto_rsa_common(const BYTE* input, size_t length, UINT32 key_le
 		goto fail;
 	if (!BN_bin2bn(input_reverse, (int)length, x))
 		goto fail;
+
+	BN_set_flags(exp, BN_FLG_CONSTTIME);
 	if (BN_mod_exp(y, x, exp, mod, ctx) != 1)
 		goto fail;
 	{
@@ -128,10 +140,10 @@ static SSIZE_T crypto_rsa_common(const BYTE* input, size_t length, UINT32 key_le
 fail:
 	BN_free(y);
 	BN_clear_free(x);
-	BN_free(exp);
+	BN_clear_free(exp);
 	BN_free(mod);
 	BN_CTX_free(ctx);
-	free(input_reverse);
+	winpr_znfree(input_reverse, bufferSize);
 	return output_length;
 }
 

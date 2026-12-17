@@ -566,6 +566,16 @@ BOOL xf_keyboard_action_script_init(xfContext* xfc)
 	WINPR_ASSERT(xfc);
 
 	xf_keyboard_action_script_free(xfc);
+
+	char* val = getConfigOption(TRUE, "isActionScriptAllowed");
+
+	/* We default to enabled if there is no global config file. */
+	xfc->isActionScriptAllowed = !val || (_stricmp(val, "true") == 0);
+	free(val);
+
+	if (!xfc->isActionScriptAllowed)
+		return TRUE;
+
 	xfc->keyCombinations = ArrayList_New(TRUE);
 
 	if (!xfc->keyCombinations)

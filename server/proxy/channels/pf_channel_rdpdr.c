@@ -485,7 +485,9 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 	Stream_Read_UINT32(s, codePage);
 	WINPR_UNUSED(codePage); /* Field is ignored */
 	Stream_Read_UINT32(s, rdpdr->common.computerNameLen);
-	if (!Stream_CheckAndLogRequiredLengthSrv(rdpdr->log, s, rdpdr->common.computerNameLen))
+	const UINT32 len = rdpdr->common.computerNameLen;
+
+	if (!Stream_CheckAndLogRequiredLengthSrv(rdpdr->log, s, len))
 	{
 		SERVER_RX_LOG(
 		    rdpdr->log, WLOG_WARN, "[%s | %s]: missing data, got %" PRIuz ", expected %" PRIu32,
@@ -493,7 +495,9 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 		    Stream_GetRemainingLength(s), rdpdr->common.computerNameLen);
 		goto fail;
 	}
-	void* tmp = realloc(rdpdr->common.computerName.v, rdpdr->common.computerNameLen);
+	/* The name may be empty, but realloc(ptr, 0) frees ptr and may return nullptr.
+	 * Always allocate at least one byte, so nullptr only ever means out of memory. */
+	void* tmp = realloc(rdpdr->common.computerName.v, MAX(len, 1ull));
 	if (!tmp)
 	{
 		rc = CHANNEL_RC_NO_MEMORY;
@@ -501,9 +505,7 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 	}
 	rdpdr->common.computerName.v = tmp;
 
-	Stream_Read(s, rdpdr->common.computerName.v, rdpdr->common.computerNameLen);
-
-	UINT32 len = rdpdr->common.computerNameLen;
+	Stream_Read(s, rdpdr->common.computerName.v, len);
 
 	/* pc->computerName* is read by the proxy client thread, which does not share
 	 * rdpdr->common.lock with us. The lock of pc->interceptContextMap is common to both. */
@@ -511,7 +513,7 @@ static UINT rdpdr_process_client_name_request(pf_channel_server_context* rdpdr, 
 	if (!pc)
 		goto fail;
 	HashTable_Lock(pc->interceptContextMap);
-	tmp = realloc(pc->computerName.v, len);
+	tmp = realloc(pc->computerName.v, MAX(len, 1ull));
 	if (!tmp)
 	{
 		HashTable_Unlock(pc->interceptContextMap);
@@ -544,7 +546,9 @@ static UINT rdpdr_send_client_name_request(pClientContext* pc, pf_channel_client
 	HashTable_Lock(pc->interceptContextMap);
 	EnterCriticalSection(&rdpdr->common.lock);
 	{
-		void* tmp = realloc(rdpdr->common.computerName.v, pc->computerNameLen);
+		/* pc->computerNameLen is 0 for an empty name and until the client has sent one,
+		 * never realloc to a size of 0 (see rdpdr_process_client_name_request) */
+		void* tmp = realloc(rdpdr->common.computerName.v, pc->computerNameLen + 1ull);
 		if (!tmp)
 		{
 			HashTable_Unlock(pc->interceptContextMap);
@@ -554,7 +558,8 @@ static UINT rdpdr_send_client_name_request(pClientContext* pc, pf_channel_client
 		rdpdr->common.computerName.v = tmp;
 		rdpdr->common.computerNameLen = pc->computerNameLen;
 		rdpdr->common.computerNameUnicode = pc->computerNameUnicode;
-		memcpy(rdpdr->common.computerName.v, pc->computerName.v, pc->computerNameLen);
+		if (pc->computerNameLen > 0)
+			memcpy(rdpdr->common.computerName.v, pc->computerName.v, pc->computerNameLen);
 	}
 	HashTable_Unlock(pc->interceptContextMap);
 	wStream* s = rdpdr_client_get_send_buffer(rdpdr, RDPDR_CTYP_CORE, PAKID_CORE_CLIENT_NAME,

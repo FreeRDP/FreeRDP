@@ -26,7 +26,10 @@ static BOOL test_server(const uint8_t* Data, size_t Size)
 		rdpFastPath* fastpath = rdp->fastpath;
 		WINPR_ASSERT(fastpath);
 
+		/* fast-path updates are dropped until the end of finalization */
+		rdp->state = CONNECTION_STATE_ACTIVE;
 		fastpath_recv_updates(fastpath, s);
+		rdp->state = CONNECTION_STATE_INITIAL;
 		fastpath_recv_inputs(fastpath, s);
 
 		UINT16 length = 0;

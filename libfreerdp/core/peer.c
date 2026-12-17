@@ -472,6 +472,16 @@ static state_run_t peer_recv_tpkt_pdu(freerdp_peer* client, wStream* s)
 	if (!rdp_handle_optional_rdp_decryption(rdp, s, &length, &securityFlags))
 		return STATE_RUN_FAILED;
 
+	const BOOL isMessageChannel =
+	    (rdp->mcs->messageChannelId > 0) && (channelId == rdp->mcs->messageChannelId);
+
+	/* licensing (handled above) and message channel PDUs may be sent unencrypted */
+	if (rdp->do_crypt && !isMessageChannel && !(securityFlags & SEC_ENCRYPT))
+	{
+		WLog_ERR(TAG, "client sent an unencrypted PDU although encryption was negotiated");
+		return STATE_RUN_FAILED;
+	}
+
 	if (channelId == MCS_GLOBAL_CHANNEL_ID)
 	{
 		char buffer[256] = WINPR_C_ARRAY_INIT;
@@ -511,7 +521,7 @@ static state_run_t peer_recv_tpkt_pdu(freerdp_peer* client, wStream* s)
 				return STATE_RUN_FAILED;
 		}
 	}
-	else if ((rdp->mcs->messageChannelId > 0) && (channelId == rdp->mcs->messageChannelId))
+	else if (isMessageChannel)
 	{
 		if (!settings->UseRdpSecurityLayer)
 		{
@@ -849,7 +859,9 @@ static state_run_t peer_recv_callback_internal(WINPR_ATTR_UNUSED rdpTransport* t
 				settings->RdpSecurity = (SelectedProtocol == PROTOCOL_RDP) != 0;
 
 				client->authenticated = FALSE;
-				if (SelectedProtocol & PROTOCOL_HYBRID)
+				/* HYBRID_EX is NLA as well, but only has an identity if NLA did run here */
+				if ((SelectedProtocol & PROTOCOL_HYBRID) ||
+				    ((SelectedProtocol & PROTOCOL_HYBRID_EX) && nego_get_identity(rdp->nego)))
 				{
 					SEC_WINNT_AUTH_IDENTITY_INFO* identity =
 					    (SEC_WINNT_AUTH_IDENTITY_INFO*)nego_get_identity(rdp->nego);

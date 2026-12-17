@@ -70,6 +70,14 @@ struct s_rdpdr_server_private
 	wListDictionary* IrpList;
 	LONG NextCompletionId; /* see rdpdr_server_next_completion_id() */
 
+	/* The request the channel thread is completing: its IRP is no longer in IrpList, but its
+	 * CallbackData is still used. See rdpdr_server_discard_request() */
+	CRITICAL_SECTION IrpLock;
+	uintptr_t CompletingKey; /* IrpList key of that request, 0 if there is none */
+	DWORD CompletingThreadId;
+	BOOL DiscardWaiting;      /* a discard waits for IrpCompletedEvent */
+	HANDLE IrpCompletedEvent; /* set when the completion of a request is done */
+
 	wHashTable* devicelist;
 	size_t deviceDataSize; /* sum of DeviceDataLength of all devices in devicelist */
 	wLog* log;
@@ -340,6 +348,48 @@ static RDPDR_IRP* rdpdr_server_dequeue_irp(RdpdrServerContext* context, UINT32 c
 	const uintptr_t key = completionId + 1ull;
 	RDPDR_IRP* irp = (RDPDR_IRP*)ListDictionary_Take(priv->IrpList, (void*)key);
 	return irp;
+}
+
+/* Take an IRP out of the IRP list to complete it.
+ *
+ * The IRP is no longer in the IRP list then, but its CallbackData is used until its
+ * callback has returned. Remember the request until rdpdr_server_end_irp_completion(),
+ * so that rdpdr_server_discard_request() does not miss it. */
+WINPR_ATTR_MALLOC(rdpdr_server_irp_free, 1)
+static RDPDR_IRP* rdpdr_server_begin_irp_completion(RdpdrServerContext* context,
+                                                    UINT32 completionId)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->priv);
+
+	RdpdrServerPrivate* priv = context->priv;
+
+	EnterCriticalSection(&priv->IrpLock);
+	RDPDR_IRP* irp = rdpdr_server_dequeue_irp(context, completionId);
+	if (irp)
+	{
+		priv->CompletingKey = completionId + 1ull;
+		priv->CompletingThreadId = GetCurrentThreadId();
+	}
+	LeaveCriticalSection(&priv->IrpLock);
+	return irp;
+}
+
+static void rdpdr_server_end_irp_completion(RdpdrServerContext* context)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->priv);
+
+	RdpdrServerPrivate* priv = context->priv;
+
+	EnterCriticalSection(&priv->IrpLock);
+	priv->CompletingKey = 0;
+	if (priv->DiscardWaiting)
+	{
+		priv->DiscardWaiting = FALSE;
+		(void)SetEvent(priv->IrpCompletedEvent);
+	}
+	LeaveCriticalSection(&priv->IrpLock);
 }
 
 WINPR_ATTR_NODISCARD
@@ -1939,7 +1989,7 @@ static UINT rdpdr_server_receive_device_io_completion(RdpdrServerContext* contex
 	WLog_Print(priv->log, WLOG_DEBUG,
 	           "deviceId=%" PRIu32 ", completionId=0x%" PRIx32 ", ioStatus=0x%" PRIx32 "", deviceId,
 	           completionId, ioStatus);
-	RDPDR_IRP* irp = rdpdr_server_dequeue_irp(context, completionId);
+	RDPDR_IRP* irp = rdpdr_server_begin_irp_completion(context, completionId);
 
 	if (!irp)
 	{
@@ -1948,13 +1998,14 @@ static UINT rdpdr_server_receive_device_io_completion(RdpdrServerContext* contex
 		return ERROR_INVALID_DATA;
 	}
 
+	UINT error = ERROR_INVALID_DATA;
 	if (!rdpdr_get_device_by_id(priv, deviceId))
 	{
 		WLog_Print(priv->log, WLOG_ERROR,
 		           "IRP completionId=0x%" PRIx32 " for unannounced deviceId=0x%" PRIx32,
 		           completionId, deviceId);
 		rdpdr_server_irp_free(irp);
-		return ERROR_INVALID_DATA;
+		goto out;
 	}
 
 	if (deviceId != irp->DeviceId)
@@ -1963,16 +2014,18 @@ static UINT rdpdr_server_receive_device_io_completion(RdpdrServerContext* contex
 		           "IRP completionId=0x%" PRIx32 " expected deviceId=0x%" PRIx32 ", got 0x%" PRIx32,
 		           completionId, irp->DeviceId, deviceId);
 		rdpdr_server_irp_free(irp);
-		return ERROR_INVALID_DATA;
+		goto out;
 	}
 
 	/* Invoke the callback. */
-	UINT error = CHANNEL_RC_OK;
+	error = CHANNEL_RC_OK;
 	if (irp->Callback)
 	{
 		error = (*irp->Callback)(context, s, irp, deviceId, completionId, ioStatus);
 	}
 
+out:
+	rdpdr_server_end_irp_completion(context);
 	return error;
 }
 
@@ -2543,9 +2596,13 @@ static UINT rdpdr_server_read_file_directory_information(wLog* log, wStream* s,
 #if defined(__MINGW32__) || defined(WITH_WCHAR_FILE_DIRECTORY_INFORMATION)
 	if (Stream_Read_UTF16_String(s, fdi->FileName, fileNameLength / sizeof(WCHAR)))
 		return ERROR_INVALID_DATA;
+	if (_wcsnlen(fdi->FileName, ARRAYSIZE(fdi->FileName)) == ARRAYSIZE(fdi->FileName))
+		return ERROR_INVALID_DATA;
 #else
 	if (Stream_Read_UTF16_String_As_UTF8_Buffer(s, fileNameLength / sizeof(WCHAR), fdi->FileName,
 	                                            ARRAYSIZE(fdi->FileName)) < 0)
+		return ERROR_INVALID_DATA;
+	if (strnlen(fdi->FileName, ARRAYSIZE(fdi->FileName)) == ARRAYSIZE(fdi->FileName))
 		return ERROR_INVALID_DATA;
 #endif
 	return CHANNEL_RC_OK;
@@ -4307,6 +4364,9 @@ static void rdpdr_server_private_free(RdpdrServerPrivate* ctx)
 	if (!ctx)
 		return;
 	ListDictionary_Free(ctx->IrpList);
+	if (ctx->IrpCompletedEvent)
+		(void)CloseHandle(ctx->IrpCompletedEvent);
+	DeleteCriticalSection(&ctx->IrpLock);
 	HashTable_Free(ctx->devicelist);
 	free(ctx->ClientComputerName);
 	free(ctx);
@@ -4321,6 +4381,7 @@ static RdpdrServerPrivate* rdpdr_server_private_new(void)
 	if (!priv)
 		goto fail;
 
+	InitializeCriticalSection(&priv->IrpLock);
 	priv->log = WLog_Get(TAG);
 	priv->VersionMajor = RDPDR_VERSION_MAJOR;
 	priv->VersionMinor = RDPDR_VERSION_MINOR_RDP6X;
@@ -4335,6 +4396,10 @@ static RdpdrServerPrivate* rdpdr_server_private_new(void)
 		goto fail;
 
 	ListDictionary_ValueObject(priv->IrpList)->fnObjectFree = rdpdr_server_list_free;
+
+	priv->IrpCompletedEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+	if (!priv->IrpCompletedEvent)
+		goto fail;
 
 	priv->devicelist = HashTable_New(FALSE);
 	if (!priv->devicelist)
@@ -6262,5 +6327,28 @@ void rdpdr_server_discard_request(RdpdrServerContext* context, UINT32 completion
 
 	RdpdrServerPrivate* priv = context->priv;
 	const uintptr_t key = completionId + 1ull;
-	ListDictionary_Remove(priv->IrpList, (void*)key);
+
+	while (1)
+	{
+		/* The channel thread takes an IRP out of the IRP list before it calls its completion
+		 * callback. If it did that for this request, wait until the callback has returned:
+		 * the caller may release the callbackData of the request after this function.
+		 * A completion callback that discards its own request must not wait for itself. */
+		EnterCriticalSection(&priv->IrpLock);
+		const BOOL completing =
+		    (priv->CompletingKey == key) && (priv->CompletingThreadId != GetCurrentThreadId());
+		if (completing)
+		{
+			priv->DiscardWaiting = TRUE;
+			(void)ResetEvent(priv->IrpCompletedEvent);
+		}
+		else
+			ListDictionary_Remove(priv->IrpList, (void*)key);
+		LeaveCriticalSection(&priv->IrpLock);
+
+		if (!completing)
+			break;
+
+		(void)WaitForSingleObject(priv->IrpCompletedEvent, INFINITE);
+	}
 }

@@ -138,6 +138,13 @@ static BOOL pf_server_get_target_info(rdpContext* context, rdpSettings* settings
 	                           &ev))
 		return FALSE;
 
+	/* a configured level raises the default for all targets, only a fixed target may lower it */
+	if (config->TargetTlsSecLevel > freerdp_settings_get_uint32(settings, FreeRDP_TlsSecLevel))
+	{
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_TlsSecLevel, config->TargetTlsSecLevel))
+			return FALSE;
+	}
+
 	switch (ev.fetch_method)
 	{
 		case PROXY_FETCH_TARGET_METHOD_DEFAULT:
@@ -685,9 +692,7 @@ static DWORD WINAPI pf_server_handle_peer(LPVOID arg)
 	proxyServer* server = (proxyServer*)client->ContextExtra;
 	WINPR_ASSERT(server);
 
-	ArrayList_Lock(server->peer_list);
 	size_t count = ArrayList_Count(server->peer_list);
-	ArrayList_Unlock(server->peer_list);
 
 	proxyData* pdata = proxy_data_new();
 	if (!pdata)
@@ -825,8 +830,6 @@ fail:
 	/* Abort the client. */
 	proxy_data_abort_connect(pdata);
 
-	(void)pf_modules_run_hook(pdata->module, HOOK_TYPE_SERVER_SESSION_END, pdata, client);
-
 	PROXY_LOG_INFO(TAG, ps, "freeing server's channels");
 
 	WINPR_ASSERT(client->Close);
@@ -834,6 +837,13 @@ fail:
 
 	WINPR_ASSERT(client->Disconnect);
 	client->Disconnect(client);
+
+	/* The client thread runs module hooks and filters until it exits. Only then may the modules
+	 * free their session data. */
+	if (pdata->client_thread)
+		(void)WaitForSingleObject(pdata->client_thread, INFINITE);
+
+	(void)pf_modules_run_hook(pdata->module, HOOK_TYPE_SERVER_SESSION_END, pdata, client);
 
 out_free_peer:
 	PROXY_LOG_INFO(TAG, ps, "freeing proxy data");
@@ -895,9 +905,7 @@ static BOOL pf_server_start_peer(freerdp_peer* client)
 	}
 
 	args->thread = hThread;
-	ArrayList_Lock(server->peer_list);
 	const BOOL appended = ArrayList_Append(server->peer_list, hThread);
-	ArrayList_Unlock(server->peer_list);
 	if (!appended)
 	{
 		(void)CloseHandle(hThread);
@@ -1097,7 +1105,7 @@ proxyServer* pf_server_new(const proxyConfig* config)
 	if (!server->listener)
 		goto out;
 
-	server->peer_list = ArrayList_New(FALSE);
+	server->peer_list = ArrayList_New(TRUE);
 	if (!server->peer_list)
 		goto out;
 

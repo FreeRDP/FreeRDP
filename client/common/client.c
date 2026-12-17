@@ -2028,7 +2028,8 @@ void freerdp_client_OnChannelConnectedEventHandler(void* context,
 #if defined(CHANNEL_RDPGFX_CLIENT)
 	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
 	{
-		gdi_graphics_pipeline_init(cctx->context.gdi, (RdpgfxClientContext*)e->pInterface);
+		if (!gdi_graphics_pipeline_init(cctx->context.gdi, (RdpgfxClientContext*)e->pInterface))
+			WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
 	}
 #endif
 #if defined(CHANNEL_GEOMETRY_CLIENT)

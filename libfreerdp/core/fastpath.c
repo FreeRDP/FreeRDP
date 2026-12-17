@@ -459,6 +459,12 @@ static int fastpath_recv_update(rdpFastPath* fastpath, BYTE updateCode, wStream*
 	rdpPointerUpdate* pointer = update->pointer;
 	WINPR_ASSERT(pointer);
 
+	/* [MS-RDPBCGR] 1.3.1.1 Connection Sequence: the server can send graphics upon receipt of the
+	 * Font List PDU, so accept updates while only the Font Map PDU is missing.
+	 * Checked here to keep bulk decompression and reassembly in step with the server. */
+	if (!rdp_has_reached_state(fastpath->rdp, CONNECTION_STATE_FINALIZATION_CLIENT_FONT_MAP))
+		return 0;
+
 #ifdef WITH_DEBUG_RDP
 	DEBUG_RDP(fastpath->rdp, "recv Fast-Path %s Update (0x%02" PRIX8 "), length:%" PRIuz "",
 	          fastpath_update_to_string(updateCode), updateCode, Stream_GetRemainingLength(s));
@@ -1603,6 +1609,14 @@ BOOL fastpath_decrypt(rdpFastPath* fastpath, wStream* s, UINT16* length)
 
 		if (!rdp_decrypt(fastpath->rdp, s, length, flags))
 			return FALSE;
+	}
+	else if (fastpath->rdp->do_crypt &&
+	         freerdp_settings_get_bool(fastpath->rdp->settings, FreeRDP_ServerMode))
+	{
+		/* With encryption level low only the server may send unencrypted, never the client */
+		WLog_Print(fastpath->log, WLOG_ERROR,
+		           "client sent unencrypted FastPath input although encryption was negotiated");
+		return FALSE;
 	}
 
 	return TRUE;

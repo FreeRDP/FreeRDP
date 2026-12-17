@@ -120,6 +120,12 @@ pServerStaticChannelContext* StaticChannelContext_new(pServerContext* ps, const 
 		ret->channelMode = PF_UTILS_CHANNEL_INTERCEPT;
 	else
 		ret->channelMode = pf_utils_get_channel_mode(ps->pdata->config, name);
+
+	/* only intercept channels that are forwarded, the others must not be parsed */
+	if ((ret->channelMode == PF_UTILS_CHANNEL_INTERCEPT) &&
+	    !pf_config_static_channel_allowed(ps->pdata->config, name))
+		ret->channelMode = PF_UTILS_CHANNEL_BLOCK;
+
 	return ret;
 }
 

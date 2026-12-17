@@ -61,7 +61,8 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
 	{
 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 		{
-			gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface);
+			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
+				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
 		}
 		else
 		{

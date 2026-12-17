@@ -197,10 +197,11 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ndr_read_ex(wLog* log, wStream* s, BY
 
 	len *= elementSize;
 
-	/* Ensure proper '\0' termination for all kinds of unicode strings
-	 * as we do not know if the data from the wire contains one.
+	/* Ensure proper '\0\0' termination for all kinds of unicode strings
+	 * as we do not know if the data from the wire contains one. Make it double '\0' to also
+	 * properly terminate multisz strings
 	 */
-	r = calloc(len + sizeof(WCHAR), sizeof(CHAR));
+	r = calloc(len + 2ull * sizeof(WCHAR), sizeof(CHAR));
 	if (!r)
 		return SCARD_E_NO_MEMORY;
 	Stream_Read(s, r, len);
@@ -3917,10 +3918,10 @@ LONG smartcard_unpack_locate_cards_a_call(wStream* s, LocateCardsA_Call* call)
 		return STATUS_BUFFER_TOO_SMALL;
 
 	const UINT32 cBytes = Stream_Get_UINT32(s);
-	if (call->cBytes > 65536)
+	if (cBytes > 65536)
 	{
 		WLog_Print(log, WLOG_ERROR, "2.2.2.9 LocateCardsA_Call cBytes(%" PRIu32 ") > 65536",
-		           call->cBytes);
+		           cBytes);
 		return SCARD_E_INVALID_PARAMETER;
 	}
 
@@ -3979,10 +3980,10 @@ LONG smartcard_unpack_locate_cards_w_call(wStream* s, LocateCardsW_Call* call)
 		return STATUS_BUFFER_TOO_SMALL;
 
 	const UINT32 cBytes = Stream_Get_UINT32(s);
-	if (call->cBytes > 65536)
+	if (cBytes > 65536)
 	{
 		WLog_Print(log, WLOG_ERROR, "2.2.2.10 LocateCardsW_Call cBytes(%" PRIu32 ") > 65536",
-		           call->cBytes);
+		           cBytes);
 		return SCARD_E_INVALID_PARAMETER;
 	}
 

@@ -40,7 +40,7 @@ typedef enum
 {
 	CHANNEL_OPENSTATE_WAITING_OPEN_STATUS, /*!< dynamic channel waiting for create response */
 	CHANNEL_OPENSTATE_OPENED,              /*!< opened */
-	CHANNEL_OPENSTATE_CLOSED               /*!< dynamic channel has been opened then closed */
+	CHANNEL_OPENSTATE_CLOSED               /*!< closed or refused, the channel id may be reused */
 } PfDynChannelOpenStatus;
 
 typedef struct p_server_dynamic_channel_context pServerDynamicChannelContext;
@@ -382,7 +382,11 @@ static PfChannelResult DynvcTrackerHandleClose(ChannelStateTracker* tracker,
 		                openstatus2str(dynChannel->openStatus),
 		                openstatus2str(CHANNEL_OPENSTATE_OPENED));
 	}
-	dynChannel->openStatus = CHANNEL_OPENSTATE_CLOSED;
+	else
+	{
+		/* only the create response ends CHANNEL_OPENSTATE_WAITING_OPEN_STATUS */
+		dynChannel->openStatus = CHANNEL_OPENSTATE_CLOSED;
+	}
 	return channelTracker_flushCurrent(tracker, firstPacket, lastPacket, !isBackData);
 }
 
@@ -427,6 +431,15 @@ static PfChannelResult DynvcTrackerHandleCreateBack(ChannelStateTracker* tracker
 
 	if (dynChannel)
 	{
+		/* until closed or refused, the registered name and mode are those of the client channel */
+		if (dynChannel->openStatus != CHANNEL_OPENSTATE_CLOSED)
+		{
+			DynvcTrackerLog(dynChannelContext->log, WLOG_WARN, dynChannel, cmd, isBackData,
+			                "channel id is in use (%s), dropping create request for %s",
+			                openstatus2str(dynChannel->openStatus), name);
+			return PF_CHANNEL_RESULT_DROP;
+		}
+
 		DynvcTrackerLog(dynChannelContext->log, WLOG_WARN, dynChannel, cmd, isBackData,
 		                "Reusing channel id, now %s", name);
 
@@ -486,6 +499,8 @@ static PfChannelResult DynvcTrackerHandleCreateFront(ChannelStateTracker* tracke
 
 	if (dynChannel && (creationStatus == 0))
 		dynChannel->openStatus = CHANNEL_OPENSTATE_OPENED;
+	else if (dynChannel && (dynChannel->openStatus == CHANNEL_OPENSTATE_WAITING_OPEN_STATUS))
+		dynChannel->openStatus = CHANNEL_OPENSTATE_CLOSED;
 
 	const BOOL firstPacket = (flags & CHANNEL_FLAG_FIRST) != 0;
 	const BOOL lastPacket = (flags & CHANNEL_FLAG_LAST) != 0;

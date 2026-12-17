@@ -778,10 +778,42 @@ fail:
 	return s;
 }
 
+/* The identity handed to the Logon callback is the one the SSPI package authenticated. The user
+ * name in the TSCredentials is only a claim of the client. */
+WINPR_ATTR_NODISCARD
+static BOOL nla_server_set_identity(rdpNla* nla)
+{
+	WINPR_ASSERT(nla);
+
+	SecPkgContext_AuthIdentity auth = WINPR_C_ARRAY_INIT;
+	const SECURITY_STATUS status =
+	    nla_QueryContextAttributes(nla, SECPKG_ATTR_AUTH_IDENTITY, &auth);
+	if (status == SEC_E_UNSUPPORTED_FUNCTION)
+	{
+		/* WinPR extension, not implemented by native or third party packages */
+		WLog_WARN(TAG, "%s does not report the authenticated identity",
+		          credssp_auth_pkg_name(nla->auth));
+		return TRUE;
+	}
+	if (status != SEC_E_OK)
+	{
+		/* an account that cannot be named must not pass as one without a name */
+		WLog_ERR(TAG, "failed to get the authenticated identity: %s",
+		         GetSecurityStatusString(status));
+		return FALSE;
+	}
+
+	return sspi_SetAuthIdentity(nla->identity, auth.User, auth.Domain[0] ? auth.Domain : nullptr,
+	                            nullptr) >= 0;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL nla_server_recv_credentials(rdpNla* nla)
 {
 	WINPR_ASSERT(nla);
+
+	/* The key binding is done, authInfo is acceptable from now on */
+	nla_set_state(nla, NLA_STATE_AUTH_INFO);
 
 	if (nla_server_recv(nla) < 0)
 		return FALSE;
@@ -795,7 +827,7 @@ static BOOL nla_server_recv_credentials(rdpNla* nla)
 	if (!nla_revert_to_self(nla))
 		return FALSE;
 
-	return TRUE;
+	return nla_server_set_identity(nla);
 }
 
 /**
@@ -862,6 +894,13 @@ static int nla_server_authenticate(rdpNla* nla)
 
 		res = credssp_auth_authenticate(nla->auth);
 
+		/* pubKeyAuth needs the session key of a completed token exchange */
+		if ((res == 0) && (nla->pubKeyAuth.cbBuffer > 0))
+		{
+			WLog_ERR(TAG, "unexpected pubKeyAuth during the token exchange");
+			goto fail;
+		}
+
 		if (res == -1)
 		{
 			/* Special handling of these specific error codes as NTSTATUS_FROM_WIN32
@@ -892,6 +931,9 @@ static int nla_server_authenticate(rdpNla* nla)
 				break;
 			}
 
+			/* The last client token carries pubKeyAuth, do not send it back */
+			sspi_SecBufferFree(&nla->pubKeyAuth);
+
 			if (!nla_send(nla))
 			{
 				WLog_DBG(TAG, "nla_send(ACCESS_DENIED) did not succeed, ignoring");
@@ -905,6 +947,9 @@ static int nla_server_authenticate(rdpNla* nla)
 			/* Process final part of the nego token exchange */
 			if (credssp_auth_have_output_token(nla->auth))
 			{
+				/* pubKeyAuth is expected in reply to this token */
+				sspi_SecBufferFree(&nla->pubKeyAuth);
+
 				if (!nla_send(nla))
 					goto fail;
 
@@ -2244,6 +2289,11 @@ static int nla_decode_ts_request(rdpNla* nla, wStream* s)
 			case 2:
 				WLog_DBG(TAG, "   <<----- auth info");
 				/* authInfo [2] OCTET STRING */
+				if (nla->server && (nla_get_state(nla) != NLA_STATE_AUTH_INFO))
+				{
+					WLog_ERR(TAG, "unexpected authInfo before the key binding");
+					return -1;
+				}
 				if (WinPrAsn1DecReadOctetString(&dec2, &octet_string, FALSE) == 0)
 					return -1;
 				if (!nla_sec_buffer_alloc_from_data(&nla->authInfo, octet_string.data, 0,
@@ -2261,6 +2311,11 @@ static int nla_decode_ts_request(rdpNla* nla, wStream* s)
 				break;
 			case 4:
 				/* errorCode [4] INTEGER */
+				if (nla->server)
+				{
+					WLog_ERR(TAG, "unexpected errorCode, only servers send it");
+					return -1;
+				}
 				if (WinPrAsn1DecReadInteger(&dec2, &val) == 0)
 					return -1;
 				nla->errorCode = val;
@@ -2272,6 +2327,21 @@ static int nla_decode_ts_request(rdpNla* nla, wStream* s)
 				/* clientNonce [5] OCTET STRING */
 				if (WinPrAsn1DecReadOctetString(&dec2, &octet_string, FALSE) == 0)
 					return -1;
+				/* [MS-CSSP] 2.2.1 TSRequest: the nonce is exactly 32 bytes.
+				 * The binding hash is SHA256(magic || nonce || SubjectPublicKey) without length
+				 * fields, any other size allows shifting bytes between nonce and public key. */
+				if (octet_string.len != NonceLength)
+				{
+					WLog_ERR(TAG, "invalid clientNonce length %" PRIuz ", expected %" PRIu32,
+					         octet_string.len, NonceLength);
+					return -1;
+				}
+				/* The nonce is chosen by the client, never let the server replace it. */
+				if (!nla->server)
+				{
+					WLog_WARN(TAG, "ignoring clientNonce received from server");
+					break;
+				}
 				if (!nla_sec_buffer_alloc_from_data(&nla->ClientNonce, octet_string.data, 0,
 				                                    octet_string.len))
 					return -1;

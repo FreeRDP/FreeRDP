@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
+#include <system_error>
 #if __has_include(<filesystem>)
 #include <filesystem>
 namespace fs = std::filesystem;
@@ -138,25 +139,14 @@ class ChannelData
 
 	bool ensure_path_exists()
 	{
-		if (!fs::exists(_base))
-		{
-			if (!fs::create_directories(_base))
-			{
-				WLog_ERR(TAG, "Failed to create dump directory %s", _base.c_str());
-				return false;
-			}
-		}
-		else if (!fs::is_directory(_base))
-		{
-			WLog_ERR(TAG, "dump path %s is not a directory", _base.c_str());
-			return false;
-		}
-		return true;
+		return ensure_directory(_base);
 	}
 
 	bool create()
 	{
-		if (!ensure_path_exists())
+		/* runs on TCP accept, the session directory is only created on the first write.
+		 * An empty path means the working directory, so there is no parent to check. */
+		if (_base.has_parent_path() && !ensure_directory(_base.parent_path()))
 			return false;
 
 		if (_channels_to_dump.empty())
@@ -174,6 +164,19 @@ class ChannelData
 	}
 
   private:
+	[[nodiscard]] static bool ensure_directory(const fs::path& dir)
+	{
+		/* front and back end can race here, an already existing directory is not an error */
+		std::error_code ec;
+		fs::create_directories(dir, ec);
+		if (!fs::is_directory(dir, ec))
+		{
+			WLog_ERR(TAG, "Failed to create dump directory %s", dir.c_str());
+			return false;
+		}
+		return true;
+	}
+
 	[[nodiscard]] fs::path filepath(const std::string& channel, bool back, uint64_t count) const
 	{
 		auto name = idstr(channel, back);

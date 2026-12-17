@@ -42,6 +42,7 @@ typedef struct
 	DEVICE device;
 
 	HANDLE thread;
+	char* name; /* reader name filter, referenced by callctx */
 	scard_call_context* callctx;
 	wMessageQueue* IrpQueue;
 	wListDictionary* rgOutstandingMessages;

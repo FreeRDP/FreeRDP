@@ -149,8 +149,13 @@ static int rdpsnd_alsa_set_sw_params(rdpsndAlsaPlugin* alsa)
 	status = snd_pcm_sw_params_set_avail_min(
 	    alsa->pcm_handle, sw_params, (1ULL * alsa->aformat.nChannels * alsa->actual_channels));
 	SND_PCM_CHECK("snd_pcm_sw_params_set_avail_min", status);
+	/* Start playing with the first frames written. The threshold is a number of frames that
+	 * must fit into the buffer or the stream never starts, so do not use the nBlockAlign sent
+	 * by the server but the value it has for the PCM format the device was opened with. */
+	const snd_pcm_uframes_t block_align =
+	    1ull * alsa->actual_channels * alsa->aformat.wBitsPerSample / 8;
 	status = snd_pcm_sw_params_set_start_threshold(alsa->pcm_handle, sw_params,
-	                                               alsa->aformat.nBlockAlign);
+	                                               MIN(block_align, alsa->buffer_size));
 	SND_PCM_CHECK("snd_pcm_sw_params_set_start_threshold", status);
 	status = snd_pcm_sw_params(alsa->pcm_handle, sw_params);
 	SND_PCM_CHECK("snd_pcm_sw_params", status);
@@ -466,6 +471,11 @@ static UINT rdpsnd_alsa_play(rdpsndDevicePlugin* device, const BYTE* data, size_
 		rdpsnd_alsa_prefill(alsa, frame_size);
 		snd_pcm_sframes_t status =
 		    snd_pcm_writei(alsa->pcm_handle, &data[offset], (size - offset) / frame_size);
+
+		/* Nothing written and no error to recover from: less than one frame is left or the
+		 * device does not take any more data. Trying again would loop forever. */
+		if (status == 0)
+			break;
 
 		if (status < 0)
 			status = snd_pcm_recover(alsa->pcm_handle, (int)status, 0);

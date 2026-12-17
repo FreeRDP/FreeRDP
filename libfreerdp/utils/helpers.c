@@ -320,7 +320,10 @@ BOOL freerdp_path_contains_dotdot(const WCHAR* path, size_t path_length)
 	if (path_length < 2)
 		return FALSE;
 
-	size_t tstlen = path_length;
+	/* The path ends at the first '\0' (if any). Determine its length once, do not
+	 * scan the remaining path again for every '.' found. */
+	const size_t slen = _wcsnlen(path, path_length);
+	size_t tstlen = slen;
 	const WCHAR* tst = path;
 	do
 	{
@@ -328,7 +331,7 @@ BOOL freerdp_path_contains_dotdot(const WCHAR* path, size_t path_length)
 		if (!tst)
 			return FALSE;
 		const size_t diff = WINPR_ASSERTING_INT_CAST(size_t, tst - path);
-		tstlen = _wcsnlen(tst, path_length - diff);
+		tstlen = slen - diff;
 		if (tstlen < 2)
 			return FALSE;
 		if (tst[1] != dot)

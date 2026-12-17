@@ -20,6 +20,8 @@
 
 #include <winpr/assert.h>
 #include <winpr/string.h>
+#include <winpr/synch.h>
+#include <winpr/collections.h>
 
 #include <winpr/smartcard.h>
 #include <winpr/pool.h>
@@ -45,7 +47,7 @@ typedef struct
 {
 	InterceptContextMapEntry base;
 	scard_call_context* callctx;
-	wArrayList* workObjects;
+	wCountdownEvent* pendingWork;
 } pf_channel_client_context;
 
 typedef struct
@@ -133,7 +135,12 @@ static VOID irp_thread(WINPR_ATTR_UNUSED PTP_CALLBACK_INSTANCE Instance, PVOID C
 	}
 	queue_free(arg->e);
 	free(arg);
-	ArrayList_Remove(scard->workObjects, Work);
+
+	/* The work object is owned by this callback alone, nobody else holds a reference to it. */
+	CloseThreadpoolWork(Work);
+
+	/* Must be the last access to scard, channel_stop_and_wait might free it after this. */
+	(void)CountdownEvent_Signal(scard->pendingWork, 1);
 }
 
 WINPR_ATTR_NODISCARD
@@ -152,15 +159,14 @@ static BOOL start_irp_thread(pf_channel_client_context* scard,
 	work = CreateThreadpoolWork(irp_thread, arg, nullptr);
 	if (!work)
 		goto fail;
-	if (!ArrayList_Append(scard->workObjects, work))
-		goto fail;
+
+	/* irp_thread signals pendingWork once it is done and closes the work object itself */
+	CountdownEvent_AddCount(scard->pendingWork, 1);
 	SubmitThreadpoolWork(work);
 
 	return TRUE;
 
 fail:
-	if (work)
-		CloseThreadpoolWork(work);
 	if (arg)
 		queue_free(arg->e);
 	free(arg);
@@ -277,15 +283,14 @@ static void channel_stop_and_wait(pf_channel_client_context* scard, BOOL reset)
 	if (scard->callctx)
 		smartcard_call_context_signal_stop(scard->callctx, FALSE);
 
-	if (scard->workObjects)
+	if (scard->pendingWork)
 	{
-		while (ArrayList_Count(scard->workObjects) > 0)
-		{
-			PTP_WORK work = ArrayList_GetItem(scard->workObjects, 0);
-			if (!work)
-				continue;
-			WaitForThreadpoolWorkCallbacks(work, TRUE);
-		}
+		/* Wait until all irp_thread callbacks of this context are done.
+		 * Do not return on the event alone: CountdownEvent_CurrentCount takes the lock held
+		 * by CountdownEvent_Signal, so the last callback is done with scard->pendingWork
+		 * (and scard) once the count is read as 0. */
+		while (CountdownEvent_CurrentCount(scard->pendingWork) > 0)
+			(void)WaitForSingleObject(CountdownEvent_WaitHandle(scard->pendingWork), INFINITE);
 	}
 
 	if (scard->callctx)
@@ -302,7 +307,7 @@ static void pf_channel_scard_client_context_free(InterceptContextMapEntry* base)
 	 * All threads waiting in blocking operations will abort at the next
 	 * available polling slot */
 	channel_stop_and_wait(entry, FALSE);
-	ArrayList_Free(entry->workObjects);
+	CountdownEvent_Free(entry->pendingWork);
 
 	smartcard_call_context_free(entry->callctx);
 	free(entry);
@@ -341,12 +346,6 @@ fail:
 	return nullptr;
 }
 
-static void work_object_free(void* arg)
-{
-	PTP_WORK work = arg;
-	CloseThreadpoolWork(work);
-}
-
 BOOL pf_channel_smartcard_client_new(pClientContext* pc)
 {
 	WINPR_ASSERT(pc);
@@ -360,15 +359,9 @@ BOOL pf_channel_smartcard_client_new(pClientContext* pc)
 	if (!scard->callctx)
 		goto fail;
 
-	scard->workObjects = ArrayList_New(TRUE);
-	if (!scard->workObjects)
+	scard->pendingWork = CountdownEvent_New(0);
+	if (!scard->pendingWork)
 		goto fail;
-
-	{
-		wObject* obj = ArrayList_Object(scard->workObjects);
-		WINPR_ASSERT(obj);
-		obj->fnObjectFree = work_object_free;
-	}
 
 	if (!HashTable_Insert(pc->interceptContextMap, SCARD_SVC_CHANNEL_NAME, scard))
 		goto fail;

@@ -448,6 +448,7 @@ static UINT parallel_free_int(PARALLEL_DEVICE* parallel)
 		(void)CloseHandle(parallel->thread);
 		Stream_Free(parallel->device.data, TRUE);
 		MessageQueue_Free(parallel->queue);
+		free(parallel->path);
 	}
 	free(parallel);
 	return CHANNEL_RC_OK;
@@ -517,7 +518,6 @@ FREERDP_ENTRY_POINT(
 		parallel->file = -1;
 		parallel->log = log;
 		parallel->device.type = RDPDR_DTYP_PARALLEL;
-		parallel->device.name = name;
 		parallel->device.IRPRequest = parallel_irp_request;
 		parallel->device.Free = parallel_free;
 		parallel->rdpcontext = pEntryPoints->rdpcontext;
@@ -534,7 +534,9 @@ FREERDP_ENTRY_POINT(
 		for (size_t i = 0; i <= length; i++)
 			Stream_Write_INT8(parallel->device.data, name[i] < 0 ? '_' : name[i]);
 
-		parallel->path = path;
+		/* pEntryPoints->device is owned by the caller and may be freed once this function
+		 * returns, so do not keep references to its strings. */
+		parallel->device.name = Stream_BufferAs(parallel->device.data, char);
 		parallel->queue = MessageQueue_New(nullptr);
 
 		if (!parallel->queue)
@@ -547,6 +549,14 @@ FREERDP_ENTRY_POINT(
 		wObject* obj = MessageQueue_Object(parallel->queue);
 		WINPR_ASSERT(obj);
 		obj->fnObjectFree = parallel_message_free;
+
+		parallel->path = _strdup(path);
+		if (!parallel->path)
+		{
+			WLog_Print(parallel->log, WLOG_ERROR, "_strdup failed!");
+			error = CHANNEL_RC_NO_MEMORY;
+			goto error_out;
+		}
 
 		error = pEntryPoints->RegisterDevice(pEntryPoints->devman, &parallel->device);
 		if (error)
