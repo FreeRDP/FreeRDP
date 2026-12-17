@@ -9,6 +9,7 @@ static const char original_text[] = "original";
 static const char replacement_text[] = "replacement";
 static const char override_text[] = "override";
 
+WINPR_ATTR_MALLOC(free, 1)
 static void* copy_result(const char* text, size_t size, UINT32* pSize)
 {
 	char* copy = malloc(size);
@@ -20,6 +21,7 @@ static void* copy_result(const char* text, size_t size, UINT32* pSize)
 	return copy;
 }
 
+WINPR_ATTR_MALLOC(free, 1)
 static void* synthesize_original(wClipboard* clipboard, UINT32 formatId, const void* data,
                                  UINT32* pSize)
 {
@@ -29,6 +31,7 @@ static void* synthesize_original(wClipboard* clipboard, UINT32 formatId, const v
 	return copy_result(original_text, sizeof(original_text), pSize);
 }
 
+WINPR_ATTR_MALLOC(free, 1)
 static void* synthesize_replacement(wClipboard* clipboard, UINT32 formatId, const void* data,
                                     UINT32* pSize)
 {
@@ -38,6 +41,7 @@ static void* synthesize_replacement(wClipboard* clipboard, UINT32 formatId, cons
 	return copy_result(replacement_text, sizeof(replacement_text), pSize);
 }
 
+WINPR_ATTR_MALLOC(free, 1)
 static void* synthesize_override(wClipboard* clipboard, UINT32 formatId, const void* data,
                                  UINT32* pSize)
 {
@@ -47,6 +51,7 @@ static void* synthesize_override(wClipboard* clipboard, UINT32 formatId, const v
 	return copy_result(override_text, sizeof(override_text), pSize);
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL expect_data(wClipboard* clipboard, UINT32 formatId, const char* expected,
                         size_t expectedSize)
 {
@@ -69,6 +74,7 @@ static BOOL expect_data(wClipboard* clipboard, UINT32 formatId, const char* expe
 	return match;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_reregister_custom_formats(void)
 {
 	BOOL rc = FALSE;
@@ -126,6 +132,7 @@ out:
 	return rc;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL test_override_builtin_formats(void)
 {
 	BOOL rc = FALSE;
@@ -149,6 +156,44 @@ out:
 	return rc;
 }
 
+WINPR_ATTR_NODISCARD
+static bool test_html(void)
+{
+	bool rc = true;
+	wClipboard* c = ClipboardCreate();
+	if (!c)
+		return false;
+
+	UINT32 html = ClipboardGetFormatId(c, "text/html");
+	UINT32 ms = ClipboardRegisterFormat(c, "HTML Format");
+	const char* in[] = {
+		"<b>x</b>", "<html><body><b>MARK-HTML-7731</b> <i>italic</i></body></html>",
+		"<html><body><b>0123456789012345678901234567890123456789</b></body></html>"
+	};
+	for (size_t i = 0; i < ARRAYSIZE(in); i++)
+	{
+		const char* cur = in[i];
+		size_t n = strlen(cur) + 1;
+
+		if (!ClipboardSetData(c, html, cur, n))
+		{
+			rc = false;
+			break;
+		}
+		UINT32 sz = 0;
+		void* d = ClipboardGetData(c, ms, &sz);
+		printf("srcsize=%zu -> HTML Format %s size=%u\n", n, d ? "OK" : "NULL", d ? sz : 0);
+		if (!d)
+			rc = false;
+		free(d);
+
+		if (!rc)
+			break;
+	}
+	ClipboardDestroy(c);
+	return rc;
+}
+
 int TestClipboardSynthesizer(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -158,6 +203,7 @@ int TestClipboardSynthesizer(int argc, char* argv[])
 		return 1;
 	if (!test_override_builtin_formats())
 		return 1;
-
+	if (!test_html())
+		return -1;
 	return 0;
 }
