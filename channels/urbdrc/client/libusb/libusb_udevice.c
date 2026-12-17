@@ -1765,7 +1765,8 @@ static void udev_free(IUDEVICE* idev)
 		log_libusb_result(urbdrc->log, WLOG_ERROR, "libusb_reset_device", rc);
 	}
 
-	while (ArrayList_Count(udev->request_queue) > 0)
+	/* udev_init fails before request_queue is created if the device can not be opened */
+	while (udev->request_queue && (ArrayList_Count(udev->request_queue) > 0))
 	{
 		/* HACK: We need to wait until the cancel transfer has been processed by
 		 * poll_libusb_events
