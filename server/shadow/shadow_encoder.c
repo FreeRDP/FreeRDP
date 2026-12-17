@@ -198,6 +198,7 @@ static int shadow_encoder_init_nsc(rdpShadowEncoder* encoder)
 	return 1;
 fail:
 	nsc_context_free(encoder->nsc);
+	encoder->nsc = nullptr;
 	return -1;
 }
 
@@ -230,6 +231,7 @@ static int shadow_encoder_init_planar(rdpShadowEncoder* encoder)
 	return 1;
 fail:
 	freerdp_bitmap_planar_context_free(encoder->planar);
+	encoder->planar = nullptr;
 	return -1;
 }
 
@@ -249,6 +251,7 @@ static int shadow_encoder_init_interleaved(rdpShadowEncoder* encoder)
 	return 1;
 fail:
 	bitmap_interleaved_context_free(encoder->interleaved);
+	encoder->interleaved = nullptr;
 	return -1;
 }
 
@@ -283,6 +286,7 @@ static int shadow_encoder_init_h264(rdpShadowEncoder* encoder)
 	return 1;
 fail:
 	h264_context_free(encoder->h264);
+	encoder->h264 = nullptr;
 	return -1;
 }
 
@@ -413,6 +417,7 @@ static int shadow_encoder_init_progressive(rdpShadowEncoder* encoder)
 	return 1;
 fail:
 	progressive_context_free(encoder->progressive);
+	encoder->progressive = nullptr;
 	return -1;
 }
 
