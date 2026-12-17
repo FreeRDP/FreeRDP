@@ -785,7 +785,8 @@ BOOL winpr_Cipher_SetTag(WINPR_CIPHER_CTX* ctx, const void* tag, size_t taglen)
 	if (taglen > INT_MAX)
 		return FALSE;
 	/* OpenSSL consumes the expected tag at EVP_CipherFinal_ex time */
-	if (EVP_CIPHER_CTX_ctrl(ctx->ectx, EVP_CTRL_AEAD_SET_TAG, (int)taglen, (void*)tag) == 1)
+	if (EVP_CIPHER_CTX_ctrl(ctx->ectx, EVP_CTRL_AEAD_SET_TAG, WINPR_ASSERTING_INT_CAST(int, taglen),
+	                        WINPR_CAST_CONST_PTR_AWAY(tag, void*)) == 1)
 		return TRUE;
 #elif defined(WITH_MBEDTLS)
 	WINPR_ASSERT(ctx->mctx);
