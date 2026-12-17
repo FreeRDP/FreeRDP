@@ -2243,7 +2243,7 @@ static BOOL compare_nv12_to_rgb_one(primitives_t* prims, const nv12_test_picture
 		return FALSE;
 
 	const UINT32 dstStep = WINPR_ASSERTING_INT_CAST(UINT32, roi.width * bpp + 16);
-	if ((roi.height == 0) || (dstStep > UINT32_MAX / roi.height - NV12_TEST_PAD))
+	if ((roi.height == 0) || (dstStep > UINT32_MAX / roi.height - NV12_TEST_PAD) || (dstStep == 0))
 		return FALSE;
 
 	const size_t dstSize = 1ULL * dstStep * roi.height + NV12_TEST_PAD;
