@@ -2442,6 +2442,53 @@ fail:
 	return rc;
 }
 
+/* A flat picture has one chroma everywhere: also in the chroma samples of an odd right column
+ * and an odd bottom row, which cover fewer than four pixels (they were divided by four, as if
+ * the missing pixels were black). Odd sizes, each 32 bit format. */
+static BOOL check_yuv420_flat_edges(primitives_t* prims)
+{
+	const UINT32 formats[] = { PIXEL_FORMAT_BGRX32, PIXEL_FORMAT_RGBX32, PIXEL_FORMAT_XRGB32 };
+	const prim_size_t sizes[] = { { 3, 3 }, { 17, 5 }, { 33, 1 }, { 1, 7 } };
+	for (size_t f = 0; f < ARRAYSIZE(formats); f++)
+	{
+		for (size_t z = 0; z < ARRAYSIZE(sizes); z++)
+		{
+			const prim_size_t roi = sizes[z];
+			const UINT32 cw = (roi.width + 1) / 2;
+			const UINT32 ch = (roi.height + 1) / 2;
+			const UINT32 step[3] = { roi.width, cw, cw };
+			BYTE* rgb = calloc(roi.height, 4ull * roi.width);
+			BYTE* planes[3] = { calloc(roi.height, roi.width), calloc(ch, cw), calloc(ch, cw) };
+			BOOL ok = rgb && planes[0] && planes[1] && planes[2];
+			for (size_t x = 0; ok && (x < 1ull * roi.width * roi.height); x++)
+				ok = FreeRDPWriteColor(&rgb[4 * x], formats[f],
+				                       FreeRDPGetColor(formats[f], 200, 120, 40, 0xFF));
+			ok = ok && (prims->RGBToYUV420_8u_P3AC4R(rgb, formats[f], 4 * roi.width, planes, step,
+			                                         &roi) == PRIMITIVES_SUCCESS);
+			for (size_t i = 0; ok && (i < 1ull * cw * ch); i++)
+			{
+				if ((planes[1][i] != planes[1][0]) || (planes[2][i] != planes[2][0]))
+				{
+					(void)fprintf(stderr,
+					              "[%s] %s %" PRIu32 "x%" PRIu32 ": chroma sample %" PRIuz
+					              " is %u/%u, sample 0 %u/%u\n",
+					              __func__, FreeRDPGetColorFormatName(formats[f]), roi.width,
+					              roi.height, i, planes[1][i], planes[2][i], planes[1][0],
+					              planes[2][0]);
+					ok = FALSE;
+				}
+			}
+			free(rgb);
+			for (size_t p = 0; p < 3; p++)
+				free(planes[p]);
+			if (!ok)
+				return FALSE;
+		}
+	}
+	printf("%s: SUCCESS\n", __func__);
+	return TRUE;
+}
+
 int TestPrimitivesYUV(int argc, char* argv[])
 {
 	BOOL large = (argc > 1);
@@ -2507,6 +2554,13 @@ int TestPrimitivesYUV(int argc, char* argv[])
 
 		const prim_size_t oddroi = { roi.width - 1, roi.height };
 		if (!compare_i444_to_rgb(roi, type) || !compare_i444_to_rgb(oddroi, type))
+			goto end;
+
+		/* the edges are the generic routine's (the vector ones hand it their last columns and
+		 * rows, and their own chroma may differ by one level: RGBToYUV420_8u_P3AC4R of SSE4.1
+		 * has 8 bit factors) */
+		if ((type == PRIMITIVES_PURE_SOFT) &&
+		    !check_yuv420_flat_edges(primitives_get_by_type(PRIMITIVES_PURE_SOFT)))
 			goto end;
 
 		if (!compare_rgb_to_yuv444(roi, type))
