@@ -705,18 +705,16 @@ static int libavcodec_download(H264_CONTEXT* WINPR_RESTRICT h264,
 /* Publishes a decoded frame in system memory to h264.c: 8 bit 4:2:0 and 4:4:4 are used in
  * place, NV12 (what hardware decoders hold) is deinterleaved once to I420. */
 WINPR_ATTR_NODISCARD
-static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264,
-                               H264_CONTEXT_LIBAVCODEC* WINPR_RESTRICT sys, const AVFrame* frame)
+static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264, const AVFrame* frame)
 {
 	WINPR_ASSERT(h264);
-	WINPR_ASSERT(sys);
 	WINPR_ASSERT(frame);
 
 	if ((frame->width <= 0) || (frame->height <= 0))
 		return FALSE;
 
-	const UINT32 width = (UINT32)frame->width;
-	const UINT32 height = (UINT32)frame->height;
+	const UINT32 width = WINPR_ASSERTING_INT_CAST(UINT32, frame->width);
+	const UINT32 height = WINPR_ASSERTING_INT_CAST(UINT32, frame->height);
 
 	switch (frame->format)
 	{
@@ -735,7 +733,7 @@ static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264,
 				if (!frame->data[x] || (frame->linesize[x] <= 0))
 					return FALSE;
 				planes[x] = frame->data[x];
-				strides[x] = (UINT32)frame->linesize[x];
+				strides[x] = WINPR_ASSERTING_INT_CAST(UINT32, frame->linesize[x]);
 			}
 
 			h264_set_decoded_i420(h264, planes, strides, width, height);
@@ -751,7 +749,8 @@ static BOOL libavcodec_publish(H264_CONTEXT* WINPR_RESTRICT h264,
 			    (frame->linesize[1] <= 0))
 				return FALSE;
 			h264_set_decoded_nv12(h264, frame->data[0], (UINT32)frame->linesize[0], frame->data[1],
-			                      (UINT32)frame->linesize[1], width, height);
+			                      WINPR_ASSERTING_INT_CAST(UINT32, frame->linesize[1]), width,
+			                      height);
 			return TRUE;
 
 		default:
@@ -875,7 +874,7 @@ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
 	}
 #endif
 
-	if (!libavcodec_publish(h264, sys, frame))
+	if (!libavcodec_publish(h264, frame))
 		goto fail;
 
 	rc = 1;
