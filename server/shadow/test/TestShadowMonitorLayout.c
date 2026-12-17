@@ -29,6 +29,62 @@ static BOOL expect_bounds(const MONITOR_DEF* monitors, UINT32 count, INT32 left,
 	       (bounds.bottom == bottom);
 }
 
+static BOOL expect_monitor(const rdpSettings* settings, UINT32 index, INT32 x, INT32 y, INT32 width,
+                           INT32 height, BOOL primary)
+{
+	const rdpMonitor* m =
+	    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, index);
+	return m && (m->x == x) && (m->y == y) && (m->width == width) && (m->height == height) &&
+	       (m->is_primary == primary);
+}
+
+/* A client with two monitors of its own gets the server's */
+static BOOL test_apply(void)
+{
+	BOOL rc = FALSE;
+	const rdpMonitor server[] = { { .x = 800, .width = 1024, .height = 768, .is_primary = TRUE },
+		                          { .width = 800, .height = 600 } };
+	const rdpMonitor client[] = { { .width = 1920, .height = 1080, .is_primary = TRUE },
+		                          { .x = 1920, .width = 1920, .height = 1080 } };
+	rdpSettings* shared = freerdp_settings_new(FREERDP_SETTINGS_SERVER_MODE);
+	rdpSettings* settings = freerdp_settings_new(FREERDP_SETTINGS_SERVER_MODE);
+	if (!shared || !settings)
+		goto fail;
+	if (!freerdp_settings_set_monitor_def_array_sorted(shared, server, ARRAYSIZE(server)) ||
+	    !freerdp_settings_set_monitor_def_array_sorted(settings, client, ARRAYSIZE(client)))
+		goto fail;
+
+	/* twice: for the Monitor Layout PDU and for Reset Graphics */
+	for (int x = 0; x < 2; x++)
+	{
+		if (!shadow_monitor_layout_apply(shared, 1824, 768, settings))
+			goto fail;
+		if (freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount) != 2)
+			goto fail;
+		const rdpMonitor* first =
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, 0);
+		if (!first)
+			goto fail;
+		const UINT32 primary = first->is_primary ? 0 : 1;
+		if (!expect_monitor(settings, primary, 0, 0, 1024, 768, TRUE) ||
+		    !expect_monitor(settings, 1 - primary, -800, 0, 800, 600, FALSE))
+			goto fail;
+	}
+
+	/* the desktop was resized since: the layout from the start does not cover it */
+	if (!shadow_monitor_layout_apply(shared, 1600, 900, settings))
+		goto fail;
+	if ((freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount) != 1) ||
+	    !expect_monitor(settings, 0, 0, 0, 1600, 900, TRUE))
+		goto fail;
+
+	rc = !shadow_monitor_layout_apply(shared, 0, 768, settings);
+fail:
+	freerdp_settings_free(shared);
+	freerdp_settings_free(settings);
+	return rc;
+}
+
 int TestShadowMonitorLayout(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -61,6 +117,8 @@ int TestShadowMonitorLayout(int argc, char* argv[])
 		return -4;
 	if (shadow_monitor_layout_bounds(sideBySide, 0, &bounds))
 		return -5;
+	if (!test_apply())
+		return -6;
 
 	return 0;
 }
