@@ -1,3 +1,171 @@
+# 2026-12-18 Version 3.35.0
+
+Major feature and bugfix release
+
+* Optional LSA daemon allowing rdpear authentication over kerberos
+* New channels
+  * rdaccess (NVDA speech and braille relay) an extension
+  * rdeci (core input channel)
+  * rdpemsc (client)
+* Client
+  * Windows file clipboard (SDL)
+  * More statistics
+* Server
+  * Various papercuts with shadow have been addressed
+    * windows file clipboard
+	* Framerate limit configurable
+  * Proxy hardening
+* Library
+  * Gateway can reuse a connection in case there is a broker redirecting the session to a different host
+  * Various pull requests did address hotspots and improved overall encoding/decoding performance
+* WinPR
+  * Various bugfixes and hardening changes
+
+## New CMake options
+
+* WITH_RDPEAR_INPROC_FALLBACK rdpear: service the calls in process when lsa4posix is not running, defaults to ON
+* WITH_CLIPRDR_FILE_WIN32 Windows OLE clipboard file support, defaults to ON (WIN32 only)
+* WITH_LSA4POSIX Build the per-user lsa4posix daemon, defaults to OFF
+
+## What's Changed
+* [winpr] deprecate barrier (#14496)
+* [server,proxy] lock proxyData for client context (#14513)
+* [winpr,file] fix seeking to offsets between 2 and 4 GiB (#14510)
+* [winpr,utils] fix mixed quotes in comma separated lists (#14508)
+* [core,server] add a peer pre-attach configuration callback (#14434)
+* [client,sdl] show rdpewa notifications over the session (#14449)
+* [core,gateway] RDG: record the status of every authentication response (#14514)
+* [crypto,tls] fix inverted cert messages (#14516)
+* [core,gateway] use single http context for RPC (#14517)
+* [winpr,thread] reset APC item links on register and remove (#14504)
+* [winpr,synch] wait for all threads in DeleteSynchronizationBarrier (#14494)
+* [winpr,synch] fix timer queue list handling (#14493)
+* [channels,rdpgfx] count what the decoders report in the client stats (#14076)
+* [codec,rfx] keep encode scratch on the stack (#14520)
+* [channels,rdpewa] report the authenticator status to the server (#14523)
+* Papercuts 3.35.0 (#14533)
+* [winpr,json] fix number parsing with older cJSON (#14518)
+* [channels,rdpgfx] advertise 11.x capsets without image scaling (#14526)
+* [core,rdp] accept PROTOCOL_RDP in VmConnect post-NLA negotiation (#14527)
+* [channels,rdpewa] do not ask a PIN for a silent GetAssertion (#14524)
+* [encomsp,shadow] fix server control handling (#14452)
+* [winpr,rdpear,lsa4posix] NTLM for the Remote Credential Guard second hop, and a credential cache for the daemon (#14410)
+* video: validate packet sequence when reassembling samples (#14464)
+* [codec,h264] encode AVC444v2 at the 32 aligned width (#14511)
+* [docs,security] update policy (#14441)
+* [server,shadow] add initial multi-monitor topology support (#14426)
+* [client,common] harden selectedmonitors handling (#14484)
+* Add encrypted bookmark backup and restore functionality (#14491)
+* [client,sdl] ignore key releases of keys pressed before a prompt (#14537)
+* [core,server] time out the Soft-Sync Response (#14519)
+* [client,android] harden the encrypted bookmark backup (#14541)
+* [client,sdl] rail: ignore the maximized state of tiling compositors (#14540)
+* [codec,rfx] batch threaded tile encoding (#14536)
+* [client,sdl] rail: convert between points and pixels (#14539)
+* Fix show protocol parsing (#14546)
+* [github] add security template (#14547)
+* [client,android] fix gateway, RemoteApp and emoji handling (#14542)
+* [client,sdl] support file clipboard on Windows (#14534)
+* [client,sdl] rail: complete the tiling compositor handling (#14549)
+* [channels,rdpgfx] fix rdpgfx_get_caps error return (#14548)
+* [core,gateway] refactor gateway to be reusable on redirect (#14535)
+* [client,sdl] forward pen input (#14550)
+* [client,sdl] keep the big RemoteApp window icon (#14551)
+* Format enforce (#14552)
+* [channels,rdpeci] add the Core Input client (#14555)
+* [core,streamdump] serialize record appends (#14557)
+* [client,sdl] rail: Wayland resize band with SDL border insets (#14553)
+* [client,sdl] query Windows display geometry without a probe window (#14560)
+* [channels,rdpewa] prefer built-in user verification over the PIN (#14562)
+* [server,shadow,win] keep display initialization off listener startup (#14564)
+* ci: cancel superseded PR runs of emscripten and abi-checker (#14567)
+* [codec,progressive] fix frame reset (#14566)
+* [channels,rdpemsc] add the Mouse Cursor client (#14554)
+* [channels,geometry] hold the table lock while updating a mapping (#14571)
+* [winpr,crypto] fix winpr_Cipher_SetPadding with mbedTLS (#14569)
+* Accept the region rectangles Windows Server sends in an H.264 frame (#14556)
+* [codec,h264] refactor H264 encoder/decoder (#14565)
+* [server,shadow,win] bound cliprdr FileContents range requests (#14570)
+* [core,input] only log input events that are skipped (#14572)
+* Videotoolbox (#14573)
+* [winpr,collections] StreamPool: read the counters under the lock (#14576)
+* [core,settings] load settings-defaults-server.json without HKLM.reg (#14580)
+* Fix contextual tag reading in kerberos.c (KERB-TGT-REQUESTs that include a separate optional Realm tag fail to parse) (#14575)
+* [client,sdl] rail: size a popup with the scale of its output (#14579)
+* Primitives for nv12 (#14583)
+* [client,sdl] rail: keep the window size when the monitor scale changes (#14577)
+* [winpr,collections] fix PubSub event handler invocation UB (#14545)
+* Cov fixes (#14586)
+* [client,common] cliprdr: fix local to remote folder copy on Windows (#14588)
+* [client,sdl] do not request CF_DIBv5 (#14592)
+* [client,sdl] fix off-by-one bitmap row bounds validation (#14594)
+* Clipboard: export parse_uri_to_local_file API (#14587)
+* [winpr,collections] StreamPool: read the statistics under the lock (#14593)
+* [primitives,opencl] use packed device destinations for strided YUV output (#14597)
+* [primitives,test] fix YUV geometry height parsing (#14598)
+* [codec,yuv] convert small rectangles in runs (#14595)
+* [core,gateway] Implement [MS-TSGU] RDGUDP client transport for UDP over RD Gateway (#14574)
+* [client,sdl] rail: take the display from the window content (#14578)
+* Media Foundation: wait for the decoder's picture of each frame (#14558)
+* dibv5 support (#14596)
+* [ci,nightly] enable DIBv5 and WINPR_UTILS_IMAGE* (#14599)
+* codec: planar: add SSE2 delta encoding (#14591)
+* [client,x11] keep RemoteApp resize capability in the size hints (#14601)
+* [client,x11] release keys a window manager grab consumed (#14600)
+* Decode NV12 pictures directly, without splitting them into I420 (#14559)
+* [cmake] re-run CMake when embedded files change (#14606)
+* [winpr,utils] do not derive the BMP resolution from the image size (#14607)
+* [cmake,primitives] fix OpenCL include propagation (#14605)
+* [client,sdl] move to the previous field on shift+tab (#14604)
+* [winpr,utils] account for the optional DIB color table above 8 bpp (#14608)
+* [winpr,clipboard] fix HTML Format for UTF-16 text/html (#14609)
+* [client,sdl] overlay: frame and network rates over 5 s, 1 min and 5 min (#14613)
+* [winpr,sysinfo] Windows: the nanosecond tick count runs back every 30 min (#14612)
+* Warn fixes (#14621)
+* [codec,nsc] add SSE2 plane decode (#14610)
+* [core,client] add errinfo for AVD idle limit, server shutdown, reboot (#14624)
+* [core,tcp] a resolved name keeps a stop's CONNECT_CANCELLED (#14623)
+* [utils,signal] removing a cleanup handler keeps the ones after it (#14622)
+* [server,shadow] keep clipboard file backing alive (#14626)
+* [codec,video] convert only what can be converted, and check its size (#14615)
+* Proxy scard antropic (#14630)
+* [channels,urbdrc] no abort when a matched USB device cannot be opened (#14632)
+* [server,shadow] an encoder that did not start is freed once (#14631)
+* [server,shadow] X11: turn the horizontal wheel the way the client turned it (#14633)
+* [primitives,yuv] 4:2:0 chroma at an odd right or bottom edge (#14634)
+* [codec,hevc] encode 4:2:0 with 4:2:0 planes (#14637)
+* [server,shadow] free a session's HEVC encoder (#14636)
+* [channels,rdpgfx] keep the error of a failed caps confirm (#14638)
+* [client,sdl] no abort when there is no monitor layout to send (#14639)
+* [client,sdl] do not go on from an erased window (#14640)
+* [channels,rdpecam] v4l: return -1 when listing media types fails (#14641)
+* [channels,urbdrc] a cancel for a request that is not pending is no failure (#14642)
+* [client,common] TestClientRdpFile: never write into the source tree (#14643)
+* [server,shadow] send the server's monitors, not the client's (#14644)
+* Clang warnings (#14635)
+
+## New Contributors
+* @javiersastre made their first contribution in #14510
+* @JUPANGMZ made their first contribution in #14518
+* @Justsenger made their first contribution in #14526
+* @cero1988 made their first contribution in #14491
+* @PolybiusPro made their first contribution in #14550
+* @eddie-LA made their first contribution in #14555
+* @damobeanrod made their first contribution in #14562
+* @niteshb3495 made their first contribution in #14567
+* @waterdoog made their first contribution in #14569
+* @saladinyao-cyber made their first contribution in #14580
+* @groo420 made their first contribution in #14575
+* @mkruskal-google made their first contribution in #14545
+* @Wker666 made their first contribution in #14588
+* @phealy made their first contribution in #14594
+* @mmischitelli made their first contribution in #14574
+* @ali-mohit made their first contribution in #14601
+* @marco8154 made their first contribution in #14607
+
+For a complete and detailed change log since the last release run:
+git log 3.35.0...3.34.2
+
 # 2026-12-07 Version 3.34.2
 
 Bug and regression fix release.
