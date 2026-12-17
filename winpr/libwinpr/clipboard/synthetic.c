@@ -973,6 +973,7 @@ static void* clipboard_synthesize_ms_html_format(wClipboard* clipboard, UINT32 f
 			goto fail;
 		memcpy(pSrcData.pv, pData, SrcSize);
 
+		DstSize = SrcSize;
 		if (SrcSize > 2)
 		{
 			if (SrcSize > INT_MAX)
