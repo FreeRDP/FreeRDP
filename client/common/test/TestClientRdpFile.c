@@ -355,6 +355,11 @@ fail:
 	return settings;
 }
 
+/* The JSON files beside this test are written only when asked (any argument: TestClientRdpFile
+ * create), never by a plain run: settings made here carry this computer's own names (host name,
+ * computer name), which must not reach the source tree. */
+static bool createFixtures = false;
+
 static rdpSettings* load_from(const void* data, size_t len, bool unchecked)
 {
 	BOOL rc = false;
@@ -363,10 +368,11 @@ static rdpSettings* load_from(const void* data, size_t len, bool unchecked)
 	if (!settings)
 	{
 		settings = freerdp_settings_new(0);
-		if (settings)
-		{
-			save_settings(settings, "default-settings.json");
-		}
+		if (settings && createFixtures)
+			(void)save_settings(settings, "default-settings.json");
+		else if (settings)
+			WLog_WARN(__func__, "default-settings.json can't be read in this build: the "
+			                    "defaults of freerdp_settings_new are used, the file is kept");
 	}
 	if (!file || !settings)
 		goto fail;
@@ -922,8 +928,8 @@ static BOOL test_selectedmonitors_validation(void)
 
 int TestClientRdpFile(int argc, char* argv[])
 {
-	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+	createFixtures = argc > 1;
 
 	/* UTF8 */
 #if defined(CHANNEL_URBDRC_CLIENT) && defined(CHANNEL_RDPECAM_CLIENT)
@@ -944,7 +950,7 @@ int TestClientRdpFile(int argc, char* argv[])
 #endif
 
 #if defined(CHANNEL_URBDRC_CLIENT) && defined(CHANNEL_RDPECAM_CLIENT)
-	if (!test_rdp_files(argc > 1))
+	if (!test_rdp_files(createFixtures))
 		return -1;
 #endif
 
