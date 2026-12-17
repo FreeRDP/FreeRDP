@@ -820,6 +820,15 @@ struct addrinfo* freerdp_tcp_resolve_host(const char* hostname, int port, int ai
 	return result;
 }
 
+/* A name that resolves clears the error of an earlier try, except a stop: CONNECT_CANCELLED, set
+ * while this connect runs (a termination signal, a quit), must survive the connect it aborts, or
+ * the client reports a failed connection (and shows an error) instead of the user's stop. */
+static void freerdp_tcp_clear_last_error(rdpContext* context)
+{
+	if (freerdp_get_last_error(context) != FREERDP_ERROR_CONNECT_CANCELLED)
+		freerdp_set_last_error_log(context, FREERDP_ERROR_SUCCESS);
+}
+
 static BOOL freerdp_tcp_is_hostname_resolvable(rdpContext* context, const char* hostname)
 {
 	struct addrinfo* result = freerdp_tcp_resolve_host(hostname, -1, 0);
@@ -831,7 +840,7 @@ static BOOL freerdp_tcp_is_hostname_resolvable(rdpContext* context, const char* 
 		return FALSE;
 	}
 
-	freerdp_set_last_error_log(context, 0);
+	freerdp_tcp_clear_last_error(context);
 	freeaddrinfo(result);
 	return TRUE;
 }
@@ -1297,7 +1306,7 @@ static int freerdp_host_connect(rdpContext* context, const char* hostname, int p
 		freerdp_set_last_error_if_not(context, FREERDP_ERROR_DNS_NAME_NOT_FOUND);
 		return -1;
 	}
-	freerdp_set_last_error_log(context, 0);
+	freerdp_tcp_clear_last_error(context);
 
 	/* By default we take the first returned entry.
 	 * If PreferIPv6OverIPv4 = TRUE we reorder addresses by preference:
