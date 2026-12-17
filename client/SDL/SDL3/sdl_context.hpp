@@ -88,6 +88,9 @@ class SdlContext
 	[[nodiscard]] bool showOverlay(bool on);
 	[[nodiscard]] bool updateOverlay();
 
+	/** SDL_EVENT_USER_WINDOW_FIT */
+	void fitPendingWindows();
+
 	[[nodiscard]] bool grabMouse() const;
 	[[nodiscard]] bool toggleGrabMouse();
 	[[nodiscard]] bool setGrabMouse(bool enter);
@@ -227,6 +230,7 @@ class SdlContext
 	/** The window that shows the overlay, nullptr for none (RemoteApp) */
 	[[nodiscard]] SdlWindow* overlayWindow();
 	[[nodiscard]] bool resizeToScale(SdlWindow* window);
+	void fitPending(SdlWindow& window);
 	[[nodiscard]] bool useLocalScale() const;
 
 	[[nodiscard]] static BOOL preConnect(freerdp* instance);
@@ -278,7 +282,9 @@ class SdlContext
 	std::mutex _queue_mux;
 	std::queue<std::vector<SDL_Rect>> _queue;
 	/* SDL */
-	bool _fullscreen = false;
+	bool _fullscreen = false;       /* requested */
+	bool _windowFullscreen = false; /* what the windows are */
+	bool _fitPending = false;
 	bool _resizeable = false;
 	bool _grabMouse = false;
 	bool _grabKeyboard = false;
