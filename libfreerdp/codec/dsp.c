@@ -117,7 +117,11 @@ struct S_FREERDP_DSP_CONTEXT
 #endif
 
 #if defined(WITH_FAAC)
+#if defined(FAAC_VERSION_MAJOR)
+	faac_encoder* faac;
+#else
 	faacEncHandle faac;
+#endif
 	unsigned long faacInputSamples;
 	unsigned long faacMaxOutputBytes;
 #endif
@@ -736,6 +740,17 @@ static BOOL freerdp_dsp_encode_faac(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 			const size_t outLen = Stream_GetRemainingCapacity(out);
 			if ((outLen > UINT_MAX) || (context->faacInputSamples > UINT_MAX))
 				return FALSE;
+#if defined(FAAC_VERSION_MAJOR)
+			uint32_t bytes_written = 0;
+			const faac_status status = faac_encoder_encode(
+			    context->faac, Stream_Buffer(context->common.buffer),
+			    WINPR_ASSERTING_INT_CAST(uint32_t, context->faacInputSamples), Stream_Pointer(out),
+			    WINPR_ASSERTING_INT_CAST(uint32_t, outLen), &bytes_written);
+			if (status < 0)
+				return FALSE;
+			if (bytes_written > 0)
+				Stream_Seek(out, bytes_written);
+#else
 			const int rc =
 			    faacEncEncode(context->faac, Stream_BufferAs(context->common.buffer, int32_t),
 			                  WINPR_ASSERTING_INT_CAST(unsigned int, context->faacInputSamples),
@@ -744,6 +759,7 @@ static BOOL freerdp_dsp_encode_faac(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 				return FALSE;
 			if (rc > 0)
 				Stream_Seek(out, (size_t)rc);
+#endif
 			Stream_ResetPosition(context->common.buffer);
 		}
 	}
@@ -1505,7 +1521,11 @@ void freerdp_dsp_context_free(FREERDP_DSP_CONTEXT* context)
 #if defined(WITH_FAAC)
 
 		if (context->faac)
-			faacEncClose(context->faac);
+#if defined(FAAC_VERSION_MAJOR)
+		    faac_encoder_close(&context->faac);
+#else
+		    faacEncClose(context->faac);
+#endif
 
 #endif
 #if defined(WITH_SOXR)
@@ -1904,6 +1924,39 @@ BOOL freerdp_dsp_context_reset(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 
 	if (context->common.encoder)
 	{
+#if defined(FAAC_VERSION_MAJOR)
+		faac_params params = WINPR_C_ARRAY_INIT;
+		faac_encoder_info info = WINPR_C_ARRAY_INIT;
+
+		if (targetFormat->wBitsPerSample != 16)
+			return FALSE;
+
+		if (context->faac)
+			faac_encoder_close(&context->faac);
+
+		if (faac_params_init(&params, sizeof(params)) < 0)
+			return FALSE;
+
+		params.sample_rate = targetFormat->nSamplesPerSec;
+		params.channels = targetFormat->nChannels;
+		params.input_format = FAAC_INPUT_16BIT;
+		params.stream_format = FAAC_STREAM_RAW;
+		params.flags = FAAC_FLAG_TNS;
+		params.bandwidth = targetFormat->nAvgBytesPerSec;
+
+		if (faac_encoder_open(&params, &context->faac) < 0)
+			return FALSE;
+
+		info.struct_size = sizeof(info);
+		if (faac_encoder_get_info(context->faac, &info) < 0)
+		{
+			faac_encoder_close(&context->faac);
+			return FALSE;
+		}
+
+		context->faacInputSamples = (unsigned long)info.frame_samples * targetFormat->nChannels;
+		context->faacMaxOutputBytes = info.max_output_bytes;
+#else
 		faacEncConfigurationPtr cfg = nullptr;
 
 		if (targetFormat->wBitsPerSample != 16)
@@ -1927,6 +1980,7 @@ BOOL freerdp_dsp_context_reset(FREERDP_DSP_CONTEXT* WINPR_RESTRICT context,
 		const int rc = faacEncSetConfiguration(context->faac, cfg);
 		if (rc <= 0)
 			return FALSE;
+#endif
 	}
 
 #endif
