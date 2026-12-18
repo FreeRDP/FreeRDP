@@ -30,6 +30,7 @@
 #include <winpr/print.h>
 #include <winpr/debug.h>
 #include <winpr/environment.h>
+#include <winpr/interlocked.h>
 #include <winpr/wlog.h>
 
 #if defined(ANDROID)
@@ -66,6 +67,11 @@ LPCSTR WLOG_LEVELS[7] = { "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL", "O
 static INIT_ONCE g_WLogInitialized = INIT_ONCE_STATIC_INIT;
 static DWORD g_FilterCount = 0;
 static wLogFilter* g_Filters = nullptr;
+/* Counts the changes of the filters and of the levels. A logger keeps the filter level and the
+ * inherited level it read until this moves on: loggers made by WLog_Create() are no children of
+ * the root, so no walk of the tree reaches them (the transport's, made with the context, before
+ * the command line's /log-filters and /log-level are read). */
+static volatile LONG g_LevelGeneration = 0;
 static wLog* g_RootLog = nullptr;
 static char* g_GlobalPrefix = nullptr;
 
@@ -457,6 +463,16 @@ DWORD WLog_GetLogLevel(wLog* log)
 	if (!log)
 		return WLOG_OFF;
 
+	/* the filters or a level changed since this logger read them: read them again */
+	const LONG generation = g_LevelGeneration;
+	if (log->Generation != generation)
+	{
+		log->Generation = generation;
+		log->FilterLevel = WLOG_FILTER_NOT_INITIALIZED;
+		if (log->inherit)
+			log->Level = WLOG_LEVEL_INHERIT;
+	}
+
 	if (log->FilterLevel <= WLOG_FILTER_NOT_INITIALIZED)
 		log->FilterLevel = WLog_GetFilterLogLevel(log);
 
@@ -576,6 +592,7 @@ static BOOL WLog_AddStringLogFilters_int(wLog* root, LPCSTR filter)
 
 	g_FilterCount = size;
 	free(cp);
+	(void)InterlockedIncrement(&g_LevelGeneration);
 	return WLog_reset_log_filters(root);
 }
 
@@ -617,6 +634,7 @@ BOOL WLog_SetLogLevel(wLog* log, DWORD logLevel)
 
 	log->Level = logLevel;
 	log->inherit = (logLevel == WLOG_LEVEL_INHERIT);
+	(void)InterlockedIncrement(&g_LevelGeneration);
 
 	for (DWORD x = 0; x < log->ChildrenCount; x++)
 	{
@@ -746,6 +764,7 @@ BOOL WLog_ParseFilters(wLog* root)
 	free(g_Filters);
 	g_Filters = nullptr;
 	g_FilterCount = 0;
+	(void)InterlockedIncrement(&g_LevelGeneration);
 	nSize = GetEnvironmentVariableA(filter, nullptr, 0);
 
 	if (nSize < 1)

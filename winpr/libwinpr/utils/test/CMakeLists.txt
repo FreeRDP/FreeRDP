@@ -23,6 +23,7 @@ set(${MODULE_PREFIX}_TESTS
     TestASN1.c
     TestSAM.c
     TestWLog.c
+    TestWLogIndependent.c
     TestWLogCallback.c
     TestWLogTags.c
     TestHashTable.c
