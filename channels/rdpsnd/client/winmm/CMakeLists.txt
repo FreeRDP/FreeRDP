@@ -24,3 +24,7 @@ set(${MODULE_PREFIX}_LIBS winpr freerdp winmm.lib)
 include_directories(..)
 
 add_channel_client_subsystem_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} "" TRUE "")
+
+if(BUILD_TESTING)
+  add_subdirectory(test)
+endif()
