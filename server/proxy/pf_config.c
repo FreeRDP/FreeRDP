@@ -663,7 +663,7 @@ char* pf_config_decode_base64(const char* data, const char* name, size_t* pLengt
 			}
 		}
 
-		*pLength = length + 1;
+		*pLength = length;
 		return _strdup(data);
 	}
 
@@ -1246,8 +1246,9 @@ static BOOL pf_config_copy_string_n(char** dst, const char* src, size_t size)
 
 	if (src && (size > 0))
 	{
-		WINPR_ASSERT(strnlen(src, size) == size - 1);
-		*dst = calloc(size, sizeof(char));
+		if (size > SIZE_MAX - 1)
+			return FALSE;
+		*dst = calloc(size + 1ull, sizeof(char));
 		if (!*dst)
 			return FALSE;
 		memcpy(*dst, src, size);
