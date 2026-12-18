@@ -42,7 +42,7 @@ if(WITH_RDPECAM_GSTREAMER)
 endif()
 
 # currently camera redirect client is supported for platforms with Video4Linux, Android or macOS/iOS
-if(NOT ANDROID AND NOT APPLE)
+if(NOT ANDROID AND NOT APPLE AND NOT WIN32)
   find_package(V4L)
   if(V4L_FOUND)
     set(WITH_V4L ON)
