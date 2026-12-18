@@ -2158,6 +2158,7 @@ static PfChannelResult pf_rdpdr_back_data(proxyData* pdata,
                                           const BYTE* xdata, size_t xsize, UINT32 flags,
                                           size_t totalSize)
 {
+	PfChannelResult res = PF_CHANNEL_RESULT_DROP;
 	WINPR_ASSERT(pdata);
 	WINPR_ASSERT(channel);
 
@@ -2165,15 +2166,15 @@ static PfChannelResult pf_rdpdr_back_data(proxyData* pdata,
 	const BOOL rc = pf_channel_rdpdr_client_handle(
 	    pc, WINPR_ASSERTING_INT_CAST(UINT16, channel->back_channel_id), channel->channel_name,
 	    xdata, xsize, flags, totalSize);
+#if defined(WITH_PROXY_EMULATE_SMARTCARD)
+	if (pf_channel_smartcard_client_emulate(pc))
+		res = PF_CHANNEL_RESULT_DROP;
+#endif
 	proxy_data_return_client_context(pdata, pc);
 	if (!rc)
-		return PF_CHANNEL_RESULT_ERROR;
+		res = PF_CHANNEL_RESULT_ERROR;
 
-#if defined(WITH_PROXY_EMULATE_SMARTCARD)
-	if (pf_channel_smartcard_client_emulate((pClientContext*)pdata->pc))
-		return PF_CHANNEL_RESULT_DROP;
-#endif
-	return PF_CHANNEL_RESULT_DROP;
+	return res;
 }
 
 WINPR_ATTR_NODISCARD
@@ -2182,6 +2183,7 @@ static PfChannelResult pf_rdpdr_front_data(proxyData* pdata,
                                            const BYTE* xdata, size_t xsize, UINT32 flags,
                                            size_t totalSize)
 {
+
 	WINPR_ASSERT(pdata);
 	WINPR_ASSERT(channel);
 
@@ -2192,7 +2194,10 @@ static PfChannelResult pf_rdpdr_front_data(proxyData* pdata,
 		return PF_CHANNEL_RESULT_ERROR;
 
 #if defined(WITH_PROXY_EMULATE_SMARTCARD)
-	if (pf_channel_smartcard_client_emulate((pClientContext*)pdata->pc))
+	pClientContext* pc = proxy_data_get_client_context(pdata);
+	const BOOL emu = pf_channel_smartcard_client_emulate(pc);
+	proxy_data_return_client_context(pdata, pc);
+	if (emu)
 		return PF_CHANNEL_RESULT_DROP;
 #endif
 	return PF_CHANNEL_RESULT_DROP;
