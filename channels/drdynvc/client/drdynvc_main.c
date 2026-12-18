@@ -1152,6 +1152,14 @@ static DVCMAN_CHANNEL* dvcman_create_channel(drdynvcPlugin* drdynvc,
 	else
 	{
 		HashTable_Lock(dvcman->channelsById);
+		if (HashTable_Count(dvcman->channelsById) >= DRDYNVC_MAX_CHANNELS)
+		{
+			WLog_Print(drdynvc->log, WLOG_ERROR,
+			           "Too many open channels (%d), refusing ChannelId %" PRIu32 " (%s)!",
+			           DRDYNVC_MAX_CHANNELS, ChannelId, ChannelName);
+			*res = CHANNEL_RC_TOO_MANY_CHANNELS;
+			goto out;
+		}
 		channel = dvcman_channel_new(drdynvc, pChannelMgr, ChannelId, ChannelName);
 		if (!channel)
 		{

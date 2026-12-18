@@ -40,6 +40,8 @@
 
 typedef struct drdynvc_plugin drdynvcPlugin;
 
+#define DRDYNVC_MAX_CHANNELS 128
+
 typedef struct
 {
 	IWTSVirtualChannelManager iface;
