@@ -51,6 +51,8 @@
 #include "rdpsnd_common.h"
 #include "rdpsnd_main.h"
 
+#define MAX_MESSAGES_QUEUED 1024ull
+
 struct rdpsnd_plugin
 {
 	IWTSPlugin iface;
@@ -1326,6 +1328,13 @@ static UINT rdpsnd_virtual_channel_event_data_received(rdpsndPlugin* plugin, voi
 
 		if (plugin->async)
 		{
+			while (MessageQueue_Size(plugin->queue) > MAX_MESSAGES_QUEUED)
+			{
+				Sleep(1);
+				if (freerdp_shall_disconnect_context(plugin->rdpcontext))
+					return ERROR_INTERRUPT_STILL_CONNECTED;
+			}
+
 			if (!MessageQueue_Post(plugin->queue, nullptr, 0, plugin->data_in, nullptr))
 				return ERROR_INTERNAL_ERROR;
 			plugin->data_in = nullptr;
