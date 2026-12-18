@@ -209,58 +209,66 @@ static const char* rdg_pkt_type_to_string(int type)
 }
 
 WINPR_ATTR_NODISCARD
-static const char* flags_to_string(UINT32 flags, const t_flag_mapping* map, size_t elements)
+static const char* flags_to_string(UINT32 flags, const t_flag_mapping* map, size_t elements,
+                                   char* buffer, size_t size)
 {
-	static char buffer[1024] = WINPR_C_ARRAY_INIT;
 	char fields[12] = WINPR_C_ARRAY_INIT;
+
+	/* the caller owns the buffer and may pass it more than once, so clear it first */
+	if (size > 0)
+		buffer[0] = '\0';
 
 	for (size_t x = 0; x < elements; x++)
 	{
 		const t_flag_mapping* cur = &map[x];
 
 		if ((cur->code & flags) != 0)
-			winpr_str_append(cur->name, buffer, sizeof(buffer), "|");
+			winpr_str_append(cur->name, buffer, size, "|");
 	}
 
 	(void)sprintf_s(fields, ARRAYSIZE(fields), " [%04" PRIx32 "]", flags);
-	winpr_str_append(fields, buffer, sizeof(buffer), nullptr);
+	winpr_str_append(fields, buffer, size, nullptr);
 	return buffer;
 }
 
 WINPR_ATTR_NODISCARD
-static const char* channel_response_fields_present_to_string(UINT16 fieldsPresent)
+static const char* channel_response_fields_present_to_string(UINT16 fieldsPresent, char* buffer,
+                                                             size_t size)
 {
 	return flags_to_string(fieldsPresent, channel_response_fields_present,
-	                       ARRAYSIZE(channel_response_fields_present));
+	                       ARRAYSIZE(channel_response_fields_present), buffer, size);
 }
 
 WINPR_ATTR_NODISCARD
-static const char* tunnel_response_fields_present_to_string(UINT16 fieldsPresent)
+static const char* tunnel_response_fields_present_to_string(UINT16 fieldsPresent, char* buffer,
+                                                            size_t size)
 {
 	return flags_to_string(fieldsPresent, tunnel_response_fields_present,
-	                       ARRAYSIZE(tunnel_response_fields_present));
+	                       ARRAYSIZE(tunnel_response_fields_present), buffer, size);
 }
 
 WINPR_ATTR_NODISCARD
-static const char* tunnel_authorization_response_fields_present_to_string(UINT16 fieldsPresent)
+static const char* tunnel_authorization_response_fields_present_to_string(UINT16 fieldsPresent,
+                                                                          char* buffer, size_t size)
 {
 	return flags_to_string(fieldsPresent, tunnel_authorization_response_fields_present,
-	                       ARRAYSIZE(tunnel_authorization_response_fields_present));
+	                       ARRAYSIZE(tunnel_authorization_response_fields_present), buffer, size);
 }
 
 WINPR_ATTR_NODISCARD
-static const char* extended_auth_to_string(UINT16 auth)
+static const char* extended_auth_to_string(UINT16 auth, char* buffer, size_t size)
 {
 	if (auth == HTTP_EXTENDED_AUTH_NONE)
 		return "HTTP_EXTENDED_AUTH_NONE [0x0000]";
 
-	return flags_to_string(auth, extended_auth, ARRAYSIZE(extended_auth));
+	return flags_to_string(auth, extended_auth, ARRAYSIZE(extended_auth), buffer, size);
 }
 
 WINPR_ATTR_NODISCARD
-static const char* capabilities_enum_to_string(UINT32 capabilities)
+static const char* capabilities_enum_to_string(UINT32 capabilities, char* buffer, size_t size)
 {
-	return flags_to_string(capabilities, capabilities_enum, ARRAYSIZE(capabilities_enum));
+	return flags_to_string(capabilities, capabilities_enum, ARRAYSIZE(capabilities_enum), buffer,
+	                       size);
 }
 
 WINPR_ATTR_NODISCARD
@@ -950,6 +958,7 @@ static BOOL rdg_process_handshake_response(rdpRdg* rdg, wStream* s)
 	BYTE verMajor = 0;
 	BYTE verMinor = 0;
 	const char* error = nullptr;
+	char buffer[256] = WINPR_C_ARRAY_INIT;
 	WLog_Print(rdg->log, WLOG_DEBUG, "Handshake response received");
 
 	if (rdg->state != RDG_CLIENT_STATE_HANDSHAKE)
@@ -969,7 +978,8 @@ static BOOL rdg_process_handshake_response(rdpRdg* rdg, wStream* s)
 	WLog_Print(rdg->log, WLOG_DEBUG,
 	           "errorCode=%s, verMajor=%" PRId8 ", verMinor=%" PRId8 ", serverVersion=%" PRId16
 	           ", extendedAuth=%s",
-	           error, verMajor, verMinor, serverVersion, extended_auth_to_string(extendedAuth));
+	           error, verMajor, verMinor, serverVersion,
+	           extended_auth_to_string(extendedAuth, buffer, sizeof(buffer)));
 
 	if (FAILED((HRESULT)errorCode))
 	{
@@ -1001,12 +1011,14 @@ static BOOL rdg_process_tunnel_response_optional(rdpRdg* rdg, wStream* s, UINT16
 	if (fieldsPresent & HTTP_TUNNEL_RESPONSE_FIELD_CAPS)
 	{
 		UINT32 caps = 0;
+		char buffer[256] = WINPR_C_ARRAY_INIT;
 		if (!Stream_CheckAndLogRequiredLengthWLog(rdg->log, s, 4))
 			return FALSE;
 
 		Stream_Read_UINT32(s, caps);
 		rdg->udpSupported = (caps & HTTP_CAPABILITY_UDP_TRANSPORT) != 0;
-		WLog_Print(rdg->log, WLOG_DEBUG, "capabilities=%s", capabilities_enum_to_string(caps));
+		WLog_Print(rdg->log, WLOG_DEBUG, "capabilities=%s",
+		           capabilities_enum_to_string(caps, buffer, sizeof(buffer)));
 	}
 
 	if (fieldsPresent & HTTP_TUNNEL_RESPONSE_FIELD_SOH_REQ)
@@ -1057,6 +1069,7 @@ static BOOL rdg_process_tunnel_response(rdpRdg* rdg, wStream* s)
 	UINT16 fieldsPresent = 0;
 	UINT32 errorCode = 0;
 	const char* error = nullptr;
+	char buffer[256] = WINPR_C_ARRAY_INIT;
 	WLog_Print(rdg->log, WLOG_DEBUG, "Tunnel response received");
 
 	if (rdg->state != RDG_CLIENT_STATE_TUNNEL_CREATE)
@@ -1073,7 +1086,8 @@ static BOOL rdg_process_tunnel_response(rdpRdg* rdg, wStream* s)
 	Stream_Seek_UINT16(s); /* reserved */
 	error = rpc_error_to_string(errorCode);
 	WLog_Print(rdg->log, WLOG_DEBUG, "serverVersion=%" PRId16 ", errorCode=%s, fieldsPresent=%s",
-	           serverVersion, error, tunnel_response_fields_present_to_string(fieldsPresent));
+	           serverVersion, error,
+	           tunnel_response_fields_present_to_string(fieldsPresent, buffer, sizeof(buffer)));
 
 	if (FAILED((HRESULT)errorCode))
 	{
@@ -1094,6 +1108,7 @@ static BOOL rdg_process_tunnel_authorization_response(rdpRdg* rdg, wStream* s)
 	UINT32 errorCode = 0;
 	UINT16 fieldsPresent = 0;
 	const char* error = nullptr;
+	char buffer[256] = WINPR_C_ARRAY_INIT;
 	WLog_Print(rdg->log, WLOG_DEBUG, "Tunnel authorization received");
 
 	if (rdg->state != RDG_CLIENT_STATE_TUNNEL_AUTHORIZE)
@@ -1109,7 +1124,8 @@ static BOOL rdg_process_tunnel_authorization_response(rdpRdg* rdg, wStream* s)
 	Stream_Seek_UINT16(s); /* reserved */
 	error = rpc_error_to_string(errorCode);
 	WLog_Print(rdg->log, WLOG_DEBUG, "errorCode=%s, fieldsPresent=%s", error,
-	           tunnel_authorization_response_fields_present_to_string(fieldsPresent));
+	           tunnel_authorization_response_fields_present_to_string(fieldsPresent, buffer,
+	                                                                  sizeof(buffer)));
 
 	/* [MS-TSGU] 3.7.5.2.7 */
 	if (errorCode != S_OK && errorCode != E_PROXY_QUARANTINE_ACCESSDENIED)
@@ -1175,8 +1191,9 @@ static BOOL rdg_process_extauth_sspi(rdpRdg* rdg, wStream* s)
 	/* rdpRdg::auth only exists for (and until the end of) the SSPI_NTLM exchange */
 	if ((rdg->extAuth != HTTP_EXTENDED_AUTH_SSPI_NTLM) || !rdg->auth)
 	{
+		char buffer[256] = WINPR_C_ARRAY_INIT;
 		WLog_Print(rdg->log, WLOG_ERROR, "EXTAUTH_SSPI_NTLM but rdpRdg::extAuth=%s",
-		           extended_auth_to_string(rdg->extAuth));
+		           extended_auth_to_string(rdg->extAuth, buffer, sizeof(buffer)));
 		return FALSE;
 	}
 
@@ -1281,6 +1298,7 @@ static BOOL rdg_process_channel_response(rdpRdg* rdg, wStream* s)
 	UINT16 fieldsPresent = 0;
 	UINT32 errorCode = 0;
 	const char* error = nullptr;
+	char buffer[256] = WINPR_C_ARRAY_INIT;
 	WLog_Print(rdg->log, WLOG_DEBUG, "Channel response received");
 
 	if (rdg->state != RDG_CLIENT_STATE_CHANNEL_CREATE)
@@ -1296,12 +1314,13 @@ static BOOL rdg_process_channel_response(rdpRdg* rdg, wStream* s)
 	Stream_Seek_UINT16(s); /* reserved */
 	error = rpc_error_to_string(errorCode);
 	WLog_Print(rdg->log, WLOG_DEBUG, "channel response errorCode=%s, fieldsPresent=%s", error,
-	           channel_response_fields_present_to_string(fieldsPresent));
+	           channel_response_fields_present_to_string(fieldsPresent, buffer, sizeof(buffer)));
 
 	if (errorCode != S_OK)
 	{
-		WLog_Print(rdg->log, WLOG_ERROR, "channel response errorCode=%s, fieldsPresent=%s", error,
-		           channel_response_fields_present_to_string(fieldsPresent));
+		WLog_Print(
+		    rdg->log, WLOG_ERROR, "channel response errorCode=%s, fieldsPresent=%s", error,
+		    channel_response_fields_present_to_string(fieldsPresent, buffer, sizeof(buffer)));
 		freerdp_set_last_error_log(rdg->context, errorCode);
 		return FALSE;
 	}
