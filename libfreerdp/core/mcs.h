@@ -149,6 +149,8 @@ struct rdp_mcs
 	UINT32 channelMaxCount;
 	rdpMcsChannel* channels;
 	wLog* log;
+
+	BOOL serverConctrl; /* client: the server sent GCC block 0x0C09, see conctrl.c */
 };
 
 #define MCS_SEND_DATA_HEADER_MAX_LENGTH 8

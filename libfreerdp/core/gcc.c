@@ -38,6 +38,7 @@
 #include "gcc.h"
 #include "rdp.h"
 #include "nego.h"
+#include "conctrl.h"
 
 #include "../crypto/certificate.h"
 
@@ -124,7 +125,7 @@ static BOOL gcc_write_client_multitransport_channel_data(wStream* s, const rdpMc
 static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs);
 static BOOL gcc_read_server_multitransport_channel_data(wStream* s, rdpMcs* mcs);
 WINPR_ATTR_NODISCARD
-static BOOL gcc_read_server_conctrl_data(wStream* s, const rdpMcs* mcs);
+static BOOL gcc_read_server_conctrl_data(wStream* s, rdpMcs* mcs);
 static BOOL gcc_write_server_multitransport_channel_data(wStream* s, const rdpMcs* mcs);
 
 static rdpSettings* mcs_get_settings(rdpMcs* mcs)
@@ -2496,9 +2497,9 @@ BOOL gcc_read_client_multitransport_channel_data(wStream* s, rdpMcs* mcs)
  * @return \b TRUE for success, \b FALSE otherwise
  */
 
-/* The server's answer to gcc_write_client_conctrl_data(): a 32-bit value, 1 so far. Nothing
- * depends on it; "conctrl" is handled from Client Info on in any case. */
-static BOOL gcc_read_server_conctrl_data(wStream* s, const rdpMcs* mcs)
+/* The server's answer to gcc_write_client_conctrl_data(): a 32-bit value, 1 so far. Only with
+ * it does the core use the "conctrl" channel, see conctrl.c. */
+static BOOL gcc_read_server_conctrl_data(wStream* s, rdpMcs* mcs)
 {
 	WINPR_ASSERT(s);
 	WINPR_ASSERT(mcs);
@@ -2508,6 +2509,7 @@ static BOOL gcc_read_server_conctrl_data(wStream* s, const rdpMcs* mcs)
 	const UINT32 value = Stream_Get_UINT32(s);
 	WLog_Print(mcs->log, WLOG_DEBUG, "the server supports an early conctrl start (%" PRIu32 ")",
 	           value);
+	mcs->serverConctrl = (value != 0);
 	return TRUE;
 }
 
@@ -2515,7 +2517,8 @@ static BOOL gcc_read_server_conctrl_data(wStream* s, const rdpMcs* mcs)
  * Azure Virtual Desktop: Microsoft's clients send the block type MS-RDPBCGR lists as CS_UNUSED1
  * (0xC00C) with a 32-bit value of 1 when they offer the "conctrl" static channel. With it the
  * host sends the Initiate Multitransport Request, with ICE candidates, on "conctrl" instead of
- * the message channel. Written only when "conctrl" is in the channel list (/vc:conctrl).
+ * the message channel. Written whenever "conctrl" is in the channel list, where client.c puts
+ * it; the channel is used only if the server answers with block 0x0C09.
  */
 static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs)
 {
@@ -2525,7 +2528,8 @@ static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs)
 	BOOL found = FALSE;
 	for (UINT32 i = 0; i < mcs->channelCount; i++)
 	{
-		if (strncmp(mcs->channels[i].Name, "conctrl", sizeof(mcs->channels[i].Name)) == 0)
+		if (strncmp(mcs->channels[i].Name, CONCTRL_CHANNEL_NAME, sizeof(mcs->channels[i].Name)) ==
+		    0)
 			found = TRUE;
 	}
 	if (!found)

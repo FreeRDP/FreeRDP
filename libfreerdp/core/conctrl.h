@@ -29,6 +29,12 @@
 
 typedef struct rdp_conctrl rdpConctrl;
 
+/* The core registers this static channel for every client connection (client.c) and announces
+ * it with GCC block 0xC00C (gcc.c); it is used only if the server answers with block 0x0C09. */
+#define CONCTRL_CHANNEL_NAME "conctrl"
+#define CONCTRL_CHANNEL_OPTIONS \
+	(CHANNEL_OPTION_INITIALIZED | CHANNEL_OPTION_ENCRYPT_RDP | CHANNEL_OPTION_COMPRESS_RDP)
+
 FREERDP_LOCAL void conctrl_free(rdpConctrl* conctrl);
 
 WINPR_ATTR_MALLOC(conctrl_free, 1)
@@ -51,7 +57,7 @@ FREERDP_LOCAL BOOL conctrl_send_candidates(rdpConctrl* conctrl, const BYTE* json
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_send_mt_response(rdpConctrl* conctrl, UINT32 requestId, HRESULT hr);
 
-/* TRUE if the "conctrl" channel is part of the connection (loaded with /vc:conctrl). */
+/* TRUE if the server answered our GCC block 0xC00C with 0x0C09 and the channel is joined. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_wanted(const rdpConctrl* conctrl);
 
@@ -60,8 +66,8 @@ FREERDP_LOCAL BOOL conctrl_wanted(const rdpConctrl* conctrl);
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_peek_channel_id(wStream* s, UINT16* channelId);
 
-/* Sends the caps request on the "conctrl" static channel, once per connection. FALSE if the
- * channel is not part of the connection (the add-in was not loaded with /vc:conctrl). */
+/* After the Client Info PDU: notes the channel and, if conctrl_wanted(), sends the caps request
+ * on it, once per connection. TRUE if there is nothing to do. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL conctrl_start(rdpConctrl* conctrl);
 

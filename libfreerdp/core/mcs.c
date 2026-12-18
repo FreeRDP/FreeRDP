@@ -320,6 +320,7 @@ static int mcs_initialize_client_channels(rdpMcs* mcs, const rdpSettings* settin
 		cur->options = defchannel->options;
 	}
 
+	mcs->serverConctrl = FALSE;
 	return 0;
 }
 

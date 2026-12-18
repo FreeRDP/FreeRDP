@@ -19,15 +19,31 @@
 
 /*
  * Azure Virtual Desktop and Windows 365: when the client's GCC data carries block 0xC00C with
- * value 1 (written by gcc.c when "conctrl" is in the channel list), the host sends the
- * Initiate Multitransport Request with its ICE candidates on the "conctrl" static channel
- * instead of the message channel. Microsoft's clients do this.
+ * value 1, the host sends the Initiate Multitransport Request with its ICE candidates on the
+ * undocumented "conctrl" static channel instead of the message channel. Microsoft's clients
+ * (Windows App, Remote Desktop for Android) do this.
  *
- * Static channel add-ins are only connected after the connection sequence, which is too late,
- * so the core handles the channel: it sends the caps right after the Client Info PDU and from
- * then on reads every "conctrl" PDU itself, in every connection state. The conctrl add-in
- * (channels/conctrl, loaded with /vc:conctrl) only puts the channel into the connection.
- * PDU layout: see channels/conctrl/client/conctrl_main.c.
+ * The channel belongs to the core: client.c registers it for every client connection, like an
+ * add-in's channel but without a handler, gcc.c then writes block 0xC00C, and it is used only
+ * when the server answers with block 0x0C09. Static channel add-ins are connected after the
+ * connection sequence, which is too late, so the core sends the caps right after the Client
+ * Info PDU and from then on reads every "conctrl" PDU itself, in every connection state. A
+ * server that did not answer 0x0C09 gets no caps, and whatever it sends on the channel is
+ * dropped.
+ *
+ * The layout below was observed from the Android client; names are ours. Every PDU starts with
+ * a 32-bit little-endian type. In one capture the host left the upper 16 bits of the type
+ * uninitialized, so only the lower 16 bits are compared.
+ *
+ *   0x01 caps request   (client -> host)  "CAPS", u32 version 1, u32 length 16, u16 0x18, u16 1
+ *   0x02 caps response  (host -> client)  same layout
+ *   0x06 heartbeat      (host -> client)  u32 type, u32 value; about once a second
+ *   0x15 ICE candidates (both ways)       u32 type, u32 0, u16 version 1, u16 length, JSON
+ *   0x17 MT request     (host -> client)  u32 type, u32 requestId, u16 protocol, u16 reserved,
+ *                                          16-byte security cookie
+ *   0x18 MT response    (client -> host)  u32 type, u32 requestId, u32 HRESULT
+ *   0x03 / 0x04         (host request, client reply u32 0) after the switch to UDP; unknown
+ *   0x07, 0x0b, 0x10, 0x12, 0x2a          seen from the host
  *
  * The request (0x17) goes to multitransport_client_request_ice() with the host's candidates
  * (0x15, which comes first) and the gateway's TURN servers (iceServersConfig, from arm.c). The
@@ -53,7 +69,6 @@
 
 #define TAG FREERDP_TAG("core.conctrl")
 
-#define CONCTRL_CHANNEL_NAME "conctrl"
 #define CONCTRL_COOKIE_LENGTH 16
 #define CONCTRL_MAX_PDU ((size_t)64 * 1024)
 
@@ -167,7 +182,8 @@ static BOOL conctrl_send(rdpConctrl* conctrl, const BYTE* data, size_t length)
 
 BOOL conctrl_wanted(const rdpConctrl* conctrl)
 {
-	return conctrl && (conctrl_find_channel(conctrl->rdp) != 0);
+	return conctrl && conctrl->rdp->mcs && conctrl->rdp->mcs->serverConctrl &&
+	       (conctrl_find_channel(conctrl->rdp) != 0);
 }
 
 BOOL conctrl_peek_channel_id(wStream* s, UINT16* channelId)
@@ -195,8 +211,11 @@ BOOL conctrl_start(rdpConctrl* conctrl)
 		return TRUE;
 
 	conctrl->channelId = conctrl_find_channel(conctrl->rdp);
-	if (conctrl->channelId == 0)
-		return FALSE;
+	if (!conctrl_wanted(conctrl))
+	{
+		WLog_DBG(TAG, "the server did not answer GCC block 0xC00C, not using the channel");
+		return TRUE;
+	}
 
 	WLog_INFO(TAG, "sending caps on channel %" PRIu16, conctrl->channelId);
 	if (!conctrl_send(conctrl, conctrl_caps_request, sizeof(conctrl_caps_request)))
