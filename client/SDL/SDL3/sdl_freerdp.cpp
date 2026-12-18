@@ -247,6 +247,11 @@ static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const
 					break;
 					case SDL_EVENT_USER_UPDATE:
 					{
+						/* This pass draws every queued batch, so the update events behind this one
+						 * have nothing left to do. Drop them before the batches are taken: a batch
+						 * pushed from here on keeps its event. */
+						SDL_FlushEvent(SDL_EVENT_USER_UPDATE);
+
 						std::vector<SDL_Rect> rectangles;
 						std::vector<SDL_Rect> cur;
 						do
