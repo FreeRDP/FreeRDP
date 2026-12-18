@@ -45,6 +45,10 @@
  * without data (an audible gap). /sound:latency:<ms> overrides it. */
 #define WINMM_DEFAULT_PREBUFFER_MS 100
 
+/* Queued audio beyond the latency, same slack as rdpsnd_detect_overrun() and
+ * the SDL and Mac backends. */
+#define WINMM_OVERRUN_SLACK_MS 200ull
+
 typedef struct
 {
 	rdpsndDevicePlugin device;
@@ -57,7 +61,7 @@ typedef struct
 	HANDLE hThread;
 	DWORD threadId;
 	CRITICAL_SECTION cs;
-	size_t pending; /* buffers written and not played yet, guarded by cs */
+	size_t pending; /* bytes written and not played yet, guarded by cs */
 } rdpsndWinmmPlugin;
 
 static void rdpsnd_winmm_close(rdpsndDevicePlugin* device);
@@ -116,8 +120,7 @@ static DWORD WINAPI waveOutProc(LPVOID lpParameter)
 			LPWAVEHDR waveHdr = (LPWAVEHDR)msg.lParam;
 			EnterCriticalSection(&winmm->cs);
 			waveOutUnprepareHeader((HWAVEOUT)msg.wParam, waveHdr, sizeof(WAVEHDR));
-			if (winmm->pending > 0)
-				winmm->pending--;
+			winmm->pending -= MIN(winmm->pending, waveHdr->dwBufferLength);
 			LeaveCriticalSection(&winmm->cs);
 			free(waveHdr->lpData);
 			free(waveHdr);
@@ -317,12 +320,18 @@ static BOOL rdpsnd_winmm_write(rdpsndWinmmPlugin* winmm, const BYTE* data, size_
 		goto fail;
 	}
 
-	winmm->pending++;
+	winmm->pending += size;
 	return TRUE;
 fail:
 	free(lpWaveHdr->lpData);
 	free(lpWaveHdr);
 	return FALSE;
+}
+
+static UINT rdpsnd_winmm_bytes_to_ms(const rdpsndWinmmPlugin* winmm, size_t bytes)
+{
+	const UINT64 ms = 1000ull * bytes / MAX(winmm->format.nAvgBytesPerSec, 1);
+	return (UINT)MIN(ms, UINT32_MAX);
 }
 
 static UINT rdpsnd_winmm_play(rdpsndDevicePlugin* device, const BYTE* data, size_t size)
@@ -335,24 +344,38 @@ static UINT rdpsnd_winmm_play(rdpsndDevicePlugin* device, const BYTE* data, size
 	if (size > UINT32_MAX)
 		return 0;
 
+	const UINT32 latency = (winmm->latency > 0) ? winmm->latency : WINMM_DEFAULT_PREBUFFER_MS;
+
 	EnterCriticalSection(&winmm->cs);
+
+	/* The device never skips: whatever piles up here, as the burst after a
+	 * network stall, would delay the sound for the rest of the session. */
+	const UINT queuedMs = rdpsnd_winmm_bytes_to_ms(winmm, winmm->pending);
+	const UINT sizeMs = rdpsnd_winmm_bytes_to_ms(winmm, size);
+	if (queuedMs > 1ull * sizeMs + latency + WINMM_OVERRUN_SLACK_MS)
+	{
+		LeaveCriticalSection(&winmm->cs);
+		WLog_Print(winmm->log, WLOG_DEBUG, "%u ms queued, dropping %u ms", queuedMs, sizeMs);
+		return queuedMs;
+	}
 
 	/* The device plays whatever it has queued and nothing more: when it ran
 	 * out (or has not started), put some silence in front of this audio so
 	 * that the next packets have time to arrive before it is played out. */
 	if (winmm->pending == 0)
 	{
-		const UINT32 ms = (winmm->latency > 0) ? winmm->latency : WINMM_DEFAULT_PREBUFFER_MS;
 		const size_t align = MAX(winmm->format.nBlockAlign, 1);
-		const size_t silence = (1ull * winmm->format.nAvgBytesPerSec * ms / 1000) / align * align;
+		const size_t silence =
+		    (1ull * winmm->format.nAvgBytesPerSec * latency / 1000) / align * align;
 
 		if ((silence > 0) && !rdpsnd_winmm_write(winmm, nullptr, silence))
-			WLog_Print(winmm->log, WLOG_WARN, "could not queue %" PRIu32 " ms of silence", ms);
+			WLog_Print(winmm->log, WLOG_WARN, "could not queue %" PRIu32 " ms of silence", latency);
 	}
 
 	const BOOL rc = rdpsnd_winmm_write(winmm, data, size);
+	const UINT delayMs = rdpsnd_winmm_bytes_to_ms(winmm, winmm->pending);
 	LeaveCriticalSection(&winmm->cs);
-	return rc ? winmm->latency : 0;
+	return rc ? delayMs : 0;
 }
 
 static void rdpsnd_winmm_parse_addin_args(rdpsndDevicePlugin* device, const ADDIN_ARGV* args)
