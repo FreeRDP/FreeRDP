@@ -138,6 +138,7 @@ struct xf_clipboard
 
 	CliprdrFileContext* file;
 	BOOL isImageContent;
+	xfCliprdrFormat pngFormat;
 	Atom* clientAvailableFormatAtoms;
 	size_t clientAvailableFormatAtomsCount;
 
@@ -161,6 +162,7 @@ static const char mime_mate_copied_files[] = "x-special/mate-copied-files";
 
 static const char type_FileGroupDescriptorW[] = "FileGroupDescriptorW";
 static const char type_HtmlFormat[] = "HTML Format";
+static const char type_PNG[] = "PNG";
 
 static void xf_cliprdr_clear_cached_data(xfClipboard* clipboard);
 static UINT xf_cliprdr_send_client_format_list(xfClipboard* clipboard);
@@ -427,6 +429,14 @@ static const xfCliprdrFormat* xf_cliprdr_get_client_available_format_by_id(xfCli
                                                                            UINT32 formatId)
 {
 	WINPR_ASSERT(clipboard);
+
+	if ((clipboard->pngFormat.formatToRequest != 0) &&
+	    (formatId == clipboard->pngFormat.formatToRequest))
+	{
+		if (!xf_cliprdr_is_atom_available(clipboard, clipboard->pngFormat.atom))
+			return nullptr;
+		return &clipboard->pngFormat;
+	}
 
 	const BOOL formatIsHtml = formatId == ClipboardGetFormatId(clipboard->system, type_HtmlFormat);
 	const BOOL fetchImage = clipboard->isImageContent && formatIsHtml;
@@ -746,6 +756,26 @@ static BOOL xf_cliprdr_should_add_format(const CLIPRDR_FORMAT* formats, size_t c
 	return TRUE;
 }
 
+static void xf_cliprdr_add_png_format(xfClipboard* clipboard, CLIPRDR_FORMAT* formats,
+                                      UINT32* numFormats, Atom target)
+{
+	WINPR_ASSERT(clipboard);
+	WINPR_ASSERT(numFormats);
+
+	const xfCliprdrFormat* png = &clipboard->pngFormat;
+	if ((png->formatToRequest == 0) || (png->atom != target))
+		return;
+	if (!xf_cliprdr_should_add_format(formats, *numFormats, png))
+		return;
+
+	CLIPRDR_FORMAT* cformat = &formats[*numFormats];
+	cformat->formatId = png->formatToRequest;
+	cformat->formatName = _strdup(png->formatName);
+	if (!cformat->formatName)
+		return;
+	*numFormats += 1;
+}
+
 WINPR_ATTR_NODISCARD
 static CLIPRDR_FORMAT* xf_cliprdr_get_formats_from_targets(xfClipboard* clipboard,
                                                            UINT32* numFormats, Atom** atoms,
@@ -779,7 +809,7 @@ static CLIPRDR_FORMAT* xf_cliprdr_get_formats_from_targets(xfClipboard* clipboar
 
 	if (proplength > 0)
 	{
-		unsigned long length = proplength + 1;
+		unsigned long length = proplength + 2;
 		if (!data)
 		{
 			WLog_Print(clipboard->log, WLOG_ERROR,
@@ -803,6 +833,7 @@ static CLIPRDR_FORMAT* xf_cliprdr_get_formats_from_targets(xfClipboard* clipboar
 		{
 			Atom tatom = WINPR_PACKED_ALIGN_CAST(Atom*, data)[i];
 			const xfCliprdrFormat* format = xf_cliprdr_get_client_format_by_atom(clipboard, tatom);
+			xf_cliprdr_add_png_format(clipboard, formats, numFormats, tatom);
 
 			if (xf_cliprdr_should_add_format(formats, *numFormats, format))
 			{
@@ -2883,6 +2914,19 @@ xfClipboard* xf_clipboard_new(xfContext* xfc, BOOL relieveFilenameRestriction)
 		clientFormat->isImage = TRUE;
 	}
 
+	{
+		const UINT32 pngId = ClipboardRegisterFormat(clipboard->system, type_PNG);
+		if (pngId != 0)
+		{
+			xfCliprdrFormat* png = &clipboard->pngFormat;
+			png->atom = Logging_XInternAtom(clipboard->log, xfc->display, mime_png, False);
+			png->formatToRequest = png->localFormat = pngId;
+			png->formatName = _strdup(type_PNG);
+			if (!png->formatName)
+				goto fail;
+		}
+	}
+
 	clientFormat = &clipboard->clientFormats[n++];
 	clientFormat->atom = Logging_XInternAtom(clipboard->log, xfc->display, mime_html, False);
 	clientFormat->formatToRequest = ClipboardGetFormatId(xfc->clipboard->system, type_HtmlFormat);
@@ -3019,6 +3063,7 @@ void xf_clipboard_free(xfClipboard* clipboard)
 		xfCliprdrFormat* format = &clipboard->clientFormats[i];
 		free(format->formatName);
 	}
+	free(clipboard->pngFormat.formatName);
 
 	cliprdr_file_context_free(clipboard->file);
 
