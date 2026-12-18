@@ -153,15 +153,14 @@ static BOOL StreamPool_EnsureCapacity(wStreamPool* pool, size_t count, BOOL used
 
 	if (new_cap > 0)
 	{
-		struct s_StreamPoolEntry* new_arr = nullptr;
-
-		if (*cap < *size + count)
-			*cap += count;
-
-		new_arr =
+		struct s_StreamPoolEntry* new_arr =
 		    (struct s_StreamPoolEntry*)realloc(*array, sizeof(struct s_StreamPoolEntry) * new_cap);
+
+		/* On failure neither the block nor its recorded capacity has changed, so report
+		 * whether count more entries fit as it is: yes after a refused shrink, no after a
+		 * refused growth. */
 		if (!new_arr)
-			return FALSE;
+			return (*size + count <= *cap);
 		*cap = new_cap;
 		*array = new_arr;
 	}
@@ -195,13 +194,15 @@ static void StreamPool_ShiftUsed(wStreamPool* pool, size_t index)
  * Adds a used stream to the pool.
  */
 
-static void StreamPool_AddUsed(wStreamPool* pool, wStream* s)
+static BOOL StreamPool_AddUsed(wStreamPool* pool, wStream* s)
 {
 	ispoolvalid(pool);
 
-	StreamPool_EnsureCapacity(pool, 1, TRUE);
+	if (!StreamPool_EnsureCapacity(pool, 1, TRUE))
+		return FALSE;
 	pool->uArray[pool->uSize] = add_entry(s);
 	pool->uSize++;
+	return TRUE;
 }
 
 /**
@@ -295,7 +296,11 @@ wStream* StreamPool_Take(wStreamPool* pool, size_t size)
 	{
 		s->pool = pool;
 		s->count = 1;
-		StreamPool_AddUsed(pool, s);
+		if (!StreamPool_AddUsed(pool, s))
+		{
+			Stream_Free(s, s->isAllocatedStream);
+			s = nullptr;
+		}
 	}
 
 out_fail:
@@ -312,7 +317,6 @@ static void StreamPool_Remove(wStreamPool* pool, wStream* s)
 {
 	ispoolvalid(pool);
 
-	StreamPool_EnsureCapacity(pool, 1, FALSE);
 	Stream_EnsureValidity(s);
 	StreamPool_ShrinkToCommonLimit(s);
 	for (size_t x = 0; x < pool->aSize; x++)
@@ -321,10 +325,16 @@ static void StreamPool_Remove(wStreamPool* pool, wStream* s)
 		if (cs == s)
 			return;
 	}
+	StreamPool_RemoveUsed(pool, s);
+
+	/* A stream the available array has no slot for can not be cached, so it is freed here. */
+	if (!StreamPool_EnsureCapacity(pool, 1, FALSE))
+	{
+		Stream_Free(s, s->isAllocatedStream);
+		return;
+	}
 	pool->aArray[(pool->aSize)++] = add_entry(s);
 	ispoolvalid(pool);
-
-	StreamPool_RemoveUsed(pool, s);
 }
 
 static void StreamPool_ReleaseOrReturn(wStreamPool* pool, wStream* s)
