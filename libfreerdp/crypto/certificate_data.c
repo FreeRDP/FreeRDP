@@ -72,7 +72,7 @@ static char* freerdp_certificate_data_hash_(const char* hostname, UINT16 port)
 
 	char* hash = nullptr;
 	size_t len = 0;
-	winpr_asprintf(&hash, &len, "%s_%" PRIu16 ".pem", hostname, port);
+	winpr_asprintf(&hash, &len, "%s_%" PRIu16 ".pem", str, port);
 	winpr_zfree(str);
 	return hash;
 }
