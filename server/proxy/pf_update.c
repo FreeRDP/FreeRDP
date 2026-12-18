@@ -56,7 +56,7 @@ static BOOL pf_server_refresh_rect(rdpContext* context, BYTE count, const RECTAN
 		copy = calloc(count, sizeof(RECTANGLE_16));
 		if (!copy)
 		{
-			proxy_data_return_client_context(pc->pdata, pc);
+			proxy_data_return_client_context(ps->pdata, pc);
 			return FALSE;
 		}
 
@@ -64,7 +64,7 @@ static BOOL pf_server_refresh_rect(rdpContext* context, BYTE count, const RECTAN
 	}
 
 	BOOL rc = pf_client_post_message(pc, MakeMessageId(Update, RefreshRect), count, copy);
-	proxy_data_return_client_context(pc->pdata, pc);
+	proxy_data_return_client_context(ps->pdata, pc);
 	return rc;
 }
 
@@ -94,7 +94,7 @@ static BOOL pf_server_suppress_output(rdpContext* context, BYTE allow, const REC
 	}
 
 	BOOL rc = pf_client_post_message(pc, MakeMessageId(Update, SuppressOutput), allow, copy);
-	proxy_data_return_client_context(pc->pdata, pc);
+	proxy_data_return_client_context(ps->pdata, pc);
 	return rc;
 }
 

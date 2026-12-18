@@ -505,7 +505,7 @@ static BOOL pf_server_receive_channel_data_hook(freerdp_peer* peer, UINT16 chann
 					goto original_cb;
 
 				const BOOL rc = IFCALLRESULT(TRUE, pc->sendChannelData, pc, &ev);
-				proxy_data_return_client_context(pc->pdata, pc);
+				proxy_data_return_client_context(ps->pdata, pc);
 				return rc;
 			}
 			case PF_CHANNEL_RESULT_DROP:

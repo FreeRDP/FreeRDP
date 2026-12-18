@@ -383,8 +383,9 @@ void pf_channel_smartcard_client_free(pClientContext* pc)
 BOOL pf_channel_smartcard_client_emulate(pClientContext* pc)
 {
 	BOOL rc = FALSE;
+	if (!pc)
+		return FALSE;
 
-	WINPR_ASSERT(pc);
 	WINPR_ASSERT(pc->interceptContextMap);
 
 	/* Called from the peer thread as well, the client thread removes (and frees) the entry in
