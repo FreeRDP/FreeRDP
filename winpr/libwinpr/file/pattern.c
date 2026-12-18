@@ -32,9 +32,6 @@
 #include <fcntl.h>
 #endif
 
-#include "../log.h"
-#define TAG WINPR_TAG("file")
-
 /**
  * File System Behavior in the Microsoft Windows Environment:
  * http://download.microsoft.com/download/4/3/8/43889780-8d45-4b2e-9d3a-c696a890309f/File%20System%20Behavior%20Overview.pdf
@@ -193,7 +190,11 @@ static BOOL FilePatternMatchSubExpressionA(LPCSTR lpFileName, size_t cchFileName
 	}
 	else if (*lpWildcard == '~')
 	{
-		WLog_ERR(TAG, "warning: unimplemented '~' pattern match");
+		/* TODO: the DOS wildcards '~*', '~?' and '~.' are not implemented.
+		 *
+		 * Do not log here: this runs once per wildcard and directory entry,
+		 * and the pattern may be chosen by the peer (redirected drive,
+		 * IRP_MN_QUERY_DIRECTORY). */
 		return TRUE;
 	}
 
