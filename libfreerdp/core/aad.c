@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include <freerdp/crypto/crypto.h>
+#include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
 #include "../crypto/privatekey.h"
 #include <freerdp/utils/http.h>
@@ -277,6 +278,63 @@ void aad_set_arm_device_id(rdpAad* aad, const char* deviceId)
 	(void)UuidCreateNil(&aad->armDeviceId);
 }
 
+/* The issuer is "CN = MS-Organization-P2P-Access [<year>]"; the year varies, so match that
+ * exact form, not just a prefix. */
+WINPR_ATTR_NODISCARD
+static BOOL aad_is_p2p_access_issuer(const char* issuer)
+{
+	const char prefix[] = "CN = MS-Organization-P2P-Access [";
+	const size_t plen = sizeof(prefix) - 1;
+
+	if (!issuer || (strncmp(issuer, prefix, plen) != 0))
+		return FALSE;
+
+	const char* year = &issuer[plen];
+	for (size_t x = 0; x < 4; x++)
+	{
+		if ((year[x] < '0') || (year[x] > '9'))
+			return FALSE;
+	}
+	return (year[4] == ']') && (year[5] == '\0');
+}
+
+/* A Microsoft Entra joined host answering PROTOCOL_RDSAAD presents a certificate issued by
+ * "MS-Organization-P2P-Access [<year>]" with subject "DC=<tenant id>, CN=<device id>".
+ * The token can be requested for .../id/<device id> or .../name/<hostname>; some hosts
+ * reject the latter with SEC_E_INVALID_TOKEN. Use the device id from the server certificate
+ * kept by the TLS handshake when nothing more specific was configured. */
+static void aad_detect_device_id_from_server_certificate(rdpAad* aad)
+{
+	WINPR_ASSERT(aad);
+	WINPR_ASSERT(aad->rdpcontext);
+
+	const rdpSettings* remoteSettings = freerdp_get_remote_settings(aad->rdpcontext);
+	const rdpCertificate* cert =
+	    remoteSettings ? freerdp_settings_get_pointer(remoteSettings, FreeRDP_RdpServerCertificate)
+	                   : nullptr;
+	if (!cert)
+		return;
+
+	char* issuer = freerdp_certificate_get_issuer(cert);
+	char* deviceId = nullptr;
+	if (aad_is_p2p_access_issuer(issuer))
+		deviceId = freerdp_certificate_get_common_name(cert, nullptr);
+
+	if (deviceId)
+	{
+		aad_set_arm_device_id(aad, deviceId);
+
+		RPC_STATUS status = RPC_S_OK;
+		if (!UuidIsNil(&aad->armDeviceId, &status))
+			WLog_Print(aad->log, WLOG_DEBUG,
+			           "Using Entra device id %s from the server certificate [%s] for RDS AAD",
+			           deviceId, issuer);
+	}
+
+	free(deviceId);
+	free(issuer);
+}
+
 int aad_client_begin(rdpAad* aad)
 {
 	size_t size = 0;
@@ -290,6 +348,8 @@ int aad_client_begin(rdpAad* aad)
 	char deviceId[37] = WINPR_C_ARRAY_INIT;
 	RPC_STATUS status = RPC_S_OK;
 	const char* target = freerdp_settings_get_string(settings, FreeRDP_AadServerHostname);
+	if (!target && UuidIsNil(&aad->armDeviceId, &status))
+		aad_detect_device_id_from_server_certificate(aad);
 	const BOOL byId = !target && !UuidIsNil(&aad->armDeviceId, &status);
 	if (!target)
 		target = byId ? freerdp_guid2str(&aad->armDeviceId, deviceId, sizeof(deviceId))
