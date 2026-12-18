@@ -272,6 +272,24 @@ static int TestFileFindFirstFileA(const char* str)
 	if (!find_first_file_fail(BasePathInvalid))
 		goto fail;
 
+	/* A pattern longer than any file name must be rejected, not matched
+	 * against the directory entries */
+	CHAR LongPattern[3 * MAX_PATH + 2] = WINPR_C_ARRAY_INIT;
+	LongPattern[0] = '*';
+	for (size_t x = 1; x + 2 < ARRAYSIZE(LongPattern); x += 2)
+	{
+		LongPattern[x] = '~';
+		LongPattern[x + 1] = '?';
+	}
+
+	CHAR FilePathLong[TEST_MAX_PATH] = WINPR_C_ARRAY_INIT;
+	strncpy(FilePathLong, str, ARRAYSIZE(FilePathLong) - 1);
+	if (FAILED(NativePathCchAppendA(FilePathLong, TEST_MAX_PATH, LongPattern)))
+		goto fail;
+
+	if (!find_first_file_fail(FilePathLong))
+		goto fail;
+
 	if (!list_directory_dot(BasePath, files))
 		goto fail;
 

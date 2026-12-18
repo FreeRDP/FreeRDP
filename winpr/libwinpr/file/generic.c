@@ -1235,6 +1235,16 @@ HANDLE FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData)
 	if (patternlen == 0)
 		goto fail;
 
+	/* The pattern is matched against every directory entry, so its length
+	 * must be bounded. WIN32_FIND_DATA::cFileName holds at most MAX_PATH
+	 * characters of up to 3 bytes each in UTF-8, no file name pattern needs
+	 * to be longer. */
+	if (patternlen > 3ull * MAX_PATH)
+	{
+		SetLastError(ERROR_INVALID_NAME);
+		goto fail;
+	}
+
 	pFileSearch = file_search_new(lpFileName, flen - patternlen, ptr + 1, patternlen);
 
 	if (!pFileSearch)
