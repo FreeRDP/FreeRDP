@@ -148,6 +148,9 @@ cmake_dependent_option(WITH_RDPEUDP_SERVER "[experimental] Server UDP multitrans
 cmake_dependent_option(
   WITH_LIBJUICE "[experimental] ICE with libjuice for UDP to Azure Virtual Desktop hosts" ON "WITH_RDPEUDP" OFF
 )
+cmake_dependent_option(
+  WITH_LIBJUICE_FETCH "Download and build libjuice in place when it is not installed" ON "WITH_LIBJUICE" OFF
+)
 option(WITH_FFMPEG "Enable FFMPEG for audio/video encoding/decoding" ON)
 cmake_dependent_option(WITH_DSP_FFMPEG "Use FFMPEG for audio encoding/decoding" ON "WITH_FFMPEG" OFF)
 cmake_dependent_option(WITH_VIDEO_FFMPEG "Use FFMPEG for video encoding/decoding" ON "WITH_FFMPEG" OFF)

@@ -171,10 +171,7 @@ if(WITH_OPUS)
 endif()
 
 if(WITH_LIBJUICE)
-  find_package(LibJuice REQUIRED)
-  set_target_properties(LibJuice::LibJuice PROPERTIES IMPORTED_GLOBAL TRUE)
-  freerdp_library_add(LibJuice::LibJuice)
-  freerdp_pc_add_library_private("juice")
+  include(FetchContentLibJuice)
 endif()
 
 if(WITH_SWSCALE)
