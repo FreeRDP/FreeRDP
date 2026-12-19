@@ -47,6 +47,10 @@
 
 #define RESPONSE_SIZE_LIMIT (64ULL * 1024ULL * 1024ULL)
 
+/* A peer that keeps sending never lets a read fail, so the response timeout and the abort event
+ * are also checked after at most this many received bytes. */
+#define RESPONSE_CHECK_INTERVAL 4096U
+
 /* The peer chooses the names of cookies and authentication schemes and how many of them it sends.
  * The containers they are kept in (a linked list, hash tables with an unkeyed hash) are only fast
  * while they are small, so limit the number of entries. Browsers keep less than 200 cookies per
@@ -106,6 +110,10 @@ static wHashTable* HashTable_New_String(void);
 #define sleep_or_timeout(bio, context, startMS, timeoutMS) \
 	sleep_or_timeout_((bio), (context), (startMS), (timeoutMS), __FILE__, __func__, __LINE__)
 static BOOL sleep_or_timeout_(BIO* bio, rdpContext* context, UINT64 startMS, UINT32 timeoutMS,
+                              const char* file, const char* fkt, size_t line);
+#define timeout_or_abort(context, startMS, timeoutMS) \
+	timeout_or_abort_((context), (startMS), (timeoutMS), __FILE__, __func__, __LINE__)
+static BOOL timeout_or_abort_(rdpContext* context, UINT64 startMS, UINT32 timeoutMS,
                               const char* file, const char* fkt, size_t line);
 
 static BOOL strings_equals_nocase(const void* obj1, const void* obj2)
@@ -1152,10 +1160,9 @@ int http_chuncked_read(BIO* bio, rdpContext* context, BYTE* pBuffer, size_t size
 	}
 }
 
-BOOL sleep_or_timeout_(BIO* bio, rdpContext* context, UINT64 startMS, UINT32 timeoutMS,
-                       const char* file, const char* fkt, size_t line)
+BOOL timeout_or_abort_(rdpContext* context, UINT64 startMS, UINT32 timeoutMS, const char* file,
+                       const char* fkt, size_t line)
 {
-	WINPR_ASSERT(bio);
 	WINPR_ASSERT(context);
 
 	const UINT64 nowMS = GetTickCount64();
@@ -1168,6 +1175,17 @@ BOOL sleep_or_timeout_(BIO* bio, rdpContext* context, UINT64 startMS, UINT32 tim
 			                      timeoutMS);
 		return TRUE;
 	}
+	return freerdp_shall_disconnect_context(context);
+}
+
+BOOL sleep_or_timeout_(BIO* bio, rdpContext* context, UINT64 startMS, UINT32 timeoutMS,
+                       const char* file, const char* fkt, size_t line)
+{
+	WINPR_ASSERT(bio);
+	WINPR_ASSERT(context);
+
+	if (timeout_or_abort_(context, startMS, timeoutMS, file, fkt, line))
+		return TRUE;
 	if (!BIO_should_retry(bio))
 	{
 		DWORD level = WLOG_ERROR;
@@ -1179,8 +1197,6 @@ BOOL sleep_or_timeout_(BIO* bio, rdpContext* context, UINT64 startMS, UINT32 tim
 		}
 		return TRUE;
 	}
-	if (freerdp_shall_disconnect_context(context))
-		return TRUE;
 
 	SwitchToThread();
 	return FALSE;
@@ -1222,6 +1238,11 @@ static SSIZE_T http_response_recv_line(rdpTls* tls, HttpResponse* response)
 			goto out_error;
 
 		position = Stream_GetPosition(response->data);
+
+		/* the header is read byte by byte */
+		if (((position % RESPONSE_CHECK_INTERVAL) == 0) &&
+		    timeout_or_abort(tls->context, startMS, timeoutMS))
+			goto out_error;
 
 		if (position < 4)
 			continue;
@@ -1265,14 +1286,23 @@ static BOOL http_response_recv_body(rdpTls* tls, HttpResponse* response, BOOL re
 		int full_len = 0;
 		do
 		{
+			if (timeout_or_abort(tls->context, startMS, timeoutMS))
+				goto out_error;
+
 			if (!Stream_EnsureRemainingCapacity(response->data, 2048))
 				goto out_error;
 
+			/* http_chuncked_read only returns with a full buffer while data is available, so
+			 * limit the buffer to get back to the check above in time. */
+			const size_t size =
+			    MIN(Stream_GetRemainingCapacity(response->data), RESPONSE_CHECK_INTERVAL);
 			int status = http_chuncked_read(tls->bio, tls->context, Stream_Pointer(response->data),
-			                                Stream_GetRemainingCapacity(response->data), &ctx);
+			                                size, &ctx);
 			if (status <= 0)
 			{
-				if (sleep_or_timeout(tls->bio, tls->context, startMS, timeoutMS))
+				/* the last chunk without any data before it is the end, not a failed read */
+				if (((status < 0) || (ctx.state != ChunkStateEnd)) &&
+				    sleep_or_timeout(tls->bio, tls->context, startMS, timeoutMS))
 					goto out_error;
 			}
 			else
@@ -1293,6 +1323,9 @@ static BOOL http_response_recv_body(rdpTls* tls, HttpResponse* response, BOOL re
 		while (response->BodyLength < bodyLength)
 		{
 			int status = 0;
+
+			if (timeout_or_abort(tls->context, startMS, timeoutMS))
+				goto out_error;
 
 			if (!Stream_EnsureRemainingCapacity(response->data, bodyLength - response->BodyLength))
 				goto out_error;

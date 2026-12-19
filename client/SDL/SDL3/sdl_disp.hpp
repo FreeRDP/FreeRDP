@@ -28,6 +28,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <sdl_common_utils.hpp>
+
 class sdlDispContext
 {
 
@@ -68,6 +70,9 @@ class sdlDispContext
 	[[nodiscard]] static Uint32 SDLCALL OnTimer(void* param, SDL_TimerID timerID, Uint32 interval);
 
 	SdlContext* _sdl = nullptr;
+	/* The channel is closed on the drdynvc thread, layouts are sent from the timer and the UI
+	 * thread: guards _disp and what is kept about the last layout sent. */
+	CriticalSection _lock;
 	DispClientContext* _disp = nullptr;
 	UINT64 _lastSentDate = 0;
 	bool _activated = false;

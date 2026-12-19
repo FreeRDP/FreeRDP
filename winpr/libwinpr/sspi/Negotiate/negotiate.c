@@ -343,11 +343,6 @@ static BOOL negotiate_get_config(void* pAuthData, BOOL* kerberos, BOOL* ntlm, BO
 	*u2u = FALSE;
 #endif
 
-	if (negotiate_get_config_from_auth_package_list(pAuthData, kerberos, ntlm, u2u))
-	{
-		return TRUE; // use explicit authentication package list
-	}
-
 	const char config[] = "negotiate.json";
 
 #if !defined(WITHOUT_WINPR_3x_DEPRECATED)
@@ -393,6 +388,9 @@ static BOOL negotiate_get_config(void* pAuthData, BOOL* kerberos, BOOL* ntlm, BO
 #endif
 		WINPR_JSON_Delete(json);
 	}
+
+	/* apply the package list last, it is a filter and must only change the packages it names */
+	(void)negotiate_get_config_from_auth_package_list(pAuthData, kerberos, ntlm, u2u);
 
 	return TRUE;
 }

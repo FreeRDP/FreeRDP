@@ -69,8 +69,8 @@ struct s_xfDispContext
 static BOOL xf_disp_check_context(void* context, xfContext** ppXfc, xfDispContext** ppXfDisp,
                                   rdpSettings** ppSettings);
 static BOOL xf_disp_sendResize(xfDispContext* xfDisp, BOOL fromTimer);
-static UINT xf_disp_sendLayout(DispClientContext* disp, const rdpMonitor* monitors,
-                               UINT32 nmonitors);
+static UINT xf_disp_sendLayout(xfDispContext* xfDisp, DispClientContext* disp,
+                               const rdpMonitor* monitors, UINT32 nmonitors);
 
 static BOOL xf_disp_settings_changed(xfDispContext* xfDisp)
 {
@@ -179,7 +179,9 @@ BOOL xf_disp_sendResize(xfDispContext* xfDisp, BOOL fromTimer)
 	if (!settings)
 		return FALSE;
 
-	if (!xfDisp->activated || !xfDisp->disp)
+	/* The channel thread resets this when the server closes the channel, only read it once */
+	DispClientContext* disp = xfDisp->disp;
+	if (!xfDisp->activated || !disp)
 		return update_timer(xfDisp, RESIZE_MIN_DELAY_NS);
 
 	const uint64_t diff = winpr_GetTickCount64NS() - xfDisp->lastSentDate;
@@ -199,7 +201,7 @@ BOOL xf_disp_sendResize(xfDispContext* xfDisp, BOOL fromTimer)
 	{
 		const rdpMonitor* monitors =
 		    freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray);
-		if (xf_disp_sendLayout(xfDisp->disp, monitors, mcount) != CHANNEL_RC_OK)
+		if (xf_disp_sendLayout(xfDisp, disp, monitors, mcount) != CHANNEL_RC_OK)
 			return FALSE;
 	}
 	else
@@ -218,8 +220,7 @@ BOOL xf_disp_sendResize(xfDispContext* xfDisp, BOOL fromTimer)
 		layout.PhysicalWidth = (UINT32)lround(dw);
 		layout.PhysicalHeight = (UINT32)lround(dh);
 
-		if (IFCALLRESULT(CHANNEL_RC_OK, xfDisp->disp->SendMonitorLayout, xfDisp->disp, 1,
-		                 &layout) != CHANNEL_RC_OK)
+		if (IFCALLRESULT(CHANNEL_RC_OK, disp->SendMonitorLayout, disp, 1, &layout) != CHANNEL_RC_OK)
 			return FALSE;
 	}
 
@@ -385,10 +386,10 @@ void xf_disp_free(xfDispContext* disp)
 	free(disp);
 }
 
-UINT xf_disp_sendLayout(DispClientContext* disp, const rdpMonitor* monitors, UINT32 nmonitors)
+UINT xf_disp_sendLayout(xfDispContext* xfDisp, DispClientContext* disp, const rdpMonitor* monitors,
+                        UINT32 nmonitors)
 {
 	UINT ret = CHANNEL_RC_OK;
-	xfDispContext* xfDisp = nullptr;
 	rdpSettings* settings = nullptr;
 	DISPLAY_CONTROL_MONITOR_LAYOUT* layouts = nullptr;
 
@@ -396,7 +397,7 @@ UINT xf_disp_sendLayout(DispClientContext* disp, const rdpMonitor* monitors, UIN
 	WINPR_ASSERT(monitors);
 	WINPR_ASSERT(nmonitors > 0);
 
-	xfDisp = (xfDispContext*)disp->custom;
+	/* not taken from disp->custom, xf_disp_uninit resets that when the channel is closed */
 	WINPR_ASSERT(xfDisp);
 	WINPR_ASSERT(xfDisp->xfc);
 
@@ -480,7 +481,9 @@ BOOL xf_disp_handle_xevent(xfContext* xfc, const XEvent* event)
 	if (!settings)
 		return FALSE;
 
-	if (!xfDisp->haveXRandr || !xfDisp->disp)
+	/* The channel thread resets this when the server closes the channel, only read it once */
+	DispClientContext* disp = xfDisp->disp;
+	if (!xfDisp->haveXRandr || !disp)
 		return TRUE;
 
 #ifdef USABLE_XRANDR
@@ -495,7 +498,7 @@ BOOL xf_disp_handle_xevent(xfContext* xfc, const XEvent* event)
 	xf_detect_monitors(xfc, &maxWidth, &maxHeight);
 	const rdpMonitor* monitors = freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray);
 	const UINT32 mcount = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
-	return xf_disp_sendLayout(xfDisp->disp, monitors, mcount) == CHANNEL_RC_OK;
+	return xf_disp_sendLayout(xfDisp, disp, monitors, mcount) == CHANNEL_RC_OK;
 }
 
 BOOL xf_disp_handle_configureNotify(xfContext* xfc, int width, int height)

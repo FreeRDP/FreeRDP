@@ -119,6 +119,28 @@ static BOOL check_settings_gateway_response_timeout_custom(rdpSettings* settings
 	return check_settings_gateway_response_timeout(settings, 120000);
 }
 
+static BOOL check_settings_gateway_same_credentials(rdpSettings* settings)
+{
+	if (!freerdp_settings_get_bool(settings, FreeRDP_GatewayUseSameCredentials))
+	{
+		TEST_FAILURE("Expected GatewayUseSameCredentials = TRUE, but got FALSE!\n");
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+static BOOL check_settings_gateway_separate_credentials(rdpSettings* settings)
+{
+	if (freerdp_settings_get_bool(settings, FreeRDP_GatewayUseSameCredentials))
+	{
+		TEST_FAILURE("Expected GatewayUseSameCredentials = FALSE, but got TRUE!\n");
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
 static const char test_aad_user_agent[] = "TestAgent/1.0 (KHTML, like Gecko)";
 
 static BOOL check_settings_aad_user_agent(rdpSettings* settings)
@@ -728,6 +750,14 @@ static const test tests[] = {
 	  check_settings_gateway_response_timeout_default,
 	  { "testfreerdp", "/gateway:type:arm,g:gw.contoso.com,timeout:abc", "/v:test.freerdp.com",
 	    nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0,
+	  check_settings_gateway_same_credentials,
+	  { "testfreerdp", "/gateway:g:gw.contoso.com", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0,
+	  check_settings_gateway_separate_credentials,
+	  { "testfreerdp", "/gateway:u:test,g:gw.contoso.com", "/v:test.freerdp.com", nullptr },
 	  { WINPR_C_ARRAY_INIT } },
 	{ 0,
 	  check_settings_aad_user_agent,
