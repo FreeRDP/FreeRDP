@@ -158,6 +158,38 @@ bool sdl_x11_raise_window(SDL_Window* window)
 	return true;
 }
 
+bool sdl_x11_is_maximized(SDL_Window* window)
+{
+	const auto [dpy, xwin] = sdl_x11_handles(window);
+	if (!dpy || (xwin == 0))
+		return false;
+	const Atom state = XInternAtom(dpy, "_NET_WM_STATE", False);
+	const Atom vert = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+	const Atom horz = XInternAtom(dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+	Atom type = None;
+	int format = 0;
+	unsigned long count = 0;
+	unsigned long rest = 0;
+	unsigned char* data = nullptr;
+	if (XGetWindowProperty(dpy, xwin, state, 0, 64, False, XA_ATOM, &type, &format, &count, &rest,
+	                       &data) != Success)
+		return false;
+	bool v = false;
+	bool h = false;
+	if (data && (type == XA_ATOM) && (format == 32))
+	{
+		const auto* atoms = reinterpret_cast<const Atom*>(data);
+		for (unsigned long x = 0; x < count; x++)
+		{
+			v = v || (atoms[x] == vert);
+			h = h || (atoms[x] == horz);
+		}
+	}
+	if (data)
+		XFree(data);
+	return v && h;
+}
+
 static Window sdl_x11_xwindow(SDL_Window* window)
 {
 	return sdl_x11_handles(window).second;
@@ -240,6 +272,11 @@ bool sdl_x11_send_left_button_release(WINPR_ATTR_UNUSED SDL_Window* window)
 }
 
 bool sdl_x11_raise_window(WINPR_ATTR_UNUSED SDL_Window* window)
+{
+	return false;
+}
+
+bool sdl_x11_is_maximized(WINPR_ATTR_UNUSED SDL_Window* window)
 {
 	return false;
 }

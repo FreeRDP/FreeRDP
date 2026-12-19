@@ -108,6 +108,12 @@ bool railPlatformBeginDrag(SDL_Window* window, uint16_t moveType);
 /* ModalLoop platforms: run the native drag; blocks until it ends, so call it unlocked. */
 void railPlatformRunModalDrag(SDL_Window* window, uint16_t moveType);
 
+/* End a WM move that was requested but may not have the pointer. */
+void railPlatformCancelDrag(SDL_Window* window);
+
+/* Maximized by the WM, also when the event has not arrived yet. */
+[[nodiscard]] bool railPlatformIsMaximized(SDL_Window* window);
+
 /* The WM kept the left button release of the drag; hand one to SDL. */
 bool railPlatformReleaseButton(SDL_Window* window);
 

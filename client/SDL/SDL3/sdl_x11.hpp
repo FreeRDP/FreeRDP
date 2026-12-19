@@ -44,3 +44,6 @@ bool sdl_x11_send_left_button_release(SDL_Window* window);
 
 /* Raise without _NET_ACTIVE_WINDOW, so the focus stays where it is. */
 bool sdl_x11_raise_window(SDL_Window* window);
+
+/* _NET_WM_STATE as the server has it now, ahead of the events. */
+bool sdl_x11_is_maximized(SDL_Window* window);

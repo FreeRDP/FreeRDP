@@ -1746,6 +1746,8 @@ SDL_FPoint SdlContext::applyLocalScaling(const SDL_FPoint& val) const
 bool SdlContext::screenToRdp(SDL_WindowID id, const SDL_FPoint& pos, SDL_FPoint& rpos,
                              SDL_FPoint* delta)
 {
+	if (_rail.enabled() && _rail.dragPointer(id, rpos))
+		return true;
 	const auto origin = inputOrigin();
 	std::optional<size_t> source;
 	const auto windows = inputWindows(id, origin, source);
