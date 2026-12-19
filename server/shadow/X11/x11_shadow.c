@@ -1962,12 +1962,9 @@ static int x11_shadow_subsystem_init(rdpShadowSubsystem* sub)
 	if (!subsystem->cursorPixels)
 		goto fail;
 
-	const int rc1 = x11_shadow_query_cursor(subsystem, TRUE);
-	if (rc1 < 0)
-	{
-		status = rc1;
-		goto fail;
-	}
+	/* an X server can have no cursor image for now, the next cursor change brings one */
+	if (x11_shadow_query_cursor(subsystem, TRUE) < 0)
+		WLog_WARN(TAG, "the X server has no cursor image, starting without one");
 
 	if (subsystem->use_xfixes)
 	{
