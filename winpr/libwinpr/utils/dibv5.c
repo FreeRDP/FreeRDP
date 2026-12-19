@@ -414,7 +414,7 @@ static int jpeg_decode_mem(const uint8_t* data, size_t len, dibv5_image* out)
 
 	jpeg_read_header(&ci, TRUE);
 	if ((ci.output_width <= 0) || (ci.output_height <= 0) || (ci.output_components <= 0))
-		return DIBV5_E_ARG;
+		return DIBV5_OK;
 
 	switch (ci.jpeg_color_space)
 	{
