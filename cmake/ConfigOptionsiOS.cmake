@@ -18,3 +18,5 @@
 if(NOT DEFINED IOS_TARGET_SDK)
   set(IOS_TARGET_SDK 12.0 CACHE STRING "Application target iOS SDK")
 endif()
+
+option(WITH_IOSAUDIO "Enable iOS sound backend" ON)
