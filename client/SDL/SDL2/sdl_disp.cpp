@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 
+#include <mutex>
 #include <vector>
 #include <winpr/sysinfo.h>
 #include <winpr/assert.h>
@@ -89,6 +90,9 @@ BOOL sdlDispContext::sendResize()
 	if (!settings)
 		return FALSE;
 
+	/* Held until the layout is sent: the server may close the channel at any time, and uninit()
+	 * then resets _disp on the drdynvc thread. */
+	std::unique_lock lock(_lock);
 	if (!_activated || !_disp)
 		return TRUE;
 
@@ -431,7 +435,10 @@ BOOL sdlDispContext::init(DispClientContext* disp)
 	if (!settings)
 		return FALSE;
 
-	_disp = disp;
+	{
+		std::unique_lock lock(_lock);
+		_disp = disp;
+	}
 	disp->custom = this;
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate))
@@ -448,7 +455,11 @@ BOOL sdlDispContext::uninit(DispClientContext* disp)
 	if (!disp)
 		return FALSE;
 
-	_disp = nullptr;
+	{
+		/* waits for a layout that is being sent */
+		std::unique_lock lock(_lock);
+		_disp = nullptr;
+	}
 	_sdl->update_resizeable(FALSE);
 	return TRUE;
 }

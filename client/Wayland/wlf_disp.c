@@ -155,7 +155,9 @@ BOOL wlf_disp_sendResize(wlfDispContext* wlfDisp, BOOL fromTimer)
 	if (!settings)
 		return FALSE;
 
-	if (!wlfDisp->activated || !wlfDisp->disp)
+	/* The channel thread resets this when the server closes the channel, only read it once */
+	DispClientContext* disp = wlfDisp->disp;
+	if (!wlfDisp->activated || !disp)
 		return update_timer(wlfDisp, RESIZE_MIN_DELAY_NS);
 
 	const uint64_t now = winpr_GetTickCount64NS();
@@ -174,7 +176,7 @@ BOOL wlf_disp_sendResize(wlfDispContext* wlfDisp, BOOL fromTimer)
 		const rdpMonitor* monitors =
 		    freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray);
 		const size_t nmonitors = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
-		if (wlf_disp_sendLayout(wlfDisp->disp, monitors, nmonitors) != CHANNEL_RC_OK)
+		if (wlf_disp_sendLayout(disp, monitors, nmonitors) != CHANNEL_RC_OK)
 			return FALSE;
 	}
 	else
@@ -191,8 +193,7 @@ BOOL wlf_disp_sendResize(wlfDispContext* wlfDisp, BOOL fromTimer)
 		layout.PhysicalWidth = WINPR_ASSERTING_INT_CAST(uint32_t, wlfDisp->targetWidth);
 		layout.PhysicalHeight = WINPR_ASSERTING_INT_CAST(uint32_t, wlfDisp->targetHeight);
 
-		if (IFCALLRESULT(CHANNEL_RC_OK, wlfDisp->disp->SendMonitorLayout, wlfDisp->disp, 1,
-		                 &layout) != CHANNEL_RC_OK)
+		if (IFCALLRESULT(CHANNEL_RC_OK, disp->SendMonitorLayout, disp, 1, &layout) != CHANNEL_RC_OK)
 			return FALSE;
 	}
 	return wlf_update_last_sent(wlfDisp);

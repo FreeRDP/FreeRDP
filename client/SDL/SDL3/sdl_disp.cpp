@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 
+#include <mutex>
 #include <vector>
 #include <winpr/sysinfo.h>
 #include <winpr/assert.h>
@@ -73,6 +74,9 @@ bool sdlDispContext::sendResize()
 	if (!settings)
 		return false;
 
+	/* Held until the layout is sent: the server may close the channel at any time, and uninit()
+	 * then resets _disp on the drdynvc thread. */
+	std::unique_lock lock(_lock);
 	if (!_activated || !_disp)
 		return true;
 
@@ -460,17 +464,22 @@ UINT sdlDispContext::DisplayControlCaps(UINT32 maxNumMonitors, UINT32 maxMonitor
 	         "DisplayControlCapsPdu: MaxNumMonitors: %" PRIu32 " MaxMonitorAreaFactorA: %" PRIu32
 	         " MaxMonitorAreaFactorB: %" PRIu32 "",
 	         maxNumMonitors, maxMonitorAreaFactorA, maxMonitorAreaFactorB);
-	_activated = true;
+	{
+		std::unique_lock lock(_lock);
+		_activated = true;
 
-	/* A new display channel means a new server instance, e.g. after a server redirection (GNOME
-	 * Remote Desktop hands the connection over from the login screen to the user session). It
-	 * does not know the layout sent to the previous instance, and the window size did not change,
-	 * so settings_changed() would suppress it: forget it and send the current layout again. */
-	_last_sent_layout.clear();
+		/* A new display channel means a new server instance, e.g. after a server redirection (GNOME
+		 * Remote Desktop hands the connection over from the login screen to the user session). It
+		 * does not know the layout sent to the previous instance, and the window size did not
+		 * change, so settings_changed() would suppress it: forget it and send the current layout
+		 * again. */
+		_last_sent_layout.clear();
 
-	/* Windows ignores a layout sent right after the caps. Count the caps as a send, so the timer
-	 * sends the layout once RESIZE_MIN_DELAY has passed instead of addTimer() sending it now. */
-	_lastSentDate = GetTickCount64();
+		/* Windows ignores a layout sent right after the caps. Count the caps as a send, so the
+		 * timer sends the layout once RESIZE_MIN_DELAY has passed instead of addTimer() sending it
+		 * now. */
+		_lastSentDate = GetTickCount64();
+	}
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_Fullscreen))
 	{
@@ -497,7 +506,10 @@ bool sdlDispContext::init(DispClientContext* disp)
 	if (!settings)
 		return false;
 
-	_disp = disp;
+	{
+		std::unique_lock lock(_lock);
+		_disp = disp;
+	}
 	disp->custom = this;
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate))
@@ -513,7 +525,11 @@ bool sdlDispContext::uninit(DispClientContext* disp)
 	if (!disp)
 		return false;
 
-	_disp = nullptr;
+	{
+		/* waits for a layout that is being sent */
+		std::unique_lock lock(_lock);
+		_disp = nullptr;
+	}
 	return _sdl->setResizeable(false);
 }
 

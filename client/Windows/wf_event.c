@@ -358,8 +358,9 @@ static void wf_send_resize(wfContext* wfc)
 	int targetHeight = wfc->client_height;
 	rdpSettings* settings = wfc->common.context.settings;
 
-	if (freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate) &&
-	    wfc->disp != nullptr)
+	/* The channel thread resets this when the server closes the channel, only read it once */
+	DispClientContext* disp = wfc->disp;
+	if (freerdp_settings_get_bool(settings, FreeRDP_DynamicResolutionUpdate) && disp != nullptr)
 	{
 		if (GetTickCount64() - wfc->lastSentDate > RESIZE_MIN_DELAY)
 		{
@@ -387,8 +388,8 @@ static void wf_send_resize(wfContext* wfc)
 				layout.PhysicalWidth = targetWidth;
 				layout.PhysicalHeight = targetHeight;
 
-				if (IFCALLRESULT(CHANNEL_RC_OK, wfc->disp->SendMonitorLayout, wfc->disp, 1,
-				                 &layout) != CHANNEL_RC_OK)
+				if (IFCALLRESULT(CHANNEL_RC_OK, disp->SendMonitorLayout, disp, 1, &layout) !=
+				    CHANNEL_RC_OK)
 				{
 					WLog_ERR("", "SendMonitorLayout failed.");
 				}
