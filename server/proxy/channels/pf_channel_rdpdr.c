@@ -2067,8 +2067,8 @@ BOOL pf_channel_rdpdr_server_handle(pServerContext* ps, UINT16 channelId, const 
 #else
 			if (!pf_channel_rdpdr_client_pass_message(ps, channelId, channel_name, s))
 				return FALSE;
-#endif
 			break;
+#endif
 		default:
 		case STATE_SERVER_INITIAL:
 			SERVER_RX_LOG(rdpdr->log, WLOG_WARN, "Invalid state %s",
