@@ -91,25 +91,25 @@
 #if defined(_WIN32)
 #define WINPR_PACKED_ALIGN_CAST(t, val) WINPR_CXX_COMPAT_CAST(t, val)
 #elif defined(WINPR_ARCH_SUPPORTED)
-#define WINPR_PACKED_ALIGN_CAST(t, val)                     \
-	__extension__({                                         \
-		WINPR_PRAGMA_DIAG_PUSH;                             \
-		WINPR_PRAGMA_DIAG_IGNORED_CAST_ALIGN;               \
-		typeof(t) aligntmp = WINPR_CXX_COMPAT_CAST(t, val); \
-		WINPR_PRAGMA_DIAG_POP;                              \
-		aligntmp;                                           \
+#define WINPR_PACKED_ALIGN_CAST(t, val)                         \
+	__extension__({                                             \
+		WINPR_PRAGMA_DIAG_PUSH;                                 \
+		WINPR_PRAGMA_DIAG_IGNORED_CAST_ALIGN;                   \
+		__typeof__(t) aligntmp = WINPR_CXX_COMPAT_CAST(t, val); \
+		WINPR_PRAGMA_DIAG_POP;                                  \
+		aligntmp;                                               \
 	})
 #else
-#define WINPR_PACKED_ALIGN_CAST(t, val)                          \
-	__extension__({                                              \
-		typeof(t) aligntmp = WINPR_CXX_COMPAT_CAST(t, val);      \
-		if (aligntmp)                                            \
-		{                                                        \
-			const size_t fromtype = _Alignof(typeof(*aligntmp)); \
-			const size_t actual = ((uintptr_t)(val)) % fromtype; \
-			WINPR_ASSERT(actual == 0);                           \
-		}                                                        \
-		aligntmp;                                                \
+#define WINPR_PACKED_ALIGN_CAST(t, val)                              \
+	__extension__({                                                  \
+		__typeof__(t) aligntmp = WINPR_CXX_COMPAT_CAST(t, val);      \
+		if (aligntmp)                                                \
+		{                                                            \
+			const size_t fromtype = _Alignof(__typeof__(*aligntmp)); \
+			const size_t actual = ((uintptr_t)(val)) % fromtype;     \
+			WINPR_ASSERT(actual == 0);                               \
+		}                                                            \
+		aligntmp;                                                    \
 	})
 #endif
 
@@ -144,7 +144,7 @@
 	__extension__({                             \
 		union                                   \
 		{                                       \
-			__typeof(ptr) src;                  \
+			__typeof__(ptr) src;                \
 			dstType dst;                        \
 		} cnv;                                  \
 		cnv.src = ptr;                          \
@@ -158,16 +158,16 @@
  * @return The casted pointer
  * @since version 3.9.0
  */
-#define WINPR_FUNC_PTR_CAST(ptr, dstType)                              \
-	__extension__({                                                    \
-		union                                                          \
-		{                                                              \
-			__typeof(ptr) src;                                         \
-			dstType dst;                                               \
-		} cnv;                                                         \
-		WINPR_STATIC_ASSERT(sizeof(dstType) == sizeof(__typeof(ptr))); \
-		cnv.src = ptr;                                                 \
-		cnv.dst;                                                       \
+#define WINPR_FUNC_PTR_CAST(ptr, dstType)                                \
+	__extension__({                                                      \
+		union                                                            \
+		{                                                                \
+			__typeof__(ptr) src;                                         \
+			dstType dst;                                                 \
+		} cnv;                                                           \
+		WINPR_STATIC_ASSERT(sizeof(dstType) == sizeof(__typeof__(ptr))); \
+		cnv.src = ptr;                                                   \
+		cnv.dst;                                                         \
 	})
 
 #else
@@ -188,14 +188,14 @@
  * @return The casted integer
  * @since version 3.10.1
  */
-#define WINPR_ASSERTING_INT_CAST(type, ivar)                                                    \
-	__extension__({                                                                             \
-		__typeof(ivar) var = ivar;                                                              \
-		WINPR_ASSERT((var) ==                                                                   \
-		             WINPR_CXX_COMPAT_CAST(__typeof(var), WINPR_CXX_COMPAT_CAST(type, (var)))); \
-		WINPR_ASSERT((((var) > 0) && (WINPR_CXX_COMPAT_CAST(type, (var)) > 0)) ||               \
-		             (((var) <= 0) && WINPR_CXX_COMPAT_CAST(type, (var)) <= 0));                \
-		WINPR_CXX_COMPAT_CAST(type, (var));                                                     \
+#define WINPR_ASSERTING_INT_CAST(type, ivar)                                                      \
+	__extension__({                                                                               \
+		__typeof__(ivar) var = ivar;                                                              \
+		WINPR_ASSERT((var) ==                                                                     \
+		             WINPR_CXX_COMPAT_CAST(__typeof__(var), WINPR_CXX_COMPAT_CAST(type, (var)))); \
+		WINPR_ASSERT((((var) > 0) && (WINPR_CXX_COMPAT_CAST(type, (var)) > 0)) ||                 \
+		             (((var) <= 0) && WINPR_CXX_COMPAT_CAST(type, (var)) <= 0));                  \
+		WINPR_CXX_COMPAT_CAST(type, (var));                                                       \
 	})
 
 #else
