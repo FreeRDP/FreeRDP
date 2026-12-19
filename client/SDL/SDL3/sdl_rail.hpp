@@ -242,7 +242,8 @@ class SdlRail
 	void keepRestoredOnDesktop(SdlRailWindow* appWindow);
 	/* Caller holds _windowsLock. */
 	void followDisplay(SdlRailWindow* appWindow, bool now);
-	void moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display);
+	void moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display,
+	                   const SDL_Rect* from = nullptr);
 	[[nodiscard]] bool monitorRect(SDL_DisplayID display, SDL_Rect& rect) const;
 	[[nodiscard]] bool serverScalesMonitors() const;
 

@@ -1405,6 +1405,9 @@ UINT SdlRail::server_local_move_size(RailClientContext* context,
 				const bool post = (rail->_postMove.id == localMoveSize->windowId);
 				if (actions.maximize && appWindow->railMaximized())
 				{
+					/* The server maximizes on the monitor of its window: where it was dropped. */
+					if (post)
+						rail->moveToDisplay(appWindow, appWindow->display(), &rail->_postMove.rect);
 					WLog_DBG(TAG, "deferred SC_MAXIMIZE id=0x%08" PRIx32, localMoveSize->windowId);
 					rail->sendSystemCommand(appWindow, SC_MAXIMIZE);
 				}
@@ -1707,12 +1710,12 @@ bool SdlRail::serverScalesMonitors() const
 	return false;
 }
 
-void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display)
+void SdlRail::moveToDisplay(SdlRailWindow* appWindow, SDL_DisplayID display, const SDL_Rect* from)
 {
 	SDL_Rect area{};
 	if (!monitorRect(display, area))
 		return;
-	SDL_Rect rect = appWindow->windowRect();
+	SDL_Rect rect = from ? *from : appWindow->windowRect();
 	const SDL_Point center = { rect.x + rect.w / 2, rect.y + rect.h / 2 };
 	if (SDL_PointInRect(&center, &area))
 		return;
