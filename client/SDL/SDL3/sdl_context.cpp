@@ -1789,7 +1789,23 @@ SdlInputWindow SdlContext::inputWindowGeometry(SDL_Window* window, SDL_Renderer*
 		SDL_Rect bounds{};
 		if (SDL_GetWindowPosition(window, &bounds.x, &bounds.y) &&
 		    SDL_GetWindowSize(window, &bounds.w, &bounds.h))
-			input.local = bounds;
+		{
+			/* A popup's position is relative to its parent. */
+			const SDL_WindowFlags popup = SDL_WINDOW_TOOLTIP | SDL_WINDOW_POPUP_MENU;
+			bool known = true;
+			for (auto* w = window; known && ((SDL_GetWindowFlags(w) & popup) != 0);)
+			{
+				w = SDL_GetWindowParent(w);
+				int px = 0;
+				int py = 0;
+				known = w && SDL_GetWindowPosition(w, &px, &py);
+				bounds.x += px;
+				bounds.y += py;
+			}
+			/* Unknown: the window keeps its own mapping. */
+			if (known)
+				input.local = bounds;
+		}
 	}
 
 	/* Without a renderer, positions are used as they are. */
