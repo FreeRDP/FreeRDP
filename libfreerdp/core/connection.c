@@ -526,8 +526,13 @@ static BOOL rdp_client_disconnect_internal(rdpRdp* rdp, rdpGateway** redirectGat
 
 	/* Leave the active state before the transport goes away: input functions are called from
 	 * other threads and only check the state, so they must stop before rdp_reset() frees the
-	 * transport and fastpath they use. */
-	if (!rdp_client_transition_to_state(rdp, CONNECTION_STATE_INITIAL))
+	 * transport and fastpath they use. An input function that already found the session active
+	 * keeps the input lock until its PDU is written, so the state is changed under that lock:
+	 * taking it waits for that input. It is released again before anything is torn down. */
+	input_lock(rdp->input);
+	const BOOL left = rdp_client_transition_to_state(rdp, CONNECTION_STATE_INITIAL);
+	input_unlock(rdp->input);
+	if (!left)
 		return FALSE;
 
 	if (redirectGateway)
