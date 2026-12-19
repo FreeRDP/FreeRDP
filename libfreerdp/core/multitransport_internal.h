@@ -35,7 +35,8 @@ typedef enum
 	MT_EVENT_READY,
 	MT_EVENT_FAILED,
 	MT_EVENT_DATA,
-	MT_EVENT_AUTODETECT
+	MT_EVENT_AUTODETECT,
+	MT_EVENT_CANDIDATES /* client with ICE: our candidates, for the "conctrl" channel */
 } MT_EVENT_TYPE;
 
 /* Tunnel events are queued from the tunnel thread to the main loop. The main loop sends the
@@ -98,6 +99,11 @@ struct rdp_multitransport
 	rdpEmt* reliable;
 	FreeRDP_MultitransportTunnelState reliableState;
 	BOOL reliableResponseSent;
+
+	/* Client: the request came on the "conctrl" channel (see conctrl.c), so the response goes
+	 * there too. Main loop thread only. */
+	BOOL conctrlRequest;
+	UINT32 conctrlRequestId;
 
 	/* Read and invoked on the main loop thread under hooksLock. Updated by
 	 * freerdp_multitransport_set_dvc_callbacks() under the lock, which waits for any
