@@ -21,6 +21,9 @@
 
 #include <winpr/crt.h>
 #include <winpr/assert.h>
+#include <winpr/crypto.h>
+#include <winpr/endian.h>
+#include <winpr/synch.h>
 
 #include <winpr/collections.h>
 
@@ -81,17 +84,72 @@ BOOL HashTable_StringCompare(const void* string1, const void* string2)
 	return (strcmp((const char*)string1, (const char*)string2) == 0);
 }
 
+/* String keys are often chosen by the peer (paths, names, HTTP headers, ...). With an unkeyed
+ * hash like djb2 the peer can pick keys that all share one hash value, which turns every
+ * insert, lookup and remove into a walk over all elements of the table.
+ * Use SipHash-2-4 with a random per process key instead. */
+static INIT_ONCE s_StringHashKeyOnce = INIT_ONCE_STATIC_INIT;
+static UINT64 s_StringHashKey[2] = WINPR_C_ARRAY_INIT;
+
+static BOOL CALLBACK HashTable_StringHashKeyInit(WINPR_ATTR_UNUSED PINIT_ONCE once,
+                                                 WINPR_ATTR_UNUSED PVOID param,
+                                                 WINPR_ATTR_UNUSED PVOID* context)
+{
+	/* The hash works with any key, a failure only makes it predictable */
+	(void)winpr_RAND(s_StringHashKey, sizeof(s_StringHashKey));
+	return TRUE;
+}
+
+static inline void HashTable_SipRound(UINT64 v[4])
+{
+	v[0] += v[1];
+	v[1] = _rotl64(v[1], 13) ^ v[0];
+	v[0] = _rotl64(v[0], 32);
+	v[2] += v[3];
+	v[3] = _rotl64(v[3], 16) ^ v[2];
+	v[0] += v[3];
+	v[3] = _rotl64(v[3], 21) ^ v[0];
+	v[2] += v[1];
+	v[1] = _rotl64(v[1], 17) ^ v[2];
+	v[2] = _rotl64(v[2], 32);
+}
+
 UINT32 HashTable_StringHash(const void* key)
 {
-	UINT32 c = 0;
-	UINT32 hash = 5381;
+	(void)InitOnceExecuteOnce(&s_StringHashKeyOnce, HashTable_StringHashKeyInit, nullptr, nullptr);
+
 	const BYTE* str = (const BYTE*)key;
+	const size_t len = strlen((const char*)key);
+	const size_t blocks = len - len % sizeof(UINT64);
+	const UINT64 k0 = s_StringHashKey[0];
+	const UINT64 k1 = s_StringHashKey[1];
+	UINT64 v[4] = { k0 ^ 0x736f6d6570736575ULL, k1 ^ 0x646f72616e646f6dULL,
+		            k0 ^ 0x6c7967656e657261ULL, k1 ^ 0x7465646279746573ULL };
 
-	/* djb2 algorithm */
-	while ((c = *str++) != '\0')
-		hash = (hash * 33) + c;
+	for (size_t x = 0; x < blocks; x += sizeof(UINT64))
+	{
+		const UINT64 m = winpr_Data_Get_UINT64(&str[x]);
+		v[3] ^= m;
+		HashTable_SipRound(v);
+		HashTable_SipRound(v);
+		v[0] ^= m;
+	}
 
-	return hash;
+	UINT64 last = ((UINT64)len) << 56;
+	for (size_t x = blocks; x < len; x++)
+		last |= ((UINT64)str[x]) << (8 * (x - blocks));
+
+	v[3] ^= last;
+	HashTable_SipRound(v);
+	HashTable_SipRound(v);
+	v[0] ^= last;
+
+	v[2] ^= 0xff;
+	for (size_t x = 0; x < 4; x++)
+		HashTable_SipRound(v);
+
+	const UINT64 hash = v[0] ^ v[1] ^ v[2] ^ v[3];
+	return (UINT32)(hash ^ (hash >> 32));
 }
 
 void* HashTable_StringClone(const void* str)
