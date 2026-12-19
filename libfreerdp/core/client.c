@@ -981,22 +981,24 @@ fail:
 }
 
 /**
- * called only from main thread
+ * called only from main thread: sends every message queued when it was called. Those queued
+ * meanwhile wait for the next wake, so a fast producer cannot keep the main loop here.
  */
 static BOOL freerdp_channels_process_sync(rdpChannels* channels, freerdp* instance)
 {
-	BOOL status = TRUE;
-	wMessage message = WINPR_C_ARRAY_INIT;
-
 	WINPR_ASSERT(channels);
 
-	if (MessageQueue_Peek(channels->queue, &message, TRUE))
+	const size_t count = MessageQueue_Size(channels->queue);
+	for (size_t x = 0; x < count; x++)
 	{
+		wMessage message = WINPR_C_ARRAY_INIT;
+		if (!MessageQueue_Peek(channels->queue, &message, TRUE))
+			break;
 		if (!freerdp_channels_process_message(instance, &message))
-			status = FALSE;
+			return FALSE;
 	}
 
-	return status;
+	return TRUE;
 }
 
 /**

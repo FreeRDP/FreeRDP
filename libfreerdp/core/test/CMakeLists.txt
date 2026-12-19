@@ -32,6 +32,7 @@ if(BUILD_TESTING_INTERNAL)
     TestTcp.c
     TestWebsocket.c
     TestTcpKeepsCancel.c
+    TestClientChannelQueue.c
   )
   if(WITH_RDPEUDP)
     list(APPEND TESTS TestRdpUdp.c TestRdgUdp.c TestClientStaticBridge.c)
