@@ -191,6 +191,11 @@ extern "C"
 		DispServerContext* disp; /** @since version 3.34.0 */
 		BOOL channelsHeld; /** no channel data during a resize reactivation, guarded by vcmLock
 		                    *  @since version 3.35.1 */
+		/** the mouse buttons this client pressed and has not released, one bit each: 0 left,
+		 *  1 right, 2 middle (PTR_FLAGS_BUTTON1..3), 3 and 4 the extended buttons
+		 *  (PTR_XFLAGS_BUTTON1, PTR_XFLAGS_BUTTON2)
+		 *  @since version 3.36.0 */
+		BYTE buttonsDown;
 	};
 
 	struct rdp_shadow_server
@@ -257,6 +262,9 @@ extern "C"
 	    UINT32 reservedHEVC[2];
 #endif
 		UINT32 maxFrameRate; /** @since version 3.35.0 */
+		/** how many clients hold each button of rdpShadowClient::buttonsDown, guarded by lock
+		 *  @since version 3.36.0 */
+		UINT16 buttonsHeld[5];
 	};
 
 	struct rdp_shadow_surface
