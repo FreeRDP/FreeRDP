@@ -37,6 +37,12 @@
 #include <freerdp/server/udp.h>
 #endif
 
+#include <winpr/winsock.h>
+#if !defined(_WIN32)
+#include <errno.h>
+#include <sys/select.h>
+#endif
+
 #include "shadow.h"
 #include "shadow_autodetect.h"
 
@@ -621,6 +627,95 @@ static BOOL shadow_send_desktop_resize(rdpShadowClient* client)
 	return rc;
 }
 
+/* how long a refused client may take to read why, at most */
+#define SHADOW_REFUSED_LINGER_MS 3000
+
+static BOOL shadow_socket_should_retry(void)
+{
+#if defined(_WIN32)
+	const int error = WSAGetLastError();
+	return (error == WSAEWOULDBLOCK) || (error == WSAEINTR);
+#else
+	return (errno == EAGAIN) || (errno == EWOULDBLOCK) || (errno == EINTR);
+#endif
+}
+
+/* Closing a socket with unread input sends RST, and the client loses the reason it was sent. So
+ * flush what is queued, half-close, and drop what the client still sends until it closes. */
+static void shadow_client_linger_refused(freerdp_peer* peer)
+{
+	WINPR_ASSERT(peer);
+	const UINT64 deadline = GetTickCount64() + SHADOW_REFUSED_LINGER_MS;
+
+	while (peer->IsWriteBlocked && peer->IsWriteBlocked(peer))
+	{
+		if (!peer->DrainOutputBuffer || (peer->DrainOutputBuffer(peer) < 0) ||
+		    (GetTickCount64() >= deadline))
+		{
+			WLog_WARN(TAG, "refused client: the reason could not be flushed to it");
+			return;
+		}
+		Sleep(10);
+	}
+
+	if (peer->sockfd < 0)
+		return;
+#if defined(_WIN32)
+	const SOCKET sock = (SOCKET)peer->sockfd;
+	const int nfds = 0; /* ignored there */
+#else
+	const int sock = peer->sockfd; /* WinPR's SOCKET is wider than a POSIX descriptor */
+	if (sock >= FD_SETSIZE)
+		return;
+	const int nfds = sock + 1;
+#endif
+	if (shutdown(sock, SD_SEND) != 0)
+		return; /* the client already went */
+
+	size_t dropped = 0;
+	for (;;)
+	{
+		const UINT64 now = GetTickCount64();
+		if (now >= deadline)
+		{
+			WLog_DBG(TAG, "refused client: still connected after %d ms (%" PRIuz " bytes dropped)",
+			         SHADOW_REFUSED_LINGER_MS, dropped);
+			break;
+		}
+		const UINT64 left = deadline - now;
+		fd_set readable;
+		FD_ZERO(&readable);
+		FD_SET(sock, &readable);
+		struct timeval tv = { 0, (left > 100) ? 100000 : (long)(left * 1000) };
+		const int ready = select(nfds, &readable, nullptr, nullptr, &tv);
+		if (ready < 0)
+		{
+			if (shadow_socket_should_retry())
+				continue;
+			break;
+		}
+		if (ready == 0)
+			continue;
+		char buffer[4096];
+		const int got = (int)recv(sock, buffer, sizeof(buffer), 0);
+		if (got == 0)
+		{
+			WLog_DBG(TAG,
+			         "refused client: it closed after reading the reason (%" PRIuz
+			         " bytes dropped)",
+			         dropped);
+			break;
+		}
+		if (got < 0)
+		{
+			if (shadow_socket_should_retry())
+				continue;
+			break;
+		}
+		dropped += (size_t)got;
+	}
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL shadow_client_adjust_monitors(freerdp_peer* peer)
 {
@@ -711,6 +806,8 @@ static BOOL shadow_client_post_connect(freerdp_peer* peer)
 			WINPR_ASSERT(peer->Close);
 			if (!peer->Close(peer))
 				WLog_WARN(TAG, "failed to send the disconnect sequence to the client");
+			else
+				shadow_client_linger_refused(peer);
 			return FALSE;
 		}
 	}
