@@ -217,9 +217,13 @@ static BOOL rdp_client_reset_codecs(rdpContext* context)
 		if (!context->codecs)
 			return FALSE;
 
-		if (!freerdp_client_codecs_prepare(context->codecs,
-		                                   freerdp_settings_get_codecs_flags(settings),
-		                                   settings->DesktopWidth, settings->DesktopHeight))
+		/* No H.264 here: its pictures come through the graphics pipeline, where each surface has
+		 * its own decoder. One opened here is never used, but holds a device on the GPU (and its
+		 * driver's threads) for the whole session. */
+		const UINT32 codecs = freerdp_settings_get_codecs_flags(settings) &
+		                      (UINT32) ~(FREERDP_CODEC_AVC420 | FREERDP_CODEC_AVC444);
+		if (!freerdp_client_codecs_prepare(context->codecs, codecs, settings->DesktopWidth,
+		                                   settings->DesktopHeight))
 			return FALSE;
 
 /* Runtime H264 detection. (only available if dynamic backend loading is defined, or
@@ -227,12 +231,14 @@ static BOOL rdp_client_reset_codecs(rdpContext* context)
  * If no backend is available disable it before the channel is loaded.
  */
 #if defined(WITH_GFX_H264) && (defined(WITH_OPENH264_LOADING) || defined(WITH_H264_WEBCODECS))
-		if (!context->codecs->h264)
+		H264_CONTEXT* probe = h264_context_new(FALSE);
+		if (!probe)
 		{
 			settings->GfxH264 = FALSE;
 			settings->GfxAVC444 = FALSE;
 			settings->GfxAVC444v2 = FALSE;
 		}
+		h264_context_free(probe);
 #endif
 	}
 
