@@ -188,14 +188,16 @@
  * @return The casted integer
  * @since version 3.10.1
  */
-#define WINPR_ASSERTING_INT_CAST(type, ivar)                                                      \
-	__extension__({                                                                               \
-		__typeof__(ivar) var = ivar;                                                              \
-		WINPR_ASSERT((var) ==                                                                     \
-		             WINPR_CXX_COMPAT_CAST(__typeof__(var), WINPR_CXX_COMPAT_CAST(type, (var)))); \
-		WINPR_ASSERT((((var) > 0) && (WINPR_CXX_COMPAT_CAST(type, (var)) > 0)) ||                 \
-		             (((var) <= 0) && WINPR_CXX_COMPAT_CAST(type, (var)) <= 0));                  \
-		WINPR_CXX_COMPAT_CAST(type, (var));                                                       \
+#define WINPR_ASSERTING_INT_CAST(type, ivar)                                                   \
+	__extension__({                                                                            \
+		__typeof__(ivar) winprassertvar = ivar;                                                \
+		WINPR_ASSERT((winprassertvar) ==                                                       \
+		             WINPR_CXX_COMPAT_CAST(__typeof__(winprassertvar),                         \
+		                                   WINPR_CXX_COMPAT_CAST(type, (winprassertvar))));    \
+		WINPR_ASSERT(                                                                          \
+		    (((winprassertvar) > 0) && (WINPR_CXX_COMPAT_CAST(type, (winprassertvar)) > 0)) || \
+		    (((winprassertvar) <= 0) && WINPR_CXX_COMPAT_CAST(type, (winprassertvar)) <= 0));  \
+		WINPR_CXX_COMPAT_CAST(type, (winprassertvar));                                         \
 	})
 
 #else
