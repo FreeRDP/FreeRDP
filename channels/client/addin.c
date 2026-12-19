@@ -661,8 +661,20 @@ UINT channel_client_post_message(void* MsgsHandle, LPVOID pData, UINT32 dataLeng
 
 	if (dataFlags & CHANNEL_FLAG_FIRST)
 	{
+		/* The sender ended the last message early: what came of it is dropped, never handed on.
+		 * Refusing the new one instead left the flag set, and every later message of the channel
+		 * was refused too. */
 		if (internals->firstFlagReceived)
-			return ERROR_INVALID_DATA;
+		{
+			WLog_WARN(TAG,
+			          "%s: a message starts before the last one ended: %" PRIuz " of its %" PRIu32
+			          " bytes dropped",
+			          internals->channel_name ? internals->channel_name : "?",
+			          internals->data_in ? Stream_GetPosition(internals->data_in) : 0,
+			          internals->totalLength);
+			if (internals->data_in)
+				Stream_ResetPosition(internals->data_in);
+		}
 		internals->firstFlagReceived = TRUE;
 
 		if (internals->data_in)
