@@ -20,6 +20,7 @@ if(BUILD_TESTING_INTERNAL)
     TestDisconnect.c
     TestMcs.c
     TestHttpCookies.c
+    TestHttpResponse.c
     TestLicenseServer.c
     TestUpdateBitmap.c
     TestGlyphFragments.c
