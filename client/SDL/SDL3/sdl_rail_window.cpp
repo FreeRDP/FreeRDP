@@ -664,6 +664,12 @@ bool SdlRailWindow::isFrame() const
 	return _frame;
 }
 
+bool SdlRailWindow::hasSizingBorder() const
+{
+	std::unique_lock lock(_gfxLock);
+	return (_style & WS_THICKFRAME) != 0;
+}
+
 bool SdlRailWindow::styleResizable() const
 {
 	/* Once resizable, keep band eligibility to avoid oscillation. */
