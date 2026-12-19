@@ -2281,21 +2281,24 @@ static int transport_layer_bio_write(BIO* bio, const char* buf, int size)
 	if (!layer)
 		return -1;
 
-	BIO_clear_flags(bio, BIO_FLAGS_WRITE | BIO_FLAGS_SHOULD_RETRY);
+	/* One thread reads while another writes (the shadow's input thread reads during an encode):
+	 * a call clears only its own direction's flag, and SHOULD_RETRY only when it fails itself, as
+	 * the socket BIO does. Cleared on every write, it erased an empty read's retry between that
+	 * read and the BIO above it, and the read ended the session (BIO_read error 11). */
+	BIO_clear_flags(bio, BIO_FLAGS_WRITE);
 
 	errno = 0;
 	const int status = IFCALLRESULT(-1, layer->Write, layer->userContext, buf, size);
+	const int err = errno;
 
 	if (status >= 0 && status < size)
 		BIO_set_flags(bio, (BIO_FLAGS_WRITE | BIO_FLAGS_SHOULD_RETRY));
-
-	switch (errno)
+	else if (status < 0)
 	{
-		case EAGAIN:
+		if (err == EAGAIN)
 			BIO_set_flags(bio, (BIO_FLAGS_WRITE | BIO_FLAGS_SHOULD_RETRY));
-			break;
-		default:
-			break;
+		else
+			BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 	}
 
 	return status;
@@ -2314,17 +2317,18 @@ static int transport_layer_bio_read(BIO* bio, char* buf, int size)
 	if (!layer)
 		return -1;
 
-	BIO_clear_flags(bio, BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY);
+	/* only this direction's flag: a write on another thread must not lose it (see the write) */
+	BIO_clear_flags(bio, BIO_FLAGS_READ);
 	errno = 0;
 	const int status = IFCALLRESULT(-1, layer->Read, layer->userContext, buf, size);
+	const int err = errno;
 
-	switch (errno)
+	if (status <= 0)
 	{
-		case EAGAIN:
+		if ((status < 0) && (err == EAGAIN))
 			BIO_set_flags(bio, (BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY));
-			break;
-		default:
-			break;
+		else
+			BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
 	}
 
 	return status;
