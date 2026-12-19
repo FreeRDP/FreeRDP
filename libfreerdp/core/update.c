@@ -3686,11 +3686,6 @@ void update_free(rdpUpdate* update)
 	if (update != nullptr)
 	{
 		rdp_update_internal* up = update_cast(update);
-		rdp_altsec_update_internal* altsec = altsec_update_cast(update->altsec);
-		OFFSCREEN_DELETE_LIST* deleteList = &(altsec->create_offscreen_bitmap.deleteList);
-
-		if (deleteList)
-			free(deleteList->indices);
 
 		free(update->pointer);
 
@@ -3706,7 +3701,14 @@ void update_free(rdpUpdate* update)
 		}
 
 		free(update->secondary);
-		free(altsec);
+
+		if (update->altsec)
+		{
+			rdp_altsec_update_internal* altsec = altsec_update_cast(update->altsec);
+
+			free(altsec->create_offscreen_bitmap.deleteList.indices);
+			free(altsec);
+		}
 
 		if (update->window)
 			free(update->window);
