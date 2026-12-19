@@ -94,13 +94,14 @@ static void channel_clear_bridge(CHANNEL_OPEN_DATA* pChannelOpenData)
 	WINPR_ASSERT(pChannelOpenData);
 	WINPR_ASSERT(pChannelOpenData->channels);
 
-	EnterCriticalSection(&pChannelOpenData->dataLock);
+	/* the order everywhere else: channelsLock, then dataLock */
 	EnterCriticalSection(&pChannelOpenData->channels->channelsLock);
+	EnterCriticalSection(&pChannelOpenData->dataLock);
 	struct rdp_channel_bridge* old = pChannelOpenData->bridge;
 	pChannelOpenData->bridge = nullptr;
 	pChannelOpenData->tunneled = FALSE;
-	LeaveCriticalSection(&pChannelOpenData->channels->channelsLock);
 	LeaveCriticalSection(&pChannelOpenData->dataLock);
+	LeaveCriticalSection(&pChannelOpenData->channels->channelsLock);
 	channel_bridge_unref(old);
 }
 
@@ -687,6 +688,11 @@ static BOOL freerdp_channels_data_internal(freerdp* instance, UINT16 channelId, 
 		return FALSE;
 	}
 
+	/* the core handles "conctrl" itself, also when a dynamic channel carries it */
+	if (fromBridge && conctrl_handles_channel(instance->context->rdp->conctrl, channelId))
+		return conctrl_recv_bridged(instance->context->rdp->conctrl, data.pcb, dataSize, flags,
+		                            totalSize);
+
 	EnterCriticalSection(&channels->channelsLock);
 	rdpMcsChannel* channel = nullptr;
 	for (UINT32 index = 0; index < mcs->channelCount; index++)
@@ -767,6 +773,65 @@ BOOL freerdp_channels_data_bridge(freerdp* instance, UINT16 channelId, const BYT
 {
 	return freerdp_channels_data_internal(instance, channelId, data, dataSize, flags, totalSize,
 	                                      TRUE);
+}
+#endif
+
+#if defined(WITH_RDPEUDP)
+BOOL freerdp_channels_send_bridged(rdpChannels* channels, const char* name, const BYTE* data,
+                                   size_t length, BOOL* sent)
+{
+	WINPR_ASSERT(sent);
+	*sent = FALSE;
+	if (!channels || !name || !data || (length > UINT32_MAX))
+		return FALSE;
+
+	EnterCriticalSection(&channels->channelsLock);
+	CHANNEL_OPEN_DATA* pChannelOpenData =
+	    freerdp_channels_find_channel_open_data_by_name(channels, name);
+	LeaveCriticalSection(&channels->channelsLock);
+	if (!pChannelOpenData)
+		return FALSE;
+
+	const CHANNEL_OPEN_EVENT item = { .Data = WINPR_CAST_CONST_PTR_AWAY(data, void*),
+		                              .DataLength = (UINT32)length,
+		                              .UserData = nullptr,
+		                              .pChannelOpenData = pChannelOpenData };
+	BOOL ret = FALSE;
+	if (!channel_bridge_send(pChannelOpenData, &item, &ret))
+		return FALSE;
+	*sent = TRUE;
+	return ret;
+}
+
+BOOL freerdp_channels_is_bridged(rdpChannels* channels, const char* name)
+{
+	if (!channels || !name)
+		return FALSE;
+
+	BOOL rc = FALSE;
+	EnterCriticalSection(&channels->channelsLock);
+	CHANNEL_OPEN_DATA* pChannelOpenData =
+	    freerdp_channels_find_channel_open_data_by_name(channels, name);
+	if (pChannelOpenData)
+		rc = pChannelOpenData->bridge != nullptr;
+	LeaveCriticalSection(&channels->channelsLock);
+	return rc;
+}
+#else
+BOOL freerdp_channels_send_bridged(WINPR_ATTR_UNUSED rdpChannels* channels,
+                                   WINPR_ATTR_UNUSED const char* name,
+                                   WINPR_ATTR_UNUSED const BYTE* data,
+                                   WINPR_ATTR_UNUSED size_t length, BOOL* sent)
+{
+	WINPR_ASSERT(sent);
+	*sent = FALSE;
+	return FALSE;
+}
+
+BOOL freerdp_channels_is_bridged(WINPR_ATTR_UNUSED rdpChannels* channels,
+                                 WINPR_ATTR_UNUSED const char* name)
+{
+	return FALSE;
 }
 #endif
 
@@ -1211,6 +1276,19 @@ UINT freerdp_channels_disconnect(rdpChannels* channels, freerdp* instance)
 		if (freerdp_channels_disconnect_client(channels, instance, index) != CHANNEL_RC_OK)
 			error = ERROR_INTERNAL_ERROR;
 	}
+
+#if defined(WITH_RDPEUDP)
+	/* A static channel tunnelled in this connection is not in the next one (an auto-reconnect
+	 * keeps the channel manager): there it starts on its static transport again, until a
+	 * dynamic channel carries it. Left tunnelled, its first messages, such as the "conctrl"
+	 * caps, were discarded. drdynvc, whose thread delivers bridged data, is already gone. */
+	for (int index = 0; index < channels->openDataCount; index++)
+	{
+		CHANNEL_OPEN_DATA* pChannelOpenData = &channels->openDataList[index];
+		if (pChannelOpenData->channels)
+			channel_clear_bridge(pChannelOpenData);
+	}
+#endif
 
 	channels->connected = FALSE;
 

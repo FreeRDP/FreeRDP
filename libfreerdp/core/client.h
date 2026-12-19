@@ -124,6 +124,17 @@ struct rdp_channels
 	wHashTable* channelEvents;
 };
 
+/* Sends a message of the static channel name on the dynamic channel that carries it
+ * ([MS-RDPEDYC] 3.1.5.4), for a static channel the core itself handles ("conctrl"). *sent is
+ * FALSE, and nothing is sent, if no dynamic channel carries it. */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL freerdp_channels_send_bridged(rdpChannels* channels, const char* name,
+                                                 const BYTE* data, size_t length, BOOL* sent);
+
+/* TRUE if a dynamic channel carries the static channel name, see freerdp_channels_send_bridged */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL freerdp_channels_is_bridged(rdpChannels* channels, const char* name);
+
 FREERDP_LOCAL void freerdp_channels_free(rdpChannels* channels);
 
 WINPR_ATTR_MALLOC(freerdp_channels_free, 1)
