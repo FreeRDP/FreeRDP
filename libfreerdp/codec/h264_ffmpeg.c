@@ -649,7 +649,8 @@ static int libavcodec_download(H264_CONTEXT* WINPR_RESTRICT h264,
 	if (!hw->hw_frames_ctx)
 		return AVERROR(EINVAL);
 
-	const AVHWFramesContext* frames = (const AVHWFramesContext*)hw->hw_frames_ctx->data;
+	const AVHWFramesContext* frames =
+	    WINPR_PACKED_ALIGN_CAST(const AVHWFramesContext*, hw->hw_frames_ctx->data);
 	WINPR_ASSERT(frames);
 
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(55, 53, 100)
@@ -904,8 +905,8 @@ static int libavcodec_upload(H264_CONTEXT* WINPR_RESTRICT h264,
 	WINPR_ASSERT(sys->codecEncoderContext->hw_frames_ctx);
 
 	const AVFrame* src = sys->videoFrame;
-	const AVHWFramesContext* frames =
-	    (const AVHWFramesContext*)sys->codecEncoderContext->hw_frames_ctx->data;
+	const AVHWFramesContext* frames = WINPR_PACKED_ALIGN_CAST(
+	    const AVHWFramesContext*, sys->codecEncoderContext->hw_frames_ctx->data);
 	WINPR_ASSERT(frames);
 
 	/* the surfaces are 4:2:0, 4:4:4 (HEVC) is encoded in software only */
@@ -1274,7 +1275,7 @@ static void libavcodec_request_i420_surfaces(H264_CONTEXT* h264, AVCodecContext*
 	int status = avcodec_get_hw_frames_parameters(ctx, ctx->hw_device_ctx, hwFormat, &frames);
 	if (status >= 0)
 	{
-		AVHWFramesContext* framesCtx = (AVHWFramesContext*)frames->data;
+		AVHWFramesContext* framesCtx = WINPR_PACKED_ALIGN_CAST(AVHWFramesContext*, frames->data);
 		framesCtx->sw_format = AV_PIX_FMT_YUV420P;
 		status = av_hwframe_ctx_init(frames);
 	}
@@ -1492,7 +1493,10 @@ static BOOL load_config(H264_CONTEXT_LIBAVCODEC* sys, BOOL enabled, wLog* log)
 		// NOLINTNEXTLINE(concurrency-mt-unsafe)
 		const char* env = getenv("FREERDP_HWCTX_DEVICE");
 		if (!env)
+		{
+			// NOLINTNEXTLINE(concurrency-mt-unsafe)
 			env = getenv("FREERDP_VAAPI_DEVICE");
+		}
 
 		if (env)
 		{
@@ -1506,6 +1510,7 @@ static BOOL load_config(H264_CONTEXT_LIBAVCODEC* sys, BOOL enabled, wLog* log)
 			}
 		}
 
+		// NOLINTNEXTLINE(concurrency-mt-unsafe)
 		env = getenv("FREERDP_HWCTX_TYPE");
 		if (env)
 		{
