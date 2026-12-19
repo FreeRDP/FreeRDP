@@ -63,8 +63,12 @@ UINT32 shadow_encoder_create_frame_id(rdpShadowEncoder* encoder)
 	 * Calculate preferred fps according to how much frames are
 	 * in-progress. Note that it only works when subsystem implementation
 	 * calls shadow_encoder_preferred_fps and takes the suggestion.
+	 *
+	 * Frames in flight below the window (maxInFlight) are the link's delay, not a slow client.
+	 * Without a window, lower the rate from 2 in flight.
 	 */
-	if (inFlightFrames > 1)
+	const UINT64 behindAt = (encoder->maxInFlight > 2) ? (encoder->maxInFlight - 1) : 2;
+	if (inFlightFrames >= behindAt)
 	{
 		UINT64 fps = (100 / (inFlightFrames + 1) * encoder->maxFps) / 100;
 		if (fps > encoder->maxFps)
