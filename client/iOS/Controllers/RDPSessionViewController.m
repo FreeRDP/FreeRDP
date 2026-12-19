@@ -1328,8 +1328,8 @@
 			    (void)hingeInteraction;
 			    UIHinge *hinge = [update hinge];
 
-			    // this device is not iphone duo
-			    if (!hinge)
+			    // this device is not iphone duo (other iphones report a hinge with unknown status)
+			    if (!hinge || [hinge status] == UIHingeStatusUnknown)
 				    return;
 
 			    weakSelf->_has_hinge = YES;
