@@ -785,6 +785,29 @@ void SdlContext::sdl_client_cleanup(int exit_code, const std::string& error_msg)
 
 	_rdpThreadRunning = false;
 	bool showError = false;
+	/* A stop the user asked for ends the client without an error dialog, whatever the connect
+	 * it cancelled failed with (the abort can turn into a connect or transport error), and the
+	 * event loop ends with it: a dialog would keep the process waiting for a click. */
+	if (stopRequested())
+	{
+		switch (exit_code)
+		{
+			case sdl::error::SUCCESS:
+			case sdl::error::DISCONNECT:
+			case sdl::error::LOGOFF:
+			case sdl::error::DISCONNECT_BY_USER:
+			case sdl::error::CONNECT_CANCELLED:
+				break;
+			default:
+				WLog_Print(getWLog(), WLOG_INFO,
+				           "stop requested: %s [%" PRId32
+				           "] ends the client without an error dialog",
+				           sdl::error::exitCodeToTag(exit_code), exit_code);
+				exit_code = sdl::error::CONNECT_CANCELLED;
+				break;
+		}
+		std::ignore = freerdp_abort_connect_context(context());
+	}
 	if (freerdp_settings_get_bool(settings, FreeRDP_AuthenticationOnly))
 		WLog_Print(getWLog(), WLOG_INFO, "Authentication only, exit status %s [%" PRId32 "]",
 		           sdl::error::exitCodeToTag(exit_code), exit_code);
@@ -2182,8 +2205,19 @@ bool SdlContext::isConnected() const
  * otherwise an auto reconnect ignores the stop. */
 bool SdlContext::abortConnect() const
 {
+	requestStop();
 	freerdp_set_last_error(context(), FREERDP_ERROR_CONNECT_CANCELLED);
 	return freerdp_abort_connect_context(context());
+}
+
+void SdlContext::requestStop() const
+{
+	_stopRequested = true;
+}
+
+bool SdlContext::stopRequested() const
+{
+	return _stopRequested;
 }
 
 rdpContext* SdlContext::context() const
