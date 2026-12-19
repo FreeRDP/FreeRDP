@@ -73,6 +73,8 @@
 		<string></string>
 		<key>console</key>
 		<false/>
+		<key>audio_mode</key>
+		<integer>0</integer>
 		<key>enable_tsg_settings</key>
 		<false/>
 		<key>tsg_hostname</key>

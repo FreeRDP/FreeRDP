@@ -71,7 +71,7 @@
 	switch (section)
 	{
 		case SECTION_ADVANCED_SETTINGS: // advanced settings
-			return 9;
+			return 10;
 		default:
 			break;
 	}
@@ -127,6 +127,9 @@
 					break;
 				case 8: // console mode
 					cellType = TableCellIdentifierYesNo;
+					break;
+				case 9: // sound
+					cellType = TableCellIdentifierSelection;
 					break;
 				default:
 					break;
@@ -271,6 +274,13 @@
 			            forControlEvents:UIControlEventValueChanged];
 			break;
 		}
+		case 9:
+		{
+			EditSelectionTableViewCell *selCell = (EditSelectionTableViewCell *)cell;
+			[selCell setTitle:NSLocalizedString(@"Sound", @"'Sound': Bookmark sound settings")];
+			[selCell setValue:AudioPlaybackDescription([_params intForKey:@"audio_mode"])];
+			break;
+		}
 		default:
 			NSLog(@"Invalid row index in settings table!");
 			break;
@@ -309,6 +319,14 @@
 			    initWithConnectionParams:_params
 			                     entries:[NSArray arrayWithObject:@"security"]
 			                  selections:[NSArray arrayWithObject:SelectionForSecuritySetting()]]
+			    autorelease];
+			break;
+		case 9:
+			viewCtrl = [[[EditorSelectionController alloc]
+			    initWithConnectionParams:_params
+			                     entries:[NSArray arrayWithObject:@"audio_mode"]
+			                  selections:[NSArray
+			                                 arrayWithObject:SelectionForAudioPlaybackSetting()]]
 			    autorelease];
 			break;
 		default:

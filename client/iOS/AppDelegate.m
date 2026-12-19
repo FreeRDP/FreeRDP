@@ -10,6 +10,8 @@
 
 #import "AppDelegate.h"
 
+#import <AVFoundation/AVFoundation.h>
+
 #import "AboutController.h"
 #import "BookmarkListController.h"
 #import "AppSettingsController.h"
@@ -34,6 +36,10 @@
 	    [[NSUserDefaults standardUserDefaults] boolForKey:@"ui.swap_mouse_buttons"]);
 	SetInvertScrollingFlag(
 	    [[NSUserDefaults standardUserDefaults] boolForKey:@"ui.invert_scrolling"]);
+
+	[[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
+	                                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
+	                                       error:nil];
 	return YES;
 }
 

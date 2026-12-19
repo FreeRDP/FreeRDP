@@ -19,13 +19,12 @@
 
 define_channel_client_subsystem("rdpsnd" "ios" "")
 
-find_library(CORE_AUDIO CoreAudio)
-find_library(AUDIO_TOOL AudioToolbox)
-find_library(CORE_FOUNDATION CoreFoundation)
+find_library(AV_FOUNDATION AVFoundation REQUIRED)
+find_library(FOUNDATION Foundation REQUIRED)
 
-set(${MODULE_PREFIX}_SRCS rdpsnd_ios.c TPCircularBuffer.c)
+set(${MODULE_PREFIX}_SRCS rdpsnd_ios.m)
 
-set(${MODULE_PREFIX}_LIBS winpr freerdp ${AUDIO_TOOL} ${CORE_AUDIO} ${CORE_FOUNDATION})
+set(${MODULE_PREFIX}_LIBS winpr freerdp ${AV_FOUNDATION} ${FOUNDATION})
 
 include_directories(..)
 

@@ -82,6 +82,9 @@
 /* Desktop composition performance setting */
 "Desktop Composition" = "Desktop Composition";
 
+/* Sound selection: do not play sound */
+"Do not play" = "Do not play";
+
 /* 'Domain': Bookmark domain
    Credentials Input Domain hint */
 "Domain" = "Domain";
@@ -183,6 +186,12 @@
 /* 'Performance Settings': performance settings header */
 "Performance Settings" = "Performance Settings";
 
+/* Sound selection: play on this device */
+"Play on Device" = "Play on Device";
+
+/* Sound selection: play on the remote computer */
+"Play on Server" = "Play on Server";
+
 /* Bookmark data validation: label blank message. */
 "Please enter the short description of this bookmark that will appear in the bookmark list." = "Please enter the short description of this bookmark that will appear in the bookmark list.";
 
@@ -223,6 +232,9 @@
    App Settings title
    Tabbar item settings */
 "Settings" = "Settings";
+
+/* 'Sound': Bookmark sound settings */
+"Sound" = "Sound";
 
 /* Swap Mouse Button UI setting */
 "Swap Mouse Buttons" = "Swap Mouse Buttons";

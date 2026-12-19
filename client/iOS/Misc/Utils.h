@@ -36,6 +36,11 @@ NSString *ProtocolSecurityDescription(TSXProtocolSecurityOptions type);
 BOOL ScanProtocolSecurity(NSString *description, TSXProtocolSecurityOptions *type);
 NSDictionary *SelectionForSecuritySetting(void);
 
+#pragma mark Audio Playback
+
+NSString *AudioPlaybackDescription(TSXAudioPlaybackOptions type);
+NSDictionary *SelectionForAudioPlaybackSetting(void);
+
 #pragma mark Bookmarks
 @class BookmarkBase;
 NSMutableArray *FilterBookmarks(NSArray *bookmarks, NSArray *filter_words);

@@ -20,10 +20,20 @@ define_channel_client_subsystem("audin" "ios" "")
 find_library(CORE_AUDIO CoreAudio)
 find_library(AVFOUNDATION AVFoundation)
 find_library(AUDIO_TOOL AudioToolbox)
+find_library(FOUNDATION Foundation)
+find_library(CORE_FOUNDATION CoreFoundation)
 
 set(${MODULE_PREFIX}_SRCS audin_ios.m)
 
-set(${MODULE_PREFIX}_LIBS winpr freerdp ${AVFOUNDATION} ${CORE_AUDIO} ${AUDIO_TOOL})
+set(${MODULE_PREFIX}_LIBS
+    winpr
+    freerdp
+    ${AVFOUNDATION}
+    ${CORE_AUDIO}
+    ${AUDIO_TOOL}
+    ${FOUNDATION}
+    ${CORE_FOUNDATION}
+)
 
 include_directories(..)
 include_directories(SYSTEM ${MAC_INCLUDE_DIRS})

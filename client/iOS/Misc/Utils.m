@@ -236,6 +236,31 @@ NSDictionary *SelectionForSecuritySetting()
 	return dict;
 }
 
+#pragma mark Audio Playback
+
+NSString *AudioPlaybackDescription(TSXAudioPlaybackOptions type)
+{
+	if (type == TSXAudioPlaybackServer)
+		return NSLocalizedString(@"Play on Server",
+		                         @"Sound selection: play on the remote computer");
+	else if (type == TSXAudioPlaybackSilent)
+		return NSLocalizedString(@"Do not play", @"Sound selection: do not play sound");
+
+	return NSLocalizedString(@"Play on Device", @"Sound selection: play on this device");
+}
+
+NSDictionary *SelectionForAudioPlaybackSetting()
+{
+	OrderedDictionary *dict = [OrderedDictionary dictionaryWithCapacity:3];
+	[dict setValue:[NSNumber numberWithInt:TSXAudioPlaybackLocal]
+	        forKey:AudioPlaybackDescription(TSXAudioPlaybackLocal)];
+	[dict setValue:[NSNumber numberWithInt:TSXAudioPlaybackServer]
+	        forKey:AudioPlaybackDescription(TSXAudioPlaybackServer)];
+	[dict setValue:[NSNumber numberWithInt:TSXAudioPlaybackSilent]
+	        forKey:AudioPlaybackDescription(TSXAudioPlaybackSilent)];
+	return dict;
+}
+
 #pragma mark -
 #pragma mark Bookmarks
 
