@@ -313,6 +313,15 @@ void SdlRail::handleMaximized(SDL_WindowID id)
 			WLog_WARN(TAG, "sdl_push_user_event failed");
 		return;
 	}
+	/* Windows does not snap a window without a sizing border to the top edge: undo the drop. */
+	if (!appWindow->hasSizingBorder() &&
+	    (appWindow->loopEndPending() || (_localMove.id == static_cast<uint32_t>(appWindow->id()))))
+	{
+		WLog_DBG(TAG, "local maximize undone id=0x%08" PRIx32 " (no sizing border, drag)",
+		         static_cast<UINT32>(appWindow->id()));
+		SDL_RestoreWindow(appWindow->window());
+		return;
+	}
 	/* Move first: the server maximizes on its window's monitor. */
 	followDisplay(appWindow, true);
 	appWindow->setRailMaximized(true);

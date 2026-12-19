@@ -175,6 +175,7 @@ class SdlRailWindow
 	[[nodiscard]] uint64_t owner() const;
 	/* Popup = caption-less transient (menu/dropdown/tooltip); created as an SDL popup. */
 	[[nodiscard]] bool isPopup() const;
+	[[nodiscard]] bool hasSizingBorder() const;
 	/* Full-screen popup treated as a top-level window. */
 	[[nodiscard]] bool isFullscreen() const;
 	/* App window or fullscreen popup without WS_EX_NOACTIVATE (e.g. on-screen keyboards). */
