@@ -353,6 +353,10 @@ static void xf_Pointer_Free(rdpContext* context, rdpPointer* pointer)
 
 	xf_lock_x11(xfc);
 
+	/* Forget the current pointer once it is freed, X11 event handlers read it under this lock */
+	if (xfc->pointer == xpointer)
+		xfc->pointer = nullptr;
+
 	winpr_aligned_free(xpointer->cursorPixels);
 	free(xpointer->cursorWidths);
 	free(xpointer->cursorHeights);
@@ -380,10 +384,9 @@ static BOOL xf_Pointer_Set(rdpContext* context, rdpPointer* pointer)
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(pointer);
 
-	xfc->pointer = (xfPointer*)pointer;
-
 	/* in RemoteApp mode, window can be null if none has had focus */
 	xf_lock_x11(xfc);
+	xfc->pointer = (xfPointer*)pointer;
 	Window handle = xf_Pointer_get_window(xfc);
 	if (handle)
 	{
