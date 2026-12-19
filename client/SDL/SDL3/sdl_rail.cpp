@@ -526,6 +526,9 @@ void SdlRail::inputWindows(SDL_WindowID id, std::vector<SdlInputWindow>& windows
 		/* RemoteApp windows are drawn 1:1, without local scaling. */
 		auto input = SdlContext::inputWindowGeometry(window, appWindow.renderer());
 		input.layout = inputLayoutPosition(&appWindow);
+		/* A drag from another window is not mapped with a menu or tooltip it passes over. */
+		if (!isSource && appWindow.isPopup())
+			input.local = {};
 		if (isSource)
 			source = windows.size();
 		windows.push_back(input);
