@@ -39,6 +39,7 @@
 #define INT32 INT32_WINPR
 #include <jpeglib.h>
 #undef INT32
+#include <jerror.h>
 #endif
 
 #if defined(WINPR_UTILS_IMAGE_JPEG)
@@ -57,6 +58,54 @@ void winpr_jpeg_error_exit(j_common_ptr cinfo)
 {
 	WINPR_JPEG_ERROR_MGR* err = (WINPR_JPEG_ERROR_MGR*)cinfo->err;
 	longjmp(err->jump, 1);
+}
+
+/* Memory destination whose output buffer is owned by us and reachable at any
+ * time. jpeg_mem_dest() releases and replaces its buffer each time it fills up,
+ * yet the caller only learns the current pointer from jpeg_finish_compress();
+ * if an error strikes before that, the caller holds an already freed pointer. */
+typedef struct
+{
+	struct jpeg_destination_mgr pub;
+	BYTE* buffer;
+	size_t size;
+} WINPR_JPEG_DEST_MGR;
+
+static void winpr_jpeg_init_destination(j_compress_ptr cinfo)
+{
+	WINPR_JPEG_DEST_MGR* dest = (WINPR_JPEG_DEST_MGR*)cinfo->dest;
+
+	dest->size = 4096;
+	dest->buffer = malloc(dest->size);
+	if (!dest->buffer)
+		ERREXIT1(cinfo, JERR_OUT_OF_MEMORY, 0);
+	dest->pub.next_output_byte = dest->buffer;
+	dest->pub.free_in_buffer = dest->size;
+}
+
+static boolean winpr_jpeg_empty_output_buffer(j_compress_ptr cinfo)
+{
+	WINPR_JPEG_DEST_MGR* dest = (WINPR_JPEG_DEST_MGR*)cinfo->dest;
+
+	/* libjpeg only calls this with a completely filled buffer. If growing it
+	 * fails, the previous buffer is left intact for the caller to free. */
+	if (dest->size > SIZE_MAX / 2)
+		ERREXIT1(cinfo, JERR_OUT_OF_MEMORY, 0);
+
+	const size_t size = dest->size * 2;
+	BYTE* buffer = realloc(dest->buffer, size);
+	if (!buffer)
+		ERREXIT1(cinfo, JERR_OUT_OF_MEMORY, 0);
+
+	dest->pub.next_output_byte = &buffer[dest->size];
+	dest->pub.free_in_buffer = size - dest->size;
+	dest->buffer = buffer;
+	dest->size = size;
+	return TRUE;
+}
+
+static void winpr_jpeg_term_destination(WINPR_ATTR_UNUSED j_compress_ptr cinfo)
+{
 }
 #endif
 
@@ -836,8 +885,7 @@ static void* winpr_convert_to_jpeg(WINPR_ATTR_UNUSED const void* data,
 	WLog_WARN(TAG, "JPEG not supported in this build");
 	return nullptr;
 #else
-	BYTE* outbuffer = nullptr;
-	unsigned long outsize = 0;
+	WINPR_JPEG_DEST_MGR dest = WINPR_C_ARRAY_INIT;
 	struct jpeg_compress_struct cinfo = WINPR_C_ARRAY_INIT;
 
 	const size_t expect1 = 1ull * stride * height;
@@ -858,7 +906,10 @@ static void* winpr_convert_to_jpeg(WINPR_ATTR_UNUSED const void* data,
 	if (setjmp(jerr.jump) != 0)
 		goto fail;
 
-	jpeg_mem_dest(&cinfo, &outbuffer, &outsize);
+	dest.pub.init_destination = winpr_jpeg_init_destination;
+	dest.pub.empty_output_buffer = winpr_jpeg_empty_output_buffer;
+	dest.pub.term_destination = winpr_jpeg_term_destination;
+	cinfo.dest = &dest.pub;
 
 	cinfo.image_width = width;
 	cinfo.image_height = height;
@@ -890,15 +941,16 @@ static void* winpr_convert_to_jpeg(WINPR_ATTR_UNUSED const void* data,
 	jpeg_finish_compress(&cinfo);
 	jpeg_destroy_compress(&cinfo);
 
+	const size_t outsize = dest.size - dest.pub.free_in_buffer;
 	WINPR_ASSERT(outsize <= UINT32_MAX);
 	*pSize = (UINT32)outsize;
-	return outbuffer;
+	return dest.buffer;
 
 fail:
 	/* Do not call libjpeg again after an error (a longjmp may have left the
 	 * compressor in an undefined state); just clean up. */
 	jpeg_destroy_compress(&cinfo);
-	free(outbuffer);
+	free(dest.buffer);
 
 	return nullptr;
 #endif
