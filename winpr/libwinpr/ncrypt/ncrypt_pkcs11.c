@@ -25,6 +25,7 @@
 #include <winpr/smartcard.h>
 #include <winpr/asn1.h>
 #include <winpr/crt.h>
+#include <winpr/synch.h>
 
 #include "../log.h"
 #include "ncrypt.h"
@@ -174,18 +175,122 @@ static CK_ATTRIBUTE public_key_filter[] = { { CKA_CLASS, &object_class_public_ke
 WINPR_ATTR_NODISCARD
 static const char* CK_RV_error_string(CK_RV rv);
 
+/** @brief a pkcs11 module initialized by us
+ *
+ * C_Initialize and C_Finalize act on the module for the whole process, not on a single provider
+ * handle. Count the provider handles using a module, so that it is only initialized for the first
+ * and only finalized with the last one.
+ */
+typedef struct s_NCryptP11Module
+{
+	struct s_NCryptP11Module* next;
+	CK_FUNCTION_LIST_PTR p11;
+	size_t users;
+} NCryptP11Module;
+
+static INIT_ONCE p11ModulesOnce = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION p11ModulesLock = WINPR_C_ARRAY_INIT;
+static NCryptP11Module* p11Modules = nullptr;
+
+WINPR_ATTR_NODISCARD
+static BOOL CALLBACK p11_modules_init(WINPR_ATTR_UNUSED PINIT_ONCE once,
+                                      WINPR_ATTR_UNUSED PVOID param,
+                                      WINPR_ATTR_UNUSED PVOID* context)
+{
+	return InitializeCriticalSectionEx(&p11ModulesLock, 0, 0);
+}
+
+WINPR_ATTR_NODISCARD
+static CK_RV p11_module_acquire(CK_FUNCTION_LIST_PTR p11)
+{
+	CK_RV rv = CKR_HOST_MEMORY;
+
+	WINPR_ASSERT(p11);
+	WINPR_ASSERT(p11->C_Initialize);
+
+	if (!InitOnceExecuteOnce(&p11ModulesOnce, p11_modules_init, nullptr, nullptr))
+		return CKR_GENERAL_ERROR;
+
+	EnterCriticalSection(&p11ModulesLock);
+
+	NCryptP11Module* module = p11Modules;
+	while (module && (module->p11 != p11))
+		module = module->next;
+
+	if (module)
+	{
+		module->users++;
+		rv = CKR_OK;
+	}
+	else
+	{
+		module = calloc(1, sizeof(*module));
+		if (module)
+		{
+			/* provider handles of different threads share the module */
+			CK_C_INITIALIZE_ARGS args = WINPR_C_ARRAY_INIT;
+			args.flags = CKF_OS_LOCKING_OK;
+
+			rv = p11->C_Initialize(&args);
+			if (rv == CKR_CANT_LOCK)
+			{
+				WLog_WARN(TAG, "pkcs11 module does not support locking, it is not thread safe");
+				rv = p11->C_Initialize(nullptr);
+			}
+		}
+
+		if (rv == CKR_OK)
+		{
+			module->p11 = p11;
+			module->users = 1;
+			module->next = p11Modules;
+			p11Modules = module;
+		}
+		else
+			free(module);
+	}
+
+	LeaveCriticalSection(&p11ModulesLock);
+	return rv;
+}
+
+static void p11_module_release(CK_FUNCTION_LIST_PTR p11)
+{
+	WINPR_ASSERT(p11);
+
+	/* only called after a successful p11_module_acquire, so the lock exists */
+	EnterCriticalSection(&p11ModulesLock);
+
+	NCryptP11Module** pmodule = &p11Modules;
+	while (*pmodule && ((*pmodule)->p11 != p11))
+		pmodule = &(*pmodule)->next;
+
+	NCryptP11Module* module = *pmodule;
+	if (module && (--module->users == 0))
+	{
+		CK_RV rv = CKR_OK;
+
+		*pmodule = module->next;
+		free(module);
+
+		if (p11->C_Finalize)
+			rv = p11->C_Finalize(nullptr);
+		if (rv != CKR_OK)
+			WLog_WARN(TAG, "C_Finalize failed with %s [0x%08lx]", CK_RV_error_string(rv), rv);
+	}
+
+	LeaveCriticalSection(&p11ModulesLock);
+}
+
 WINPR_ATTR_NODISCARD
 static SECURITY_STATUS NCryptP11StorageProvider_dtor(NCRYPT_HANDLE handle)
 {
 	NCryptP11ProviderHandle* provider = (NCryptP11ProviderHandle*)handle;
-	CK_RV rv = CKR_OK;
 
 	if (provider)
 	{
-		if (provider->p11 && provider->p11->C_Finalize)
-			rv = provider->p11->C_Finalize(nullptr);
-		if (rv != CKR_OK)
-			WLog_WARN(TAG, "C_Finalize failed with %s [0x%08lx]", CK_RV_error_string(rv), rv);
+		if (provider->p11)
+			p11_module_release(provider->p11);
 
 		free(provider->modulePath);
 
@@ -1499,6 +1604,7 @@ static SECURITY_STATUS initialize_pkcs11(HANDLE handle,
 {
 	SECURITY_STATUS status = ERROR_SUCCESS;
 	NCryptP11ProviderHandle* ret = nullptr;
+	CK_FUNCTION_LIST_PTR p11 = nullptr;
 	CK_RV rv = 0;
 
 	WINPR_ASSERT(c_get_function_list);
@@ -1509,25 +1615,30 @@ static SECURITY_STATUS initialize_pkcs11(HANDLE handle,
 	if (!ret)
 		return NTE_NO_MEMORY;
 
-	ret->library = handle;
 	ret->baseProvider.enumKeysFn = NCryptP11EnumKeys;
 	ret->baseProvider.openKeyFn = NCryptP11OpenKey;
 
-	rv = c_get_function_list(&ret->p11);
+	rv = c_get_function_list(&p11);
 	if (rv != CKR_OK)
 	{
 		status = NTE_PROVIDER_DLL_FAIL;
 		goto fail;
 	}
 
-	WINPR_ASSERT(ret->p11);
-	WINPR_ASSERT(ret->p11->C_Initialize);
-	rv = ret->p11->C_Initialize(nullptr);
+	WINPR_ASSERT(p11);
+	WINPR_ASSERT(p11->C_Initialize);
+	rv = p11_module_acquire(p11);
 	if (rv != CKR_OK)
 	{
+		WLog_WARN(TAG, "C_Initialize failed with %s [0x%08lx]", CK_RV_error_string(rv), rv);
 		status = NTE_PROVIDER_DLL_FAIL;
 		goto fail;
 	}
+
+	/* From here on the provider owns the module reference and the library, until then the
+	 * destructor must neither finalize the module nor unload the library of the caller. */
+	ret->p11 = p11;
+	ret->library = handle;
 
 	*phProvider = (NCRYPT_PROV_HANDLE)ret;
 
@@ -1586,6 +1697,10 @@ SECURITY_STATUS NCryptOpenP11StorageProviderEx(NCRYPT_PROV_HANDLE* phProvider,
 		provider->modulePath = _strdup(modulePath);
 		if (!provider->modulePath)
 		{
+			/* the provider owns the library now and unloads it */
+			(void)NCryptFreeObject(*phProvider);
+			*phProvider = 0;
+			library = nullptr;
 			status = NTE_NO_MEMORY;
 			goto out_load_library;
 		}

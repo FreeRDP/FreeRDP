@@ -1005,6 +1005,18 @@ static BOOL input_update_last_event(rdpInput* input, BOOL mouse, UINT16 x, UINT1
 	return TRUE;
 }
 
+void input_lock(rdpInput* input)
+{
+	rdp_input_internal* in = input_cast(input);
+	EnterCriticalSection(&in->sendLock);
+}
+
+void input_unlock(rdpInput* input)
+{
+	rdp_input_internal* in = input_cast(input);
+	LeaveCriticalSection(&in->sendLock);
+}
+
 WINPR_ATTR_NODISCARD
 static const char* boolstr(bool value)
 {
@@ -1013,6 +1025,8 @@ static const char* boolstr(bool value)
 	return "false";
 }
 
+/* The caller holds the input lock: when the session is found active here, the disconnect does
+ * not free its transport, fastpath and mcs before the caller releases that lock. */
 WINPR_ATTR_NODISCARD
 WINPR_ATTR_FORMAT_ARG(2, 3)
 static BOOL input_skip(const rdpInput* input, WINPR_FORMAT_ARG const char* fmt, ...)
@@ -1052,11 +1066,17 @@ BOOL freerdp_input_send_synchronize_event(rdpInput* input, UINT32 flags)
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Keyboard {Sync} [%s]",
 	               freerdp_input_keyboard_flags_string(flags, buffer, sizeof(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
-	return IFCALLRESULT(TRUE, input->SynchronizeEvent, input, flags);
+	const BOOL rc = IFCALLRESULT(TRUE, input->SynchronizeEvent, input, flags);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code)
@@ -1065,13 +1085,19 @@ BOOL freerdp_input_send_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Keyboard {Event} [%s]",
 	               freerdp_input_keypress_flags_string(flags, buffer, sizeof(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
 	input_update_last_event(input, FALSE, 0, 0);
 
-	return IFCALLRESULT(TRUE, input->KeyboardEvent, input, flags, code);
+	const BOOL rc = IFCALLRESULT(TRUE, input->KeyboardEvent, input, flags, code);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_keyboard_event_ex(rdpInput* input, BOOL down, BOOL repeat,
@@ -1092,13 +1118,19 @@ BOOL freerdp_input_send_unicode_keyboard_event(rdpInput* input, UINT16 flags, UI
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Keyboard {Unicode} [%s]",
 	               freerdp_input_keypress_flags_string(flags, buffer, ARRAYSIZE(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
 	input_update_last_event(input, FALSE, 0, 0);
 
-	return IFCALLRESULT(TRUE, input->UnicodeKeyboardEvent, input, flags, code);
+	const BOOL rc = IFCALLRESULT(TRUE, input->UnicodeKeyboardEvent, input, flags, code);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
@@ -1107,15 +1139,21 @@ BOOL freerdp_input_send_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UIN
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Mouse {Event} [%s]",
 	               freerdp_input_mouse_flags_string(flags, false, buffer, ARRAYSIZE(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
 	input_update_last_event(
 	    input, flags & (PTR_FLAGS_MOVE | PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3),
 	    x, y);
 
-	return IFCALLRESULT(TRUE, input->MouseEvent, input, flags, x, y);
+	const BOOL rc = IFCALLRESULT(TRUE, input->MouseEvent, input, flags, x, y);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_rel_mouse_event(rdpInput* input, UINT16 flags, INT16 xDelta, INT16 yDelta)
@@ -1124,11 +1162,17 @@ BOOL freerdp_input_send_rel_mouse_event(rdpInput* input, UINT16 flags, INT16 xDe
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Mouse {RelativeEvent} [%s]",
 	               freerdp_input_mouse_flags_string(flags, true, buffer, ARRAYSIZE(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
-	return IFCALLRESULT(TRUE, input->RelMouseEvent, input, flags, xDelta, yDelta);
+	const BOOL rc = IFCALLRESULT(TRUE, input->RelMouseEvent, input, flags, xDelta, yDelta);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_qoe_timestamp(rdpInput* input, UINT32 timestampMS)
@@ -1136,10 +1180,16 @@ BOOL freerdp_input_send_qoe_timestamp(rdpInput* input, UINT32 timestampMS)
 	if (!input || !input->context)
 		return FALSE;
 
+	input_lock(input);
 	if (input_skip(input, "QOE timestamp %" PRIu32, timestampMS))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
-	return IFCALLRESULT(TRUE, input->QoEEvent, input, timestampMS);
+	const BOOL rc = IFCALLRESULT(TRUE, input->QoEEvent, input, timestampMS);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_extended_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
@@ -1148,13 +1198,19 @@ BOOL freerdp_input_send_extended_mouse_event(rdpInput* input, UINT16 flags, UINT
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Mouse {ExtendedEvent} %s",
 	               freerdp_input_mouse_flags_string(flags, true, buffer, ARRAYSIZE(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
 	input_update_last_event(input, TRUE, x, y);
 
-	return IFCALLRESULT(TRUE, input->ExtendedMouseEvent, input, flags, x, y);
+	const BOOL rc = IFCALLRESULT(TRUE, input->ExtendedMouseEvent, input, flags, x, y);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_focus_in_event(rdpInput* input, UINT16 toggleStates)
@@ -1163,11 +1219,17 @@ BOOL freerdp_input_send_focus_in_event(rdpInput* input, UINT16 toggleStates)
 		return FALSE;
 
 	char buffer[128] = WINPR_C_ARRAY_INIT;
+	input_lock(input);
 	if (input_skip(input, "Keyboard {FocusIn} [%s]",
 	               freerdp_input_keyboard_flags_string(toggleStates, buffer, sizeof(buffer))))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
-	return IFCALLRESULT(TRUE, input->FocusInEvent, input, toggleStates);
+	const BOOL rc = IFCALLRESULT(TRUE, input->FocusInEvent, input, toggleStates);
+	input_unlock(input);
+	return rc;
 }
 
 BOOL freerdp_input_send_keyboard_pause_event(rdpInput* input)
@@ -1175,10 +1237,16 @@ BOOL freerdp_input_send_keyboard_pause_event(rdpInput* input)
 	if (!input || !input->context)
 		return FALSE;
 
+	input_lock(input);
 	if (input_skip(input, "Keyboard {Pause}"))
+	{
+		input_unlock(input);
 		return TRUE;
+	}
 
-	return IFCALLRESULT(TRUE, input->KeyboardPauseEvent, input);
+	const BOOL rc = IFCALLRESULT(TRUE, input->KeyboardPauseEvent, input);
+	input_unlock(input);
+	return rc;
 }
 
 int input_process_events(rdpInput* input)
@@ -1307,6 +1375,14 @@ rdpInput* input_new(rdpRdp* rdp)
 		return nullptr;
 	}
 
+	if (!InitializeCriticalSectionAndSpinCount(&input->sendLock, 4000))
+	{
+		DeleteCriticalSection(&input->channelLock);
+		MessageQueue_Free(input->queue);
+		free(input);
+		return nullptr;
+	}
+
 	return &input->common;
 }
 
@@ -1318,6 +1394,7 @@ void input_free(rdpInput* input)
 
 		input_channel_unref(in->channel);
 		DeleteCriticalSection(&in->channelLock);
+		DeleteCriticalSection(&in->sendLock);
 		MessageQueue_Free(in->queue);
 		free(in);
 	}
