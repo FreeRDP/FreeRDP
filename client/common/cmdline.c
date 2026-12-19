@@ -2535,10 +2535,16 @@ int parse_gfx_options(rdpSettings* settings, const COMMAND_LINE_ARGUMENT_A* arg)
 	WINPR_ASSERT(settings);
 	WINPR_ASSERT(arg);
 
-	if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE))
+	/* -gfx or /gfx:off: no graphics pipeline, and no default turns it on again */
+	const BOOL off = (arg->Value == BoolValueFalse) ||
+	                 ((arg->Value != BoolValueTrue) && option_equals(arg->Value, "off"));
+	if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, !off))
 		return COMMAND_LINE_ERROR;
+	if (off)
+		return CHANNEL_RC_OK;
 
-	if (arg->Value)
+	/* /gfx, +gfx, /gfx:on: the defaults */
+	if ((arg->Value != BoolValueTrue) && !option_equals(arg->Value, "on"))
 	{
 		int rc = CHANNEL_RC_OK;
 		size_t count = 0;

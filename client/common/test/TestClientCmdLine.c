@@ -598,6 +598,27 @@ typedef struct
 	setup_settings_pr setup_settings;
 } test;
 
+static BOOL check_gfx(const rdpSettings* settings, BOOL expected)
+{
+	const BOOL gfx = freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline);
+	if (gfx != expected)
+	{
+		TEST_FAILURE("the graphics pipeline is %d, expected %d\n", gfx, expected);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL check_gfx_off(rdpSettings* settings)
+{
+	return check_gfx(settings, FALSE);
+}
+
+static BOOL check_gfx_on(rdpSettings* settings)
+{
+	return check_gfx(settings, TRUE);
+}
+
 // NOLINTBEGIN(bugprone-suspicious-missing-comma)
 static const test tests[] = {
 	{ COMMAND_LINE_STATUS_PRINT_HELP,
@@ -913,6 +934,34 @@ static const test tests[] = {
 	  nullptr,
 	  { "testfreerdp", "/floatbar:position:bogus", "/v:test.freerdp.com", nullptr },
 	  { WINPR_C_ARRAY_INIT } },
+	/* GFX: -gfx is off like every other switch */
+	{ 0,
+	  check_gfx_off,
+	  { "testfreerdp", "-gfx", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0,
+	  check_gfx_off,
+	  { "testfreerdp", "/gfx:off", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0,
+	  check_gfx_on,
+	  { "testfreerdp", "/gfx", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0,
+	  check_gfx_on,
+	  { "testfreerdp", "+gfx", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0,
+	  check_gfx_on,
+	  { "testfreerdp", "/gfx:on", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+	{ 0, check_gfx_on, { "testfreerdp", "/v:test.freerdp.com", nullptr }, { WINPR_C_ARRAY_INIT } },
+#if defined(WITH_GFX_H264) && defined(WITH_FREERDP_DEPRECATED_COMMANDLINE)
+	{ 0,
+	  check_gfx_off,
+	  { "testfreerdp", "-gfx-h264", "/v:test.freerdp.com", nullptr },
+	  { WINPR_C_ARRAY_INIT } },
+#endif
 };
 // NOLINTEND(bugprone-suspicious-missing-comma)
 
