@@ -366,6 +366,13 @@ void SdlRail::handleClose(SDL_WindowID id)
 	sendSystemCommand(appWindow, SC_CLOSE);
 }
 
+/* Only a Wayland compositor makes a RemoteApp window fullscreen. */
+static bool compositorFullscreen(SDL_Window* window)
+{
+	return !railPlatformCaps().supportsWindowPositions && window &&
+	       ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+}
+
 void SdlRail::handleRestored(SDL_WindowID id)
 {
 	std::unique_lock lock(_windowsLock);
@@ -378,10 +385,11 @@ void SdlRail::handleRestored(SDL_WindowID id)
 		appWindow->setRailMinimized(false);
 		appWindow->noteLocalRestore();
 	}
-	else if (appWindow->railMaximized())
+	else if (appWindow->railMaximized() && !compositorFullscreen(appWindow->window()))
 		appWindow->setRailMaximized(false);
 	else
 	{
+		/* A maximized window that went fullscreen stays maximized on the server. */
 		if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
 			WLog_WARN(TAG, "sdl_push_user_event failed");
 		return;
@@ -392,6 +400,19 @@ void SdlRail::handleRestored(SDL_WindowID id)
 	sendSystemCommand(appWindow, SC_RESTORE);
 
 	(void)sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+}
+
+void SdlRail::handleLeaveFullscreen(SDL_WindowID id)
+{
+	std::unique_lock lock(_windowsLock);
+	auto* appWindow = getWindowBySdlId(id);
+	if (!appWindow || appWindow->isPopup() || !appWindow->window() ||
+	    railPlatformCaps().supportsWindowPositions)
+		return;
+	/* The maximized state follows in its own event: look at it in the next paint. */
+	appWindow->noteFullscreenLeft();
+	appWindow->invalidateAll();
+	std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
 }
 
 void SdlRail::handleFocus(SDL_WindowID id, bool gained)
@@ -743,8 +764,9 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			         static_cast<uint32_t>(win.id()), unconfirmed.w, unconfirmed.h);
 			sendClientWindowMove(&win, unconfirmed);
 		}
-		/* The server maximized a tile: its work area is the tile. */
-		if (!railPlatformCaps().supportsMaximizedState && win.window() && win.railMaximized())
+		/* The work area is a maximized tile or a fullscreen window. */
+		if (win.window() && win.railMaximized() && !win.railMinimized() && win.visible() &&
+		    (!railPlatformCaps().supportsMaximizedState || compositorFullscreen(win.window())))
 		{
 			_tileWorkArea = true;
 			tileMaximized = true;
@@ -752,6 +774,21 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		}
 		if (!win.effectivelyMaximized())
 			followDisplay(&win, false);
+		keepOnDesktop(win);
+		/* Unmaximized while fullscreen: the restore was held back, send it now. */
+		const SDL_WindowFlags filled =
+		    SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED;
+		if (win.takeFullscreenLeft() && win.window() && win.railMaximized() &&
+		    railPlatformCaps().supportsMaximizedState &&
+		    ((SDL_GetWindowFlags(win.window()) & filled) == 0))
+		{
+			WLog_DBG(TAG, "restored in fullscreen id=0x%08" PRIx32 " -> SC_RESTORE",
+			         static_cast<UINT32>(win.id()));
+			win.setRailMaximized(false);
+			win.invalidateAll();
+			sendSystemCommand(&win, SC_RESTORE);
+			std::ignore = sdl_push_user_event(SDL_EVENT_USER_UPDATE);
+		}
 		if (win.takeMaximizeAfterEcho() && win.effectivelyMaximized())
 			sendSystemCommand(&win, SC_MAXIMIZE);
 		if (win.takeRestoreRetry())
@@ -760,7 +797,7 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 			sendSystemCommand(&win, SC_RESTORE);
 		}
 	}
-	/* No maximized tile left: send the display's work area again. */
+	/* No such window left: send the display's work area again. */
 	if (_tileWorkArea && !tileMaximized)
 	{
 		_tileWorkArea = false;
@@ -1576,6 +1613,88 @@ void SdlRail::clampIntoDesktop(const SdlRailWindow& appWindow, int& x, int& y, i
 	y += std::clamp(s.y, area.y, area.y + std::max(0, area.h - s.h)) - s.y;
 }
 
+/* Wayland: the server paints only the part of a window on its monitors. */
+void SdlRail::keepOnDesktop(SdlRailWindow& win)
+{
+	if (railPlatformCaps().supportsWindowPositions || !win.window() || win.isDeleted() ||
+	    !win.visible())
+		return;
+	const auto wid = static_cast<uint32_t>(win.id());
+	if (win.effectivelyMaximized() || win.railMinimized() || win.localMoveActive() ||
+	    (_localMove.id == wid) || (_moveLoop.id == win.id()) || win.loopEndPending() ||
+	    win.stateTransitionPending() || win.awaitingRestoreRect())
+		return;
+	/* A move sent before is still to be answered. */
+	if (win.reportPending() || win.geomApplyPending())
+		return;
+	/* A held button may be a drag run by the server. */
+	if (SDL_GetMouseState(nullptr, nullptr) != 0)
+		return;
+
+	const SDL_Rect vis = win.outerRect();
+	const SDL_Rect s = win.serverRect(vis);
+	if ((s.w <= 0) || (s.h <= 0))
+		return;
+
+	WINPR_ASSERT(_context);
+	const auto* settings = _context->context()->settings;
+	WINPR_ASSERT(settings);
+	const UINT32 count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+	const int64_t full = static_cast<int64_t>(s.w) * s.h;
+	int64_t covered = 0;
+	int64_t best = -1;
+	SDL_Rect area{};
+	for (UINT32 i = 0; i < count; i++)
+	{
+		const auto* mon = static_cast<const rdpMonitor*>(
+		    freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, i));
+		if (!mon || (mon->width <= 0) || (mon->height <= 0))
+			continue;
+		const SDL_Rect m = { mon->x, mon->y, mon->width, mon->height };
+		SDL_Rect part{};
+		const int64_t overlap =
+		    SDL_GetRectIntersection(&s, &m, &part) ? static_cast<int64_t>(part.w) * part.h : 0;
+		covered = std::min(full, covered + overlap);
+		if (overlap > best)
+		{
+			best = overlap;
+			area = m;
+		}
+	}
+	if (best < 0)
+	{
+		/* No monitor list: the desktop is one screen. */
+		area.w = WINPR_ASSERTING_INT_CAST(
+		    int, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth));
+		area.h = WINPR_ASSERTING_INT_CAST(
+		    int, freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+		SDL_Rect part{};
+		if (SDL_GetRectIntersection(&s, &area, &part))
+			covered = static_cast<int64_t>(part.w) * part.h;
+	}
+	else if (best == 0)
+	{
+		/* On no monitor at all: the one the window is on locally. */
+		SDL_Rect mon{};
+		if (monitorRect(SDL_GetDisplayForWindow(win.window()), mon))
+			area = mon;
+	}
+	if ((covered >= full) || (area.w <= 0) || (area.h <= 0))
+		return;
+
+	/* The server's coordinates are not checked: no overflow on the way. */
+	const auto clamped = [](int64_t pos, int64_t len, int64_t lo, int64_t size)
+	{ return std::clamp<int64_t>(pos, lo, lo + std::max<int64_t>(0, size - len)); };
+	const int x = static_cast<int>(clamped(s.x, s.w, area.x, area.w));
+	const int y = static_cast<int>(clamped(s.y, s.h, area.y, area.h));
+	if (((x == s.x) && (y == s.y)) || !win.noteDesktopClamp(win.windowRect()))
+		return;
+	WLog_DBG(TAG, "off desktop id=0x%08" PRIx32 " %d,%d -> %d,%d", wid, s.x, s.y, x, y);
+	/* The band keeps its place; a size still to be applied stays pending. */
+	reportAndAdopt(&win, x + (vis.x - s.x), y + (vis.y - s.y), vis.w, vis.h, true);
+	_pointerEpoch++;
+}
+
 void SdlRail::noteDragResize(SDL_WindowID id, int w, int h)
 {
 	std::unique_lock lock(_windowsLock);
@@ -1600,11 +1719,17 @@ void SdlRail::reportMaximizedWorkArea(SdlRailWindow* appWindow)
 {
 	/* Ignore unconfirmed maximize states that still include resize insets. */
 	/* On a tiling compositor only the server's maximize counts. */
+	/* Fullscreen: the server's maximized window fills the screen. */
+	const bool fullscreen = compositorFullscreen(appWindow->window());
 	const bool maximized =
 	    railPlatformCaps().supportsMaximizedState
-	        ? ((SDL_GetWindowFlags(appWindow->window()) & SDL_WINDOW_MAXIMIZED) != 0)
+	        ? (fullscreen ||
+	           ((SDL_GetWindowFlags(appWindow->window()) & SDL_WINDOW_MAXIMIZED) != 0))
 	        : appWindow->railMaximized();
 	if (!maximized)
+		return;
+	/* The work area is that of the primary monitor: not for a screen of another size. */
+	if (fullscreen && (SDL_GetDisplayForWindow(appWindow->window()) != SDL_GetPrimaryDisplay()))
 		return;
 	const SDL_Point size = appWindow->localSize();
 	const int w = size.x;
