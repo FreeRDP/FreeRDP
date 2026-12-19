@@ -2447,7 +2447,12 @@ BOOL gdi_graphics_pipeline_init_ex(rdpGdi* gdi, RdpgfxClientContext* gfx,
 		gfx->codecs = freerdp_client_codecs_new(flags);
 		if (!gfx->codecs)
 			return FALSE;
-		if (!freerdp_client_codecs_prepare(gfx->codecs, FREERDP_CODEC_ALL, w, h))
+		/* No H.264: each surface opens its own decoder (gdi_SurfaceCommand_AVC420, _AVC444).
+		 * One opened here is never used, but holds a device on the GPU, opened again at every
+		 * Reset Graphics. */
+		const UINT32 codecs =
+		    FREERDP_CODEC_ALL & (UINT32) ~(FREERDP_CODEC_AVC420 | FREERDP_CODEC_AVC444);
+		if (!freerdp_client_codecs_prepare(gfx->codecs, codecs, w, h))
 		{
 			/* Do not leave half initialized codecs behind, the callbacks reject nullptr */
 			freerdp_client_codecs_free(gfx->codecs);
