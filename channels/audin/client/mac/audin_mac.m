@@ -33,12 +33,15 @@
 
 #import <AVFoundation/AVFoundation.h>
 
+WINPR_PRAGMA_DIAG_PUSH
+WINPR_PRAGMA_DIAG_IGNORED_UNUSED_MACRO
 #define __COREFOUNDATION_CFPLUGINCOM__ 1
 #define IUNKNOWN_C_GUTS   \
 	void *_reserved;      \
 	void *QueryInterface; \
 	void *AddRef;         \
 	void *Release
+WINPR_PRAGMA_DIAG_POP
 
 #include <CoreAudio/CoreAudioTypes.h>
 #include <CoreAudio/CoreAudio.h>
