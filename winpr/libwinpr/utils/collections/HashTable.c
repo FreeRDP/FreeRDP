@@ -96,7 +96,8 @@ static BOOL CALLBACK HashTable_StringHashKeyInit(WINPR_ATTR_UNUSED PINIT_ONCE on
                                                  WINPR_ATTR_UNUSED PVOID* context)
 {
 	/* The hash works with any key, a failure only makes it predictable */
-	(void)winpr_RAND(s_StringHashKey, sizeof(s_StringHashKey));
+	if (winpr_RAND(s_StringHashKey, sizeof(s_StringHashKey)) < 0)
+		return FALSE;
 	return TRUE;
 }
 
