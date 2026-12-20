@@ -43,6 +43,9 @@
 	UIImageView *_cursorImageView;
 	CGPoint _cursorPosition;
 	CGPoint _cursorHotspot;
+	NSMutableSet<NSNumber *> *_downKeys; // hardware keys sent down and not yet up
+	NSTimer *_repeatTimer;
+	int _repeatVK;
 }
 
 - (void)configureMetal;
@@ -102,6 +105,7 @@
 	_drawableSize = CGSizeZero;
 	_cursorPosition = CGPointZero;
 	_cursorHotspot = CGPointZero;
+	_downKeys = [[NSMutableSet alloc] init];
 	_cursorImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
 	[_cursorImageView setUserInteractionEnabled:NO];
 	[_cursorImageView setContentMode:UIViewContentModeTopLeft];
@@ -283,6 +287,13 @@
 		[_displayLink setPaused:NO];
 }
 
+- (void)willMoveToWindow:(UIWindow *)newWindow
+{
+	if (newWindow == nil)
+		[self releaseKeys];
+	[super willMoveToWindow:newWindow];
+}
+
 - (void)didMoveToWindow
 {
 	[super didMoveToWindow];
@@ -454,22 +465,92 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
 	}
 }
 
+static BOOL IsModifierHIDUsage(UIKeyboardHIDUsage usage)
+{
+	return (usage >= UIKeyboardHIDUsageKeyboardLeftControl &&
+	        usage <= UIKeyboardHIDUsageKeyboardRightGUI) ||
+	       usage == UIKeyboardHIDUsageKeyboardCapsLock;
+}
+
 - (BOOL)canBecomeFirstResponder
 {
 	return _hardwareKeyboardActive;
 }
 
+- (BOOL)resignFirstResponder
+{
+	[self releaseKeys];
+	return [super resignFirstResponder];
+}
+
+- (void)setHardwareKeyboardActive:(BOOL)active
+{
+	_hardwareKeyboardActive = active;
+	if (!active)
+		[self releaseKeys];
+}
+
+// iOS does not repeat a held key, so repeat the last
+// pressed non modifier key like a local keyboard does
+- (void)stopRepeat
+{
+	[_repeatTimer invalidate];
+	[_repeatTimer release];
+	_repeatTimer = nil;
+	_repeatVK = 0;
+}
+
+- (void)repeatTimerFired:(NSTimer *)timer
+{
+	(void)timer;
+	[[RDPKeyboard getSharedRDPKeyboard] sendVirtualKey:_repeatVK up:NO repeat:YES];
+}
+
+- (void)startRepeatForVK:(int)vk
+{
+	[self stopRepeat];
+	_repeatVK = vk;
+	_repeatTimer = [[NSTimer timerWithTimeInterval:RDPKeyRepeatInterval
+	                                        target:self
+	                                      selector:@selector(repeatTimerFired:)
+	                                      userInfo:nil
+	                                       repeats:YES] retain];
+	[_repeatTimer setFireDate:[NSDate dateWithTimeIntervalSinceNow:RDPKeyRepeatDelay]];
+	[[NSRunLoop currentRunLoop] addTimer:_repeatTimer forMode:NSRunLoopCommonModes];
+}
+
+// release every key still down on the remote (focus lost, presses cancelled, ...)
+- (void)releaseKeys
+{
+	[self stopRepeat];
+	for (NSNumber *vk in _downKeys)
+		[[RDPKeyboard getSharedRDPKeyboard] sendVirtualKey:[vk intValue] up:YES];
+	[_downKeys removeAllObjects];
+}
+
 - (void)handlePresses:(NSSet<UIPress *> *)presses up:(BOOL)up
 {
+	RDPKeyboard *keyboard = [RDPKeyboard getSharedRDPKeyboard];
 	for (UIPress *press in presses)
 	{
 		UIKey *key = press.key;
-		if (key == nil)
+		int vk = (key != nil) ? VKFromHIDUsage(key.keyCode) : 0;
+		if (vk == 0)
 			continue;
 
-		int vk = VKFromHIDUsage(key.keyCode);
-		if (vk != 0)
-			[[RDPKeyboard getSharedRDPKeyboard] sendVirtualKey:vk up:up];
+		if (up)
+		{
+			if (vk == _repeatVK)
+				[self stopRepeat];
+			[_downKeys removeObject:@(vk)];
+		}
+		else
+		{
+			[_downKeys addObject:@(vk)];
+			if (!IsModifierHIDUsage(key.keyCode))
+				[self startRepeatForVK:vk];
+		}
+		[keyboard sendVirtualKey:vk up:up];
 	}
 }
 
@@ -489,8 +570,18 @@ static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
 		[super pressesEnded:presses withEvent:event];
 }
 
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+	if (_hardwareKeyboardActive)
+		[self handlePresses:presses up:YES];
+	else
+		[super pressesCancelled:presses withEvent:event];
+}
+
 - (void)dealloc
 {
+	[self stopRepeat];
+	[_downKeys release];
 	[_displayLinkTarget clearView];
 	[_displayLink invalidate];
 	[_displayLink release];
