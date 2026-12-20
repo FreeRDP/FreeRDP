@@ -356,8 +356,9 @@ bool SdlOverlayPainter::rebuild(const SdlOverlay& overlay, float scale)
 
 	constexpr float points = 13.0F;
 	constexpr float notificationPoints = 22.0F;
-	for (const auto& font :
-	     { std::make_pair(&_font, points), std::make_pair(&_notificationFont, notificationPoints) })
+	const auto pairs = { std::make_pair(&_font, points),
+		                 std::make_pair(&_notificationFont, notificationPoints) };
+	for (const auto& font : pairs)
 	{
 		auto& ttf = *font.first;
 		if (!ttf)
