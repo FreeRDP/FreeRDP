@@ -165,7 +165,7 @@ WINPR_ATTR_NODISCARD static LONG smartcard_ndr_read_ex(wLog* log, wStream* s, BY
 		case NDR_PTR_SIMPLE:
 			Stream_Read_UINT32(s, len);
 
-			if ((len != min) && (min > 0))
+			if ((len != min) && ((min > 0) || !plen))
 			{
 				WLog_Print(log, WLOG_ERROR,
 				           "Invalid data when reading simple NDR pointer: total=%" PRIuz

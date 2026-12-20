@@ -136,6 +136,60 @@ static BOOL run_set_attrib_case(UINT32 cbAttr, UINT32 cbAttrLen)
 	return rc;
 }
 
+/* Build a ListReaders_Call (cbContext=0) with a non-NULL mszGroupsNdrPtr whose
+ * header cBytes and NDR conformant array length can be chosen independently. */
+static wStream* build_list_readers_call(UINT32 cBytes, UINT32 ndrLen)
+{
+	const UINT32 pad = (4 - (ndrLen % 4)) % 4;
+	wStream* s = Stream_New(nullptr, 24 + 4 + ndrLen + pad);
+	if (!s)
+		return nullptr;
+
+	Stream_Write_UINT32(s, 0);          /* cbContext = 0 */
+	Stream_Write_UINT32(s, 0);          /* pbContextNdrPtr = 0 */
+	Stream_Write_UINT32(s, cBytes);     /* cBytes */
+	Stream_Write_UINT32(s, 0x00020000); /* mszGroupsNdrPtr */
+	Stream_Write_INT32(s, 0);           /* fmszReadersIsNULL */
+	Stream_Write_UINT32(s, 0);          /* cchReaders */
+	Stream_Write_UINT32(s, ndrLen);     /* conformant count */
+	if (ndrLen)
+		Stream_Zero(s, ndrLen);
+	if (pad)
+		Stream_Zero(s, pad);
+
+	Stream_SealLength(s);
+	if (!Stream_SetPosition(s, 0))
+	{
+		Stream_Free(s, TRUE);
+		return nullptr;
+	}
+	return s;
+}
+
+static BOOL run_list_readers_case(UINT32 cBytes, UINT32 ndrLen, BOOL unicode, BOOL expectAccept)
+{
+	wStream* s = build_list_readers_call(cBytes, ndrLen);
+	if (!s)
+		return FALSE;
+
+	ListReaders_Call call = WINPR_C_ARRAY_INIT;
+	const LONG status = smartcard_unpack_list_readers_call(s, &call, unicode);
+	Stream_Free(s, TRUE);
+
+	const BOOL accepted = status == SCARD_S_SUCCESS;
+	if (accepted != expectAccept)
+	{
+		printf("list_readers cBytes=%" PRIu32 " ndrLen=%" PRIu32
+		       " unicode=%d: expected %s, unpack returned 0x%08" PRIX32 "\n",
+		       cBytes, ndrLen, unicode, expectAccept ? "accept" : "reject", (UINT32)status);
+		free(call.mszGroups);
+		return FALSE;
+	}
+
+	free(call.mszGroups);
+	return TRUE;
+}
+
 int TestSmartcardPack(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -162,6 +216,18 @@ int TestSmartcardPack(int argc, char* argv[])
 	if (!run_set_attrib_case(4, 65536))
 		return -1;
 	if (!run_set_attrib_case(8, 2))
+		return -1;
+
+	/* cBytes == 0 with a non-NULL simple NDR pointer must still reject mismatched wire lengths. */
+	if (!run_list_readers_case(0, 0, TRUE, TRUE))
+		return -1;
+	if (!run_list_readers_case(0, 1, TRUE, FALSE))
+		return -1;
+	if (!run_list_readers_case(0, 65538, TRUE, FALSE))
+		return -1;
+	if (!run_list_readers_case(4, 4, TRUE, TRUE))
+		return -1;
+	if (!run_list_readers_case(4, 2, TRUE, FALSE))
 		return -1;
 
 	return 0;
