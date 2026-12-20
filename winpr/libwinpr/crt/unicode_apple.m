@@ -50,6 +50,24 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
 {
 	const BOOL isNullTerminated = cbMultiByte < 0;
 
+	if (CodePage != CP_UTF8)
+	{
+		WLog_WARN(TAG, "unsupported CodePage %" PRIu32, CodePage);
+		return -1;
+	}
+
+	if (dwFlags != 0)
+	{
+		WLog_WARN(TAG, "unsupported dwFags 0x%08" PRIx32, dwFlags);
+		return -1;
+	}
+
+	if (cchWideChar < 0)
+	{
+		WLog_WARN(TAG, "unsupported cchWideChar=%d", cchWideChar);
+		return -1;
+	}
+
 	/* If cbMultiByte is 0, the function fails */
 	if ((cbMultiByte == 0) || (cbMultiByte < -1))
 		return 0;
@@ -85,14 +103,14 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
 
 	if (cchWideChar == 0)
 		return WINPR_ASSERTING_INT_CAST(int, utf16CharLen);
-	else if (cchWideChar < utf16CharLen)
+	else if (WINPR_ASSERTING_INT_CAST(size_t, cchWideChar) < utf16CharLen)
 	{
 		SetLastError(ERROR_INSUFFICIENT_BUFFER);
 		return 0;
 	}
 	else
 	{
-		const size_t mlen = MIN((size_t)utf16CharLen, cchWideChar);
+		const size_t mlen = MIN(utf16CharLen, (size_t)cchWideChar);
 		const size_t len = _wcsnlen(utf16, mlen);
 		memcpy(lpWideCharStr, utf16, len * sizeof(WCHAR));
 		if ((len < (size_t)cchWideChar) &&
@@ -118,6 +136,12 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
 	if (dwFlags != 0)
 	{
 		WLog_WARN(TAG, "unsupported dwFags 0x%08" PRIx32, dwFlags);
+		return -1;
+	}
+
+	if (cbMultiByte < 0)
+	{
+		WLog_WARN(TAG, "unsupported cbMultiByte=%d", cbMultiByte);
 		return -1;
 	}
 
@@ -152,7 +176,7 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
 
 	if (cbMultiByte == 0)
 		return WINPR_ASSERTING_INT_CAST(int, utf8Len);
-	else if (cbMultiByte < utf8Len)
+	else if (WINPR_ASSERTING_INT_CAST(size_t, cbMultiByte) < utf8Len)
 	{
 		SetLastError(ERROR_INSUFFICIENT_BUFFER);
 		return 0;

@@ -1529,8 +1529,7 @@ BOOL IsProcessorFeaturePresentEx(DWORD ProcessorFeature)
 	BOOL ret = FALSE;
 #if defined(_M_ARM) || defined(_M_ARM64)
 #ifdef __linux__
-	unsigned caps;
-	caps = GetARMCPUCaps();
+	unsigned caps = GetARMCPUCaps();
 
 	switch (ProcessorFeature)
 	{
