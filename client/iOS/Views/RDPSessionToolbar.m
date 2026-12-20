@@ -26,7 +26,7 @@ static const NSTimeInterval kAnimationDuration = 0.25;
 	UIButton *_disconnect_button;
 
 	BOOL _expanded;
-	BOOL _expands_left;
+	CGPoint _direction;
 	CGPoint _anchor;
 	CGFloat _obscured_height;
 	CGPoint _drag_start_center;
@@ -113,31 +113,51 @@ static const NSTimeInterval kAnimationDuration = 0.25;
 
 	// the menu button stays at the end the toolbar expands away from; collapsed buttons
 	// hide underneath it
-	const CGFloat width = [self bounds].size.width;
-	CGRect menuFrame = CGRectMake(_expands_left ? width - kPadding - kButtonSize : kPadding,
-	                              kPadding, kButtonSize, kButtonSize);
+	const CGSize size = [self bounds].size;
+	CGRect menuFrame =
+	    CGRectMake(_direction.x < 0.0 ? size.width - kPadding - kButtonSize : kPadding,
+	               _direction.y < 0.0 ? size.height - kPadding - kButtonSize : kPadding,
+	               kButtonSize, kButtonSize);
 	[_menu_button setFrame:menuFrame];
 
 	NSArray *buttons = @[_keyboard_button, _disconnect_button];
 	for (NSUInteger i = 0; i < [buttons count]; i++)
 	{
-		CGRect frame = menuFrame;
-		if (_expanded)
-			frame.origin.x += (i + 1) * kButtonSize * (_expands_left ? -1.0 : 1.0);
-		[buttons[i] setFrame:frame];
+		const CGFloat offset = _expanded ? (i + 1) * kButtonSize : 0.0;
+		[buttons[i] setFrame:CGRectOffset(menuFrame, offset * _direction.x, offset * _direction.y)];
 		[buttons[i] setAlpha:_expanded ? 1.0 : 0.0];
 	}
 }
 
-// area the menu button's center can be placed in
+// area the menu button's center can be placed in.
+// on ios 27.1, it cover outside the safe area (except camera area)
 - (CGRect)movableArea
 {
 	UIView *parent = [self superview];
 	const CGFloat inset = kMargin + (kButtonSize + 2 * kPadding) * 0.5;
 	UIEdgeInsets safe = [parent safeAreaInsets];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+	if (@available(iOS 27.1, *))
+		safe.left = safe.right = 0.0;
+#endif
 	return UIEdgeInsetsInsetRect([parent bounds],
 	                             UIEdgeInsetsMake(safe.top + inset, safe.left + inset,
 	                                              safe.bottom + inset, safe.right + inset));
+}
+
+// frames of the regions covered by the camera (iOS 27.1+)
+- (NSArray<NSValue *> *)occludedRegions
+{
+	NSMutableArray<NSValue *> *rects = [NSMutableArray array];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+	if (@available(iOS 27.1, *))
+	{
+		for (UIViewReservedRegion *region in [[self superview]
+		         reservedRegionsOfKind:[UIViewReservedRegionKind occlusionRegionKind]])
+			[rects addObject:[NSValue valueWithCGRect:[region frame]]];
+	}
+#endif
+	return rects;
 }
 
 - (void)updatePositionAnimated:(BOOL)animated
@@ -147,20 +167,62 @@ static const NSTimeInterval kAnimationDuration = 0.25;
 		return;
 
 	const CGFloat size = kButtonSize + 2 * kPadding;
+	const CGRect bounds = [parent bounds];
+	const UIEdgeInsets safe = [parent safeAreaInsets];
 	CGRect area = [self movableArea];
 	CGPoint menu = CGPointMake(CGRectGetMinX(area) + _anchor.x * area.size.width,
 	                           CGRectGetMinY(area) + _anchor.y * area.size.height);
 
-	// stay above the keyboard; the anchor is kept, so the toolbar returns once it is gone
-	CGFloat bottom = MAX(_obscured_height, [parent safeAreaInsets].bottom);
-	menu.y = MAX(MIN(menu.y, [parent bounds].size.height - bottom - kMargin - size * 0.5),
-	             CGRectGetMinY(area));
+	// a region as tall as the screen (the camera side of a landscape iPhone) closes its band
+	NSArray<NSValue *> *occluded = [self occludedRegions];
+	for (NSValue *value in occluded)
+	{
+		const CGRect region = [value CGRectValue];
+		if (CGRectGetHeight(region) < CGRectGetHeight(bounds))
+			continue;
+		if (CGRectGetMidX(region) < CGRectGetMidX(bounds))
+			menu.x = MAX(menu.x, CGRectGetMaxX(region) + kMargin + size * 0.5);
+		else
+			menu.x = MIN(menu.x, CGRectGetMinX(region) - kMargin - size * 0.5);
+	}
 
-	// expand towards the side with more room
-	_expands_left = (menu.x > CGRectGetMidX([parent bounds]));
-	const CGFloat width = _expanded ? 3 * kButtonSize + 2 * kPadding : size;
-	CGRect frame = CGRectMake(_expands_left ? menu.x + size * 0.5 - width : menu.x - size * 0.5,
-	                          menu.y - size * 0.5, width, size);
+	// in a side band the rounded display corners are assumed no larger than the band
+	CGFloat band = 0.0;
+	if (menu.x < safe.left)
+		band = safe.left;
+	else if (menu.x > CGRectGetMaxX(bounds) - safe.right)
+		band = safe.right;
+
+	// expand along a band, otherwise towards the side with more room
+	if (band > 0.0)
+		_direction = CGPointMake(0.0, menu.y < CGRectGetMidY(bounds) ? 1.0 : -1.0);
+	else
+		_direction = CGPointMake(menu.x > CGRectGetMidX(bounds) ? -1.0 : 1.0, 0.0);
+
+	const CGFloat extra = _expanded ? 2 * kButtonSize : 0.0;
+	CGRect frame = CGRectMake(menu.x - size * 0.5, menu.y - size * 0.5,
+	                          size + fabs(_direction.x) * extra, size + fabs(_direction.y) * extra);
+	if (_direction.x < 0.0)
+		frame.origin.x -= extra;
+	if (_direction.y < 0.0)
+		frame.origin.y -= extra;
+
+	// stay above the keyboard; the anchor is kept, so the toolbar returns once it is gone
+	const CGFloat top = MAX(safe.top, band) + kMargin;
+	const CGFloat bottom =
+	    CGRectGetMaxY(bounds) - MAX(MAX(safe.bottom, band), _obscured_height) - kMargin;
+	frame.origin.y = MAX(MIN(frame.origin.y, bottom - frame.size.height), top);
+
+	// move below the camera, or above it when there is no room
+	for (NSValue *value in occluded)
+	{
+		const CGRect region = [value CGRectValue];
+		if (!CGRectIntersectsRect(frame, region))
+			continue;
+		frame.origin.y = (CGRectGetMaxY(region) + frame.size.height <= bottom)
+		                     ? CGRectGetMaxY(region)
+		                     : CGRectGetMinY(region) - frame.size.height;
+	}
 
 	void (^update)(void) = ^{
 		[self setFrame:frame];
