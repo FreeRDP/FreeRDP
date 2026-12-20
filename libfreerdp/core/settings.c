@@ -1363,7 +1363,7 @@ rdpSettings* freerdp_settings_new(DWORD flags)
 			goto out_fail;
 
 		if (!freerdp_settings_set_bool(settings, FreeRDP_DynamicDaylightTimeDisabled,
-		                               dynamic.DynamicDaylightTimeDisabled))
+		                               dynamic.DynamicDaylightTimeDisabled != 0))
 			goto out_fail;
 	}
 
