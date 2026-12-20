@@ -252,7 +252,7 @@ fail:
 	return ret;
 }
 
-void aad_set_arm_device_id(rdpAad* aad, const char* deviceId)
+BOOL aad_set_arm_device_id(rdpAad* aad, const char* deviceId)
 {
 	WINPR_ASSERT(aad);
 	if (deviceId && *deviceId)
@@ -270,12 +270,12 @@ void aad_set_arm_device_id(rdpAad* aad, const char* deviceId)
 			memcpy(text, deviceId, len);
 			if ((UuidFromStringA((RPC_CSTR)text, &aad->armDeviceId) == RPC_S_OK) &&
 			    !UuidIsNil(&aad->armDeviceId, &status))
-				return;
+				return TRUE;
 		}
 		WLog_Print(aad->log, WLOG_WARN,
 		           "Ignoring invalid ARM deviceId; using the hostname for RDS AAD");
 	}
-	(void)UuidCreateNil(&aad->armDeviceId);
+	return UuidCreateNil(&aad->armDeviceId) == RPC_S_OK;
 }
 
 /* The issuer is "CN = MS-Organization-P2P-Access [<year>]"; the year varies, so match that
