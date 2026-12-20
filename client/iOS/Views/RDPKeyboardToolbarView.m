@@ -81,8 +81,13 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	if (self)
 	{
 		[self setAutoresizingMask:UIViewAutoresizingFlexibleWidth];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+		if (@available(iOS 27.1, *))
+			[self registerForTraitChanges:[UITraitCollection systemTraitsAffectingVerticalBarEdge]
+			                   withAction:@selector(setNeedsLayout)];
+#endif
 
-		_bar = [[UIView alloc] initWithFrame:CGRectZero];
+		_bar =[[UIView alloc] initWithFrame:CGRectZero];
 		[self addSubview:_bar];
 
 		_background = [RDPCreateGlassCapsuleView() retain];
@@ -196,18 +201,48 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	[self setNeedsLayout];
 }
 
+// on ios 27.1+ (iphone duo), the keyboard extends beyond the safe area, so the toolbar does too.
+- (UIEdgeInsets)sideInsets
+{
+	UIEdgeInsets safe = [self safeAreaInsets];
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+	if (@available(iOS 27.1, *))
+	{
+		const UIVerticalBarEdge edge = [[self traitCollection] verticalBarEdge];
+		const BOOL rtl = [self effectiveUserInterfaceLayoutDirection] ==
+		                 UIUserInterfaceLayoutDirectionRightToLeft;
+		if (edge != UIVerticalBarEdgeUnspecified)
+		{
+			// leading is the left edge in ltr, the right edge in rtl
+			if ((edge == UIVerticalBarEdgeLeading) != rtl)
+				safe.left = 0.0;
+			else
+				safe.right = 0.0;
+		}
+	}
+#endif
+	return safe;
+}
+
 - (void)layoutSubviews
 {
 	[super layoutSubviews];
 
-	UIEdgeInsets safe = [self safeAreaInsets];
-	CGFloat barWidth = [self bounds].size.width - safe.left - safe.right - 2 * kBarSideMargin;
-	[_bar setFrame:CGRectMake(safe.left + kBarSideMargin, (kViewHeight - kBarHeight) * 0.5,
-	                          barWidth, kBarHeight)];
+	const CGFloat keyWidth = RDPGetKeyboardToolbarMetrics()->keyWidth;
+	const NSUInteger count = [_key_buttons count];
+
+	// hug the keys and center the bar when there is room, otherwise fill and scroll
+	const UIEdgeInsets side = [self sideInsets];
+	const CGFloat available =
+	    MAX([self bounds].size.width - side.left - side.right - 2 * kBarSideMargin, 0.0);
+	const CGFloat content =
+	    2 * kKeyInset + count * (keyWidth + kKeySpacing) - kKeySpacing + 2 * kDividerGap + keyWidth;
+	const CGFloat barWidth = MIN(available, content);
+	[_bar setFrame:CGRectMake(side.left + kBarSideMargin + (available - barWidth) * 0.5,
+	                          (kViewHeight - kBarHeight) * 0.5, barWidth, kBarHeight)];
 	[_background setFrame:[_bar bounds]];
 	RDPUpdateGlassCapsuleCorners(_background);
 
-	const CGFloat keyWidth = RDPGetKeyboardToolbarMetrics()->keyWidth;
 	const CGFloat keyY = (kBarHeight - kKeyHeight) * 0.5;
 	const CGFloat toggleX = barWidth - kKeyInset - keyWidth;
 	const CGFloat dividerX = toggleX - kDividerGap;
@@ -221,17 +256,11 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	[_keys_container setFrame:CGRectMake(kKeyInset, 0.0, keysWidth, kBarHeight)];
 	[_keys_scrollview setFrame:[_keys_container bounds]];
 
-	const NSUInteger count = [_key_buttons count];
-	const CGFloat spacingTotal = kKeySpacing * (count - 1);
-	CGFloat width = keyWidth;
-	if (keysWidth > count * keyWidth + spacingTotal)
-		width = MIN((keysWidth - spacingTotal) / count, keyWidth * 1.35);
-
 	CGFloat x = 0.0;
 	for (UIButton *btn in _key_buttons)
 	{
-		[btn setFrame:CGRectMake(x, keyY, width, kKeyHeight)];
-		x += width + kKeySpacing;
+		[btn setFrame:CGRectMake(x, keyY, keyWidth, kKeyHeight)];
+		x += keyWidth + kKeySpacing;
 	}
 	[_keys_scrollview setContentSize:CGSizeMake(MAX(x - kKeySpacing, 0.0), kBarHeight)];
 
