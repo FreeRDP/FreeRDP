@@ -586,8 +586,8 @@ static void mac_shadow_on_frame(void* context, CVPixelBufferRef frame, const CGR
 	macShadowSubsystem* mac = (macShadowSubsystem*)context;
 	WINPR_ASSERT(mac);
 
-	const CGRect frameRect = CGRectMake(0, 0, (CGFloat)CVPixelBufferGetWidth(frame),
-	                                    (CGFloat)CVPixelBufferGetHeight(frame));
+	const CGRect frameRect = CGRectMake(0.0, 0.0, 1.0 * CVPixelBufferGetWidth(frame),
+	                                    1.0 * CVPixelBufferGetHeight(frame));
 
 	EnterCriticalSection(&mac->frameLock);
 
