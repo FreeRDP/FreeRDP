@@ -23,6 +23,8 @@
 #include <Carbon/Carbon.h>
 #include <string.h>
 
+#include <winpr/cast.h>
+
 #include "liblocale.h"
 
 #include <freerdp/locale/locale.h>
@@ -207,8 +209,14 @@ int freerdp_detect_keyboard_layout_from_cf(DWORD* keyboardLayoutId)
 
 	/* convert it to a C-string */
 	length = CFStringGetLength(inputSourceIdRef);
-	length = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1;
-	inputSourceId = (char*)malloc(length);
+	length = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8);
+	if (length < 0)
+	{
+		DEBUG_KBD("Failed to get input source id length!");
+		goto done;
+	}
+	length++;
+	inputSourceId = (char*)malloc(WINPR_ASSERTING_INT_CAST(size_t, length));
 	if (!inputSourceId)
 	{
 		DEBUG_KBD("Failed to allocate string buffer!");
@@ -235,7 +243,7 @@ done:
 	free(inputSourceId);
 	CFRelease(inputSrc);
 	if (*keyboardLayoutId > 0)
-		return *keyboardLayoutId;
+		return WINPR_ASSERTING_INT_CAST(int, *keyboardLayoutId);
 
 	return 0;
 }

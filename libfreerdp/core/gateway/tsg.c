@@ -819,20 +819,20 @@ static BOOL tsg_ndr_read_packet_redirection_flags(wLog* log, wStream* s,
 		return FALSE;
 
 	redirectionFlags->enableAllRedirections =
-	    Stream_Get_INT32(s); /* EnableAllRedirections (4 bytes) */
+	    (Stream_Get_INT32(s) != 0); /* EnableAllRedirections (4 bytes) */
 	redirectionFlags->disableAllRedirections =
-	    Stream_Get_INT32(s); /* DisableAllRedirections (4 bytes) */
+	    (Stream_Get_INT32(s) != 0); /* DisableAllRedirections (4 bytes) */
 	redirectionFlags->driveRedirectionDisabled =
-	    Stream_Get_INT32(s); /* DriveRedirectionDisabled (4 bytes) */
+	    (Stream_Get_INT32(s) != 0); /* DriveRedirectionDisabled (4 bytes) */
 	redirectionFlags->printerRedirectionDisabled =
-	    Stream_Get_INT32(s); /* PrinterRedirectionDisabled (4 bytes) */
+	    (Stream_Get_INT32(s) != 0); /* PrinterRedirectionDisabled (4 bytes) */
 	redirectionFlags->portRedirectionDisabled =
-	    Stream_Get_INT32(s);                          /* PortRedirectionDisabled (4 bytes) */
-	redirectionFlags->reserved = Stream_Get_INT32(s); /* Reserved (4 bytes) */
+	    (Stream_Get_INT32(s) != 0);                          /* PortRedirectionDisabled (4 bytes) */
+	redirectionFlags->reserved = (Stream_Get_INT32(s) != 0); /* Reserved (4 bytes) */
 	redirectionFlags->clipboardRedirectionDisabled =
-	    Stream_Get_INT32(s); /* ClipboardRedirectionDisabled (4 bytes) */
+	    (Stream_Get_INT32(s) != 0); /* ClipboardRedirectionDisabled (4 bytes) */
 	redirectionFlags->pnpRedirectionDisabled =
-	    Stream_Get_INT32(s); /* PnpRedirectionDisabled (4 bytes) */
+	    (Stream_Get_INT32(s) != 0); /* PnpRedirectionDisabled (4 bytes) */
 	return TRUE;
 }
 
@@ -1651,7 +1651,7 @@ static BOOL tsg_ndr_read_TSG_PACKET_MSG_RESPONSE(wLog* log, rdpContext* context,
 		case TSG_ASYNC_MESSAGE_CONSENT_MESSAGE:
 		case TSG_ASYNC_MESSAGE_SERVICE_MESSAGE:
 			return tsg_ndr_read_consent_message(log, context, s, index, pkg->msgType,
-			                                    pkg->isMsgPresent);
+			                                    pkg->isMsgPresent != 0);
 
 		case TSG_ASYNC_MESSAGE_REAUTH:
 		{

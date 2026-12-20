@@ -402,7 +402,12 @@ static BOOL CreateProcessExA(HANDLE hToken, WINPR_ATTR_UNUSED DWORD dwLogonFlags
 #if !defined(__EMSCRIPTEN__)
 				else
 				{
+#if defined(__APPLE__)
+					/* macOS declares initgroups(const char*, int) */
+					initgroups(token->Username, WINPR_ASSERTING_INT_CAST(int, token->GroupId));
+#else
 					initgroups(token->Username, (gid_t)token->GroupId);
+#endif
 				}
 #endif
 			}
@@ -770,7 +775,7 @@ static HANDLE_OPS ops = { ProcessHandleIsHandle,
 	                      nullptr,
 	                      nullptr };
 
-static int pidfd_open(pid_t pid)
+static int pidfd_open(WINPR_ATTR_UNUSED pid_t pid)
 {
 #ifdef __linux__
 #if !defined(__NR_pidfd_open)

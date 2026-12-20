@@ -103,12 +103,20 @@
 	} while (0)
 
 #if defined(__GNUC__) || defined(__clang__)
+/* The result is cast to the return type of the callback: the statement expression hides the
+ * value range of _default_return (e.g. TRUE) and the conversion would be reported otherwise */
+#if defined(__cplusplus)
+#define FREERDP_IFCALLRESULT_CAST(_cb, ...) static_cast<decltype(_cb(__VA_ARGS__))>
+#else
+#define FREERDP_IFCALLRESULT_CAST(_cb, ...) (__typeof__(_cb(__VA_ARGS__)))
+#endif
 #define IFCALLRESULT(_default_return, _cb, ...)                               \
 	__extension__({                                                           \
 		if (_cb == nullptr)                                                   \
 		{                                                                     \
 			WLog_VRB("com.freerdp.api", "IFCALLRESULT(" #_cb ") == nullptr"); \
 		}                                                                     \
+		FREERDP_IFCALLRESULT_CAST(_cb, __VA_ARGS__)                           \
 		((_cb != nullptr) ? _cb(__VA_ARGS__) : (_default_return));            \
 	})
 #else

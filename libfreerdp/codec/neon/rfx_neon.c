@@ -34,13 +34,14 @@
 #include <string.h>
 #include <arm_neon.h>
 #include <winpr/sysinfo.h>
+#include <winpr/cast.h>
 
 /* rfx_decode_YCbCr_to_RGB_NEON code now resides in the primitives library. */
 
 static inline void __attribute__((__gnu_inline__, __always_inline__, __artificial__))
 rfx_quantization_decode_block_NEON(INT16* buffer, const size_t buffer_size, const UINT32 factor)
 {
-	int16x8_t quantFactors = vdupq_n_s16(factor);
+	int16x8_t quantFactors = vdupq_n_s16(WINPR_ASSERTING_INT_CAST(int16_t, factor));
 	int16x8_t* buf = WINPR_PACKED_ALIGN_CAST(int16x8_t*, buffer);
 	int16x8_t* buf_end = WINPR_PACKED_ALIGN_CAST(int16x8_t*, (buffer + buffer_size));
 

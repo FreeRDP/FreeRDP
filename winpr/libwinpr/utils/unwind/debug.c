@@ -118,8 +118,10 @@ static _Unwind_Reason_Code unwind_backtrace_callback(struct _Unwind_Context* con
 		/* _Unwind_GetLanguageSpecificData has various return value definitions,
 		 * cast to the type we expect and disable linter warnings
 		 */
+		const __typeof__(_Unwind_GetLanguageSpecificData(context)) lsda =
+		    _Unwind_GetLanguageSpecificData(context);
 		// NOLINTNEXTLINE(google-readability-casting,readability-redundant-casting,modernize-avoid-c-style-cast)
-		info->langSpecificData.pv = (void*)_Unwind_GetLanguageSpecificData(context);
+		info->langSpecificData.pv = (void*)lsda;
 	}
 
 	return _URC_NO_REASON;

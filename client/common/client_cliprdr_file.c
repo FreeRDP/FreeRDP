@@ -1926,9 +1926,9 @@ static BOOL apple_offer_server_files(CliprdrFileContext* file, UINT32 generation
 	WLog_Print(file->log, WLOG_DEBUG, "offering %" PRIuz " server files (%" PRIu32 " entries)",
 	           top_level_count, offer->count);
 	taken = TRUE;
-	rc = cliprdr_file_apple_offer(dir, (const char**)offer->paths, present, offer->count, top_level,
-	                              top_level_count, apple_download, apple_offer_free, offer,
-	                              mime_types, mime_count, fkt, userdata);
+	rc = cliprdr_file_apple_offer(dir, (const char* const*)offer->paths, present, offer->count,
+	                              top_level, top_level_count, apple_download, apple_offer_free,
+	                              offer, mime_types, mime_count, fkt, userdata);
 	offer = nullptr;
 
 fail:
@@ -2694,8 +2694,10 @@ static BOOL update_exposed_path(CliprdrFileContext* file_context, wClipboard* cl
 }
 #endif
 
-BOOL cliprdr_file_context_update_server_data(CliprdrFileContext* file_context, wClipboard* clip,
-                                             const void* data, size_t size)
+BOOL cliprdr_file_context_update_server_data(WINPR_ATTR_UNUSED CliprdrFileContext* file_context,
+                                             WINPR_ATTR_UNUSED wClipboard* clip,
+                                             WINPR_ATTR_UNUSED const void* data,
+                                             WINPR_ATTR_UNUSED size_t size)
 {
 #if defined(WITH_FUSE)
 	CliprdrFuseClipDataEntry* clip_data_entry = nullptr;

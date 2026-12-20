@@ -51,7 +51,8 @@ static std::shared_ptr<TTF_Font> open_bundled_font(int ptSize)
 		return nullptr;
 	}
 
-	auto font = std::shared_ptr<TTF_Font>(TTF_OpenFontIO(ops, true, ptSize), TTF_CloseFont);
+	auto font = std::shared_ptr<TTF_Font>(TTF_OpenFontIO(ops, true, static_cast<float>(ptSize)),
+	                                      TTF_CloseFont);
 	if (!font)
 		widget_log_error(false, "TTF_OpenFontRW");
 	return font;

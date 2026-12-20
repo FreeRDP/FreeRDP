@@ -661,8 +661,10 @@ static BOOL freerdp_get_system_language_and_country_codes(char* language, size_t
 			return FALSE;
 		}
 
-		if (!CFStringGetCString(langRef, language, languageLen, kCFStringEncodingUTF8) ||
-		    !CFStringGetCString(countryRef, country, countryLen, kCFStringEncodingUTF8))
+		if (!CFStringGetCString(langRef, language, WINPR_ASSERTING_INT_CAST(CFIndex, languageLen),
+		                        kCFStringEncodingUTF8) ||
+		    !CFStringGetCString(countryRef, country, WINPR_ASSERTING_INT_CAST(CFIndex, countryLen),
+		                        kCFStringEncodingUTF8))
 		{
 			CFRelease(localeRef);
 			return FALSE;

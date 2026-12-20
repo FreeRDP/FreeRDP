@@ -388,8 +388,7 @@ static BOOL update_gdi_glyph_index(rdpContext* context, GLYPH_INDEX_ORDER* glyph
 	    context, glyphIndex->data, glyphIndex->cbData, glyphIndex->cacheId, glyphIndex->ulCharInc,
 	    glyphIndex->flAccel, glyphIndex->backColor, glyphIndex->foreColor, glyphIndex->x,
 	    glyphIndex->y, glyphIndex->bkLeft, glyphIndex->bkTop, bkWidth, bkHeight, glyphIndex->opLeft,
-	    glyphIndex->opTop, opWidth, opHeight,
-	    WINPR_ASSERTING_INT_CAST(int32_t, glyphIndex->fOpRedundant));
+	    glyphIndex->opTop, opWidth, opHeight, glyphIndex->fOpRedundant != 0);
 }
 
 WINPR_ATTR_NODISCARD

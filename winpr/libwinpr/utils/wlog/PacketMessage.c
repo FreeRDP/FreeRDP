@@ -181,7 +181,7 @@ static BOOL WLog_PacketMessage_Write_IPv4Header(wPcap* pcap, wIPv4Header* ipv4)
 	wStream* s = nullptr;
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
 	BYTE buffer[20] = WINPR_C_ARRAY_INIT;
-	int ret = TRUE;
+	BOOL ret = TRUE;
 
 	if (!pcap || !pcap->fp || !ipv4)
 		return FALSE;

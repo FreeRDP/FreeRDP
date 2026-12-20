@@ -384,8 +384,8 @@ static rdpPrinter** printer_cups_enum_printers(rdpPrinterDriver* driver)
 		const cups_dest_t* dest = &dests[i];
 		if (dest->instance == nullptr)
 		{
-			rdpPrinter* current = printer_cups_new_printer((rdpCupsPrinterDriver*)driver,
-			                                               dest->name, nullptr, dest->is_default);
+			rdpPrinter* current = printer_cups_new_printer(
+			    (rdpCupsPrinterDriver*)driver, dest->name, nullptr, dest->is_default != 0);
 			if (!current)
 			{
 				printer_cups_release_enum_printers(printers);
