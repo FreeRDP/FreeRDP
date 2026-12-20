@@ -83,12 +83,15 @@ BOOL winpr_InitOnceExecuteOnce(PINIT_ONCE InitOnce, PINIT_ONCE_FN InitFn, PVOID 
 				if (InitFn(InitOnce, Parameter, Context))
 				{
 					/* success */
-					(void)InterlockedCompareExchangePointer(&InitOnce->Ptr, (PVOID)2, (PVOID)1);
-					return TRUE;
+					void* ptr =
+					    InterlockedCompareExchangePointer(&InitOnce->Ptr, (PVOID)2, (PVOID)1);
+					return ptr == (PVOID)1;
 				}
 
 				/* the init function returned an error,  reset the status */
-				(void)InterlockedCompareExchangePointer(&InitOnce->Ptr, (PVOID)0, (PVOID)1);
+				void* ptr = InterlockedCompareExchangePointer(&InitOnce->Ptr, (PVOID)0, (PVOID)1);
+				if (ptr != (PVOID)1)
+					WLog_ERR(TAG, "unexpected return %p, expected %p", ptr, (PVOID)1);
 				return FALSE;
 
 			case 1:
