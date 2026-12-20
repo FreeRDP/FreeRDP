@@ -597,10 +597,9 @@ static UINT handle_hotplug(WINPR_ATTR_UNUSED RdpdrClientContext* context,
 	char* szdir = (char*)"/Volumes";
 	struct stat buf = WINPR_C_ARRAY_INIT;
 	hotplug_dev dev_array[MAX_USB_DEVICES] = WINPR_C_ARRAY_INIT;
-	int count = 0;
 	DEVICE_DRIVE_EXT* device_ext = nullptr;
 	ULONG_PTR* keys = nullptr;
-	int size = 0;
+	size_t size = 0;
 	UINT error = ERROR_INTERNAL_ERROR;
 
 	DIR* pDir = opendir(szdir);
@@ -637,7 +636,7 @@ static UINT handle_hotplug(WINPR_ATTR_UNUSED RdpdrClientContext* context,
 
 	closedir(pDir);
 	/* delete removed devices */
-	count = ListDictionary_GetKeys(rdpdr->devman->devices, &keys);
+	const size_t count = ListDictionary_GetKeys(rdpdr->devman->devices, &keys);
 
 	for (size_t j = 0; j < count; j++)
 	{
