@@ -275,6 +275,11 @@ BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const B
                               const char **mime_types, size_t mime_count,
                               cliprdr_file_context_data_fkt data_fkt, void *data_userdata)
 {
+	WINPR_ASSERT(directory);
+	WINPR_ASSERT(paths);
+	WINPR_ASSERT(top_level || (top_level_count == 0));
+	WINPR_ASSERT(mime_types || (mime_count == 0));
+
 	if (@available(macOS 11.0, *))
 	{
 		@autoreleasepool
@@ -316,6 +321,9 @@ BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const B
 				/* A real file URL: an application gets it right away, and waits for the
 				 * contents only when it reads the file */
 				NSURL *url = path_url(paths[top_level[i]]);
+				if (!url)
+					return FALSE;
+
 				NSPasteboardItem *item = [NSPasteboardItem new];
 				if (!url || ![item setString:[url absoluteString] forType:NSPasteboardTypeFileURL])
 					return FALSE;
