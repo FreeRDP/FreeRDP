@@ -104,7 +104,7 @@ typedef int32_t BOOL;
 #include <TargetConditionals.h>
 
 /* ensure compatibility with objc libraries */
-#if defined(OBJC_BOOL_IS_BOOL) && (OBJC_BOOL_IS_CHAR != 0)
+#if !defined(OBJC_BOOL_IS_BOOL) && defined(OBJC_BOOL_IS_CHAR) && (OBJC_BOOL_IS_CHAR != 1)
 typedef bool BOOL;
 #else
 #define OBJC_BOOL_IS_CHAR 1
