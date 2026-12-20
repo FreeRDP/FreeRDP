@@ -313,7 +313,49 @@ bool SDLConnectionDialog::createWindow()
 
 	const size_t widget_height = 50;
 	const size_t widget_width = 600;
-	const size_t total_height = 300;
+	/* Wrapped connection text is set in a plain UI size and rendered at its
+	 * natural size; the window height follows the measured text instead of a
+	 * fixed 300px box that a 64pt texture was squeezed into. */
+	constexpr int text_font_ptSize = 22;
+
+#if defined(WITH_SDL_IMAGE_DIALOGS)
+	const float text_x = static_cast<float>(widget_width) / 4.0f;
+	const float text_w = static_cast<float>(widget_width) * 3.0f / 4.0f;
+#else
+	const float text_x = static_cast<float>(hpadding);
+	const float text_w = static_cast<float>(widget_width) - 2.0f * static_cast<float>(hpadding);
+#endif
+	/* SdlWidget adds its own 10px padding on both sides of wrapped text. */
+	const size_t wrap_width = static_cast<size_t>(text_w) - 20;
+
+	int measured_width = 0;
+	int measured_height = 0;
+	std::ignore = SdlWidget::measure_wrapped_text(_msg, wrap_width, text_font_ptSize,
+	                                              measured_width, measured_height);
+	std::ignore = measured_width;
+	size_t text_height = measured_height > 0 ? static_cast<size_t>(measured_height) : 120;
+
+	/* Cap the window at three quarters of the primary display's usable height;
+	 * longer text is scaled down uniformly by the widget instead. */
+	size_t max_total_height = 480;
+	if (const auto display = SDL_GetPrimaryDisplay(); display != 0)
+	{
+		SDL_Rect usable{};
+		if (SDL_GetDisplayUsableBounds(display, &usable) && usable.h > 0)
+			max_total_height = static_cast<size_t>(usable.h) * 3 / 4;
+	}
+	const size_t vertical_chrome = widget_height + 3 * static_cast<size_t>(vpadding);
+	const size_t max_text_height =
+	    max_total_height > vertical_chrome ? max_total_height - vertical_chrome : text_height;
+	if (text_height > max_text_height)
+		text_height = max_text_height;
+	/* Keep even a one-line message from collapsing to a sliver. */
+	const size_t min_text_height = 60;
+	if (text_height < min_text_height && max_text_height >= min_text_height)
+		text_height = min_text_height;
+
+	const size_t total_height =
+	    static_cast<size_t>(vpadding) + text_height + vpadding + widget_height + vpadding;
 
 	if (!reset(_title, widget_width, total_height))
 		return false;
@@ -358,7 +400,8 @@ bool SDLConnectionDialog::createWindow()
 			break;
 	}
 
-	const auto height = (total_height - 3.0f * vpadding) / 2.0f;
+	const auto height = text_height > vpadding ? static_cast<float>(text_height - vpadding) / 2.0f
+	                                           : static_cast<float>(text_height) / 2.0f;
 	SDL_FRect iconRect{ hpadding, vpadding, widget_width / 4.0f - 2.0f * hpadding, height };
 	widget_cfg_t icon{ textcolor,
 		               res_bgcolor,
@@ -375,23 +418,21 @@ bool SDLConnectionDialog::createWindow()
 		                                          "FreeRDP_Icon.svg") } };
 	_list.emplace_back(std::move(logo));
 
-	SDL_FRect rect = { widget_width / 4.0f, vpadding, widget_width * 3.0f / 4.0f,
-		               total_height - 3ul * vpadding - widget_height };
-#else
-	SDL_FRect rect = { hpadding, vpadding, widget_width - 2ul * hpadding,
-		               total_height - 2ul * vpadding };
 #endif
 
-	widget_cfg_t w{ textcolor, _backgroundcolor, { _renderer, rect } };
-	if (!w.widget.set_wrap(true, widget_width))
+	const SDL_FRect rect = { text_x, static_cast<float>(vpadding), text_w,
+	                         static_cast<float>(text_height) };
+
+	widget_cfg_t w{ textcolor, _backgroundcolor, { _renderer, rect, text_font_ptSize } };
+	if (!w.widget.set_wrap(true, wrap_width))
 		return false;
 	_list.emplace_back(std::move(w));
-	rect.y += widget_height + vpadding;
 
 	const std::vector<int> buttonids = { 1 };
 	const std::vector<std::string> buttonlabels = { "cancel" };
 	if (!_buttons.populate(_renderer, buttonlabels, buttonids, widget_width,
-	                       total_height - widget_height - vpadding,
+	                       static_cast<Sint32>(static_cast<size_t>(vpadding) + text_height +
+	                                           static_cast<size_t>(vpadding)),
 	                       static_cast<Sint32>(widget_width / 2),
 	                       static_cast<Sint32>(widget_height)))
 		return false;

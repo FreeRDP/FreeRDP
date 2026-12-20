@@ -41,23 +41,60 @@
 
 static const Uint32 hpadding = 10;
 
-SdlWidget::SdlWidget(std::shared_ptr<SDL_Renderer>& renderer, const SDL_FRect& rect)
+static std::shared_ptr<TTF_Font> open_bundled_font(int ptSize)
+{
+	auto ops = SDL3ResourceManager::get(SDLResourceManager::typeFonts(),
+	                                    "OpenSans-VariableFont_wdth,wght.ttf");
+	if (!ops)
+	{
+		widget_log_error(false, "SDLResourceManager::get");
+		return nullptr;
+	}
+
+	auto font = std::shared_ptr<TTF_Font>(TTF_OpenFontIO(ops, true, ptSize), TTF_CloseFont);
+	if (!font)
+		widget_log_error(false, "TTF_OpenFontRW");
+	return font;
+}
+
+SdlWidget::SdlWidget(std::shared_ptr<SDL_Renderer>& renderer, const SDL_FRect& rect,
+                     int font_ptSize)
     : _renderer(renderer),
       _engine(TTF_CreateRendererTextEngine(renderer.get()), TTF_DestroyRendererTextEngine),
       _rect(rect)
 {
 	assert(renderer);
 
-	auto ops = SDL3ResourceManager::get(SDLResourceManager::typeFonts(),
-	                                    "OpenSans-VariableFont_wdth,wght.ttf");
-	if (!ops)
-		widget_log_error(false, "SDLResourceManager::get");
-	else
+	_font = open_bundled_font(font_ptSize);
+}
+
+bool SdlWidget::measure_wrapped_text(const std::string& text, size_t width, int font_ptSize,
+                                     int& out_width, int& out_height)
+{
+	out_width = 0;
+	out_height = 0;
+	if (text.empty())
+		return true;
+	if (width == 0 || width >= static_cast<size_t>(INT32_MAX))
+		return false;
+
+	auto font = open_bundled_font(font_ptSize);
+	if (!font)
+		return false;
+
+	static const SDL_Color dummy = { 0, 0, 0, 0xff };
+	auto surface = std::shared_ptr<SDL_Surface>(
+	    TTF_RenderText_Blended_Wrapped(font.get(), text.c_str(), 0, dummy, static_cast<int>(width)),
+	    SDL_DestroySurface);
+	if (!surface)
 	{
-		_font = std::shared_ptr<TTF_Font>(TTF_OpenFontIO(ops, true, 64), TTF_CloseFont);
-		if (!_font)
-			widget_log_error(false, "TTF_OpenFontRW");
+		widget_log_error(false, "TTF_RenderText_Blended_Wrapped");
+		return false;
 	}
+
+	out_width = surface->w;
+	out_height = surface->h;
+	return true;
 }
 
 #if defined(WITH_SDL_IMAGE_DIALOGS)
@@ -151,13 +188,6 @@ std::shared_ptr<SDL_Texture> SdlWidget::render_text(const std::string& text, SDL
 	return texture;
 }
 
-static float scale(float dw, float dh)
-{
-	const auto scale = dh / dw;
-	const auto dr = dh * scale;
-	return dr;
-}
-
 std::shared_ptr<SDL_Texture> SdlWidget::render_text_wrapped(const std::string& text,
                                                             SDL_Color fgcolor, SDL_FRect& src,
                                                             SDL_FRect& dst) const
@@ -185,16 +215,19 @@ std::shared_ptr<SDL_Texture> SdlWidget::render_text_wrapped(const std::string& t
 		return nullptr;
 	}
 
-	/* Do some magic:
-	 * - Add padding before and after text
-	 * - if text is too long only show the last elements
-	 * - if text is too short only update used space
-	 */
+	/* Add padding before and after text, then fit the texture into the rect
+	 * with a uniform scale so glyphs are never stretched on one axis only.
+	 * Shrink only when the natural size does not fit. */
 	dst = _rect;
 	dst.x += hpadding;
 	dst.w -= 2 * hpadding;
-	auto dh = scale(src.w, src.h);
-	dst.h = std::min<float>(dh, dst.h);
+	float uniform = 1.0f;
+	if (src.w > dst.w)
+		uniform = std::min(uniform, dst.w / src.w);
+	if (src.h > dst.h)
+		uniform = std::min(uniform, dst.h / src.h);
+	dst.w = src.w * uniform;
+	dst.h = src.h * uniform;
 
 	return texture;
 }
@@ -327,6 +360,12 @@ bool SdlWidget::update_text(const std::string& text)
 	if (!texture)
 		return false;
 
+	/* Wrapped text taller than the widget rect must not spill over neighbouring
+	 * widgets (e.g. the dialog button row); clip rendering to this widget. */
+	const SDL_Rect clip{ static_cast<Sint32>(_rect.x), static_cast<Sint32>(_rect.y),
+	                     static_cast<Sint32>(_rect.w), static_cast<Sint32>(_rect.h) };
+	std::ignore = SDL_SetRenderClipRect(_renderer.get(), &clip);
 	const auto rc = SDL_RenderTexture(_renderer.get(), texture.get(), &src, &dst);
+	std::ignore = SDL_SetRenderClipRect(_renderer.get(), nullptr);
 	return !widget_log_error(rc, "SDL_RenderCopy");
 }
