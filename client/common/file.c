@@ -1787,6 +1787,7 @@ size_t freerdp_client_write_rdp_file_buffer(const rdpFile* file, char* buffer, s
 	return totalSize;
 }
 
+#if defined(CHANNEL_URBDRC_CLIENT) || defined(CHANNEL_RDPECAM_CLIENT)
 WINPR_ATTR_MALLOC(freerdp_addin_argv_free, 1)
 static ADDIN_ARGV* rdp_file_to_args(const char* channel, const char* values)
 {
@@ -1822,6 +1823,7 @@ fail:
 	freerdp_addin_argv_free(args);
 	return nullptr;
 }
+#endif
 
 BOOL freerdp_client_populate_settings_from_rdp_file_unchecked(const rdpFile* file,
                                                               rdpSettings* settings)
