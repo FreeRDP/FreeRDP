@@ -2229,11 +2229,11 @@ BOOL freerdp_client_send_button_event(rdpClientContext* cctx, BOOL relative, UIN
 		return TRUE;
 
 	if (mflags & PTR_FLAGS_BUTTON1)
-		cctx->pressed_buttons[0] = mflags & PTR_FLAGS_DOWN;
+		cctx->pressed_buttons[0] = (mflags & PTR_FLAGS_DOWN) != 0;
 	if (mflags & PTR_FLAGS_BUTTON2)
-		cctx->pressed_buttons[1] = mflags & PTR_FLAGS_DOWN;
+		cctx->pressed_buttons[1] = (mflags & PTR_FLAGS_DOWN) != 0;
 	if (mflags & PTR_FLAGS_BUTTON3)
-		cctx->pressed_buttons[2] = mflags & PTR_FLAGS_DOWN;
+		cctx->pressed_buttons[2] = (mflags & PTR_FLAGS_DOWN) != 0;
 
 	if (((mflags & PTR_FLAGS_MOVE) != 0) &&
 	    !freerdp_settings_get_bool(cctx->context.settings, FreeRDP_MouseMotion))
@@ -2312,9 +2312,9 @@ BOOL freerdp_client_send_extended_button_event(rdpClientContext* cctx, BOOL rela
 		return TRUE;
 
 	if (mflags & PTR_XFLAGS_BUTTON1)
-		cctx->pressed_buttons[3] = mflags & PTR_XFLAGS_DOWN;
+		cctx->pressed_buttons[3] = (mflags & PTR_XFLAGS_DOWN) != 0;
 	if (mflags & PTR_XFLAGS_BUTTON2)
-		cctx->pressed_buttons[4] = mflags & PTR_XFLAGS_DOWN;
+		cctx->pressed_buttons[4] = (mflags & PTR_XFLAGS_DOWN) != 0;
 
 	const BOOL haveRelative =
 	    freerdp_settings_get_bool(cctx->context.settings, FreeRDP_HasRelativeMouseEvent);

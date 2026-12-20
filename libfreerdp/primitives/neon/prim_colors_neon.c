@@ -215,9 +215,9 @@ neon_RGBToRGB_16s8u_P3AC4R_X(const INT16* WINPR_RESTRICT pSrc[3], /* 16-bit R,G,
 		for (UINT32 x = 0; x < pad; x++)
 		{
 			BYTE bgrx[4];
-			bgrx[bPos] = *pb++;
-			bgrx[gPos] = *pg++;
-			bgrx[rPos] = *pr++;
+			bgrx[bPos] = CLIP(*pb++);
+			bgrx[gPos] = CLIP(*pg++);
+			bgrx[rPos] = CLIP(*pr++);
 			bgrx[aPos] = 0xFF;
 			*dst++ = bgrx[0];
 			*dst++ = bgrx[1];

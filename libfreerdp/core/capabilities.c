@@ -426,7 +426,7 @@ static BOOL rdp_read_bitmap_capability_set(wLog* log, wStream* s, rdpSettings* s
 
 	if (!freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, preferredBitsPerPixel))
 		return FALSE;
-	settings->DesktopResize = desktopResizeFlag;
+	settings->DesktopResize = (desktopResizeFlag != 0);
 	settings->DesktopWidth = desktopWidth;
 	settings->DesktopHeight = desktopHeight;
 	if (settings->DesktopWidth == 0)

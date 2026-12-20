@@ -791,22 +791,17 @@ SOCKET WSASocketW(int af, int type, int protocol, LPWSAPROTOCOL_INFOW lpProtocol
 	return WSASocketA(af, type, protocol, (LPWSAPROTOCOL_INFOA)lpProtocolInfo, g, dwFlags);
 }
 
-int WSAIoctl(SOCKET s, DWORD dwIoControlCode, WINPR_ATTR_UNUSED LPVOID lpvInBuffer,
-             WINPR_ATTR_UNUSED DWORD cbInBuffer, LPVOID lpvOutBuffer, DWORD cbOutBuffer,
-             LPDWORD lpcbBytesReturned, WINPR_ATTR_UNUSED LPWSAOVERLAPPED lpOverlapped,
+int WSAIoctl(WINPR_ATTR_UNUSED SOCKET s, DWORD dwIoControlCode,
+             WINPR_ATTR_UNUSED LPVOID lpvInBuffer, WINPR_ATTR_UNUSED DWORD cbInBuffer,
+             LPVOID lpvOutBuffer, DWORD cbOutBuffer, LPDWORD lpcbBytesReturned,
+             WINPR_ATTR_UNUSED LPWSAOVERLAPPED lpOverlapped,
              WINPR_ATTR_UNUSED LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
 {
-	int fd = 0;
 	int index = 0;
 	ULONG nFlags = 0;
-	size_t offset = 0;
-	size_t ifreq_len = 0;
-	struct ifreq* ifreq = nullptr;
-	struct ifconf ifconf = WINPR_C_ARRAY_INIT;
 	char address[128] = WINPR_C_ARRAY_INIT;
 	char broadcast[128] = WINPR_C_ARRAY_INIT;
 	char netmask[128] = WINPR_C_ARRAY_INIT;
-	char buffer[4096] = WINPR_C_ARRAY_INIT;
 	size_t numInterfaces = 0;
 	size_t maxNumInterfaces = 0;
 	INTERFACE_INFO* pInterface = nullptr;
@@ -822,7 +817,6 @@ int WSAIoctl(SOCKET s, DWORD dwIoControlCode, WINPR_ATTR_UNUSED LPVOID lpvInBuff
 		return SOCKET_ERROR;
 	}
 
-	fd = (int)s;
 	pInterfaces = (INTERFACE_INFO*)lpvOutBuffer;
 	maxNumInterfaces = cbOutBuffer / sizeof(INTERFACE_INFO);
 #ifdef WSAIOCTL_IFADDRS
@@ -838,7 +832,8 @@ int WSAIoctl(SOCKET s, DWORD dwIoControlCode, WINPR_ATTR_UNUSED LPVOID lpvInBuff
 		index = 0;
 		numInterfaces = 0;
 
-		for (struct ifaddrs* ifa = ifap; ifa; ifa = ifa->ifa_next)
+		for (struct ifaddrs* ifa = ifap; ifa && (numInterfaces < maxNumInterfaces);
+		     ifa = ifa->ifa_next)
 		{
 			pInterface = &pInterfaces[index];
 			pAddress = (struct sockaddr_in*)&pInterface->iiAddress;
@@ -915,7 +910,14 @@ int WSAIoctl(SOCKET s, DWORD dwIoControlCode, WINPR_ATTR_UNUSED LPVOID lpvInBuff
 		freeifaddrs(ifap);
 		return 0;
 	}
-#endif
+#else
+	const int fd = (int)s;
+	size_t offset = 0;
+	size_t ifreq_len = 0;
+	struct ifreq* ifreq = nullptr;
+	struct ifconf ifconf = WINPR_C_ARRAY_INIT;
+	char buffer[4096] = WINPR_C_ARRAY_INIT;
+
 	ifconf.ifc_len = sizeof(buffer);
 	ifconf.ifc_buf = buffer;
 
@@ -1003,6 +1005,7 @@ int WSAIoctl(SOCKET s, DWORD dwIoControlCode, WINPR_ATTR_UNUSED LPVOID lpvInBuff
 
 	*lpcbBytesReturned = (DWORD)(numInterfaces * sizeof(INTERFACE_INFO));
 	return 0;
+#endif
 }
 
 SOCKET _accept(SOCKET s, struct sockaddr* addr, int* addrlen)

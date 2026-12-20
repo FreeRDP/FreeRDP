@@ -1265,7 +1265,8 @@ fail:
 	return -1;
 }
 
-static int freerdp_vsock_connect(rdpContext* context, const char* hostname, int port)
+static int freerdp_vsock_connect(WINPR_ATTR_UNUSED rdpContext* context, const char* hostname,
+                                 WINPR_ATTR_UNUSED int port)
 {
 #if defined(HAVE_AF_VSOCK_H)
 	int sockfd = socket(AF_VSOCK, SOCK_STREAM, 0);

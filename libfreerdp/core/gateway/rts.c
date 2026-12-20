@@ -2480,16 +2480,16 @@ BOOL rts_recv_out_of_sequence_pdu(rdpRpc* rpc, wStream* buffer, const rpcconn_hd
 
 	if (memcmp(&signature, &RTS_PDU_FLOW_CONTROL_ACK_SIGNATURE, sizeof(signature)) == 0)
 	{
-		status = rts_recv_flow_control_ack_pdu(rpc, buffer);
+		status = (rts_recv_flow_control_ack_pdu(rpc, buffer) > 0);
 	}
 	else if (memcmp(&signature, &RTS_PDU_FLOW_CONTROL_ACK_WITH_DESTINATION_SIGNATURE,
 	                sizeof(signature)) == 0)
 	{
-		status = rts_recv_flow_control_ack_with_destination_pdu(rpc, buffer);
+		status = (rts_recv_flow_control_ack_with_destination_pdu(rpc, buffer) > 0);
 	}
 	else if (memcmp(&signature, &RTS_PDU_PING_SIGNATURE, sizeof(signature)) == 0)
 	{
-		status = rts_send_ping_pdu(rpc);
+		status = (rts_send_ping_pdu(rpc) > 0);
 	}
 	else
 	{
@@ -2497,21 +2497,21 @@ BOOL rts_recv_out_of_sequence_pdu(rdpRpc* rpc, wStream* buffer, const rpcconn_hd
 		{
 			if (memcmp(&signature, &RTS_PDU_OUT_R1_A2_SIGNATURE, sizeof(signature)) == 0)
 			{
-				status = rts_recv_OUT_R1_A2_pdu(rpc, buffer);
+				status = (rts_recv_OUT_R1_A2_pdu(rpc, buffer) > 0);
 			}
 		}
 		else if (connection->DefaultOutChannel->State == CLIENT_OUT_CHANNEL_STATE_OPENED_A6W)
 		{
 			if (memcmp(&signature, &RTS_PDU_OUT_R2_A6_SIGNATURE, sizeof(signature)) == 0)
 			{
-				status = rts_recv_OUT_R2_A6_pdu(rpc, buffer);
+				status = (rts_recv_OUT_R2_A6_pdu(rpc, buffer) > 0);
 			}
 		}
 		else if (connection->DefaultOutChannel->State == CLIENT_OUT_CHANNEL_STATE_OPENED_B3W)
 		{
 			if (memcmp(&signature, &RTS_PDU_OUT_R2_B3_SIGNATURE, sizeof(signature)) == 0)
 			{
-				status = rts_recv_OUT_R2_B3_pdu(rpc, buffer);
+				status = (rts_recv_OUT_R2_B3_pdu(rpc, buffer) > 0);
 			}
 		}
 	}

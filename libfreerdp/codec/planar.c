@@ -857,7 +857,7 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 	const BYTE cll = (FormatHeader & PLANAR_FORMAT_HEADER_CLL_MASK);
 	const BYTE cs = (FormatHeader & PLANAR_FORMAT_HEADER_CS) != 0;
 	const BYTE rle = (FormatHeader & PLANAR_FORMAT_HEADER_RLE) != 0;
-	const BYTE alpha = !(FormatHeader & PLANAR_FORMAT_HEADER_NA);
+	const BOOL alpha = !(FormatHeader & PLANAR_FORMAT_HEADER_NA);
 
 	DstFormat = planar_invert_format(planar, alpha, DstFormat);
 
