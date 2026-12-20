@@ -716,11 +716,11 @@ cleanup:
 	return error;
 }
 
-static void drive_hotplug_fsevent_callback(ConstFSEventStreamRef streamRef,
-                                           void* clientCallBackInfo, size_t numEvents,
-                                           void* eventPaths,
-                                           const FSEventStreamEventFlags eventFlags[],
-                                           const FSEventStreamEventId eventIds[])
+static void
+drive_hotplug_fsevent_callback(WINPR_ATTR_UNUSED ConstFSEventStreamRef streamRef,
+                               void* clientCallBackInfo, size_t numEvents, void* eventPaths,
+                               WINPR_ATTR_UNUSED const FSEventStreamEventFlags eventFlags[],
+                               WINPR_ATTR_UNUSED const FSEventStreamEventId eventIds[])
 {
 	rdpdrPlugin* rdpdr;
 	char** paths = (char**)eventPaths;
