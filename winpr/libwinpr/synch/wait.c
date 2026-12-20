@@ -98,15 +98,11 @@ static long long ts_difftime(const struct timespec* o, const struct timespec* n)
 STATIC_NEEDED int pthread_mutex_timedlock(pthread_mutex_t* mutex,
                                           CONST_NEEDED struct timespec* timeout)
 {
-	struct timespec timenow = WINPR_C_ARRAY_INIT;
-	struct timespec sleepytime = WINPR_C_ARRAY_INIT;
-	unsigned long long diff = 0;
 	int retcode = -1;
 	/* This is just to avoid a completely busy wait */
-	timenow = ts_from_ns();
-	diff = ts_difftime(&timenow, timeout);
-	sleepytime.tv_sec = diff / 1000000000LL;
-	sleepytime.tv_nsec = diff % 1000000000LL;
+	struct timespec timenow = ts_from_ns();
+	const long long diff = ts_difftime(&timenow, timeout);
+	struct timespec sleepytime = { .tv_sec = diff / 1000000000LL, .tv_nsec = diff % 1000000000LL };
 
 	while ((retcode = pthread_mutex_trylock(mutex)) == EBUSY)
 	{
