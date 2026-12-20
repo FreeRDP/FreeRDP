@@ -22,6 +22,8 @@ if(ENABLE_WARNING_VERBOSE)
       -Wno-disabled-macro-expansion
       -Wno-used-but-marked-unused
       -Wno-implicit-void-ptr-cast
+      -Wno-thread-safety-negative
+      -Wno-allocator-wrappers
     )
   endif()
 endif()

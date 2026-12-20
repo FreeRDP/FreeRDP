@@ -54,7 +54,8 @@ CLIPRDR_FORMAT_LIST cliprdr_filter_format_list(const CLIPRDR_FORMAT_LIST* list, 
 		if (!filtered.formats)
 		{
 			const CLIPRDR_FORMAT_LIST empty = WINPR_C_ARRAY_INIT;
-			return empty;
+			filtered = empty;
+			return filtered;
 		}
 	}
 

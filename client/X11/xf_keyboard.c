@@ -1387,7 +1387,7 @@ static BOOL xf_keyboard_set_key_state(xfContext* xfc, BOOL on, KeySym keysym)
 
 	return XkbLockModifiers(xfc->display, XkbUseCoreKbd,
 	                        WINPR_ASSERTING_INT_CAST(uint32_t, keysymMask),
-	                        on ? WINPR_ASSERTING_INT_CAST(uint32_t, keysymMask) : 0);
+	                        on ? WINPR_ASSERTING_INT_CAST(uint32_t, keysymMask) : 0) != 0;
 }
 
 UINT32 xf_keyboard_get_toggle_keys_state(xfContext* xfc)

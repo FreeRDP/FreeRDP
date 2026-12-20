@@ -20,9 +20,8 @@
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-#include <stdatomic.h>
-
 #include <winpr/assert.h>
+#include <winpr/cast.h>
 
 #include <freerdp/log.h>
 
@@ -35,14 +34,11 @@
 static const int64_t mac_capture_timeout_ns = 10LL * NSEC_PER_SEC;
 
 @interface MacCaptureOutput : NSObject <SCStreamOutput, SCStreamDelegate>
-{
-  @public
-	macCaptureConfig config;
-	float *audioBuffer;
-	size_t audioBufferFrames;
-	/* the stream ended by itself: it must not be stopped again */
-	atomic_bool stopped;
-}
+@property(nonatomic) macCaptureConfig config;
+@property(nonatomic) float *audioBuffer;
+@property(nonatomic) size_t audioBufferFrames;
+/* the stream ended by itself: it must not be stopped again */
+@property(atomic) BOOL stopped;
 @end
 
 struct mac_capture
@@ -66,9 +62,14 @@ static void mac_capture_log_error(const char *what, NSError *error)
 
 @implementation MacCaptureOutput
 
+@synthesize config = _config;
+@synthesize audioBuffer = _audioBuffer;
+@synthesize audioBufferFrames = _audioBufferFrames;
+@synthesize stopped = _stopped;
+
 - (void)dealloc
 {
-	free(audioBuffer);
+	free(_audioBuffer);
 }
 
 - (void)onScreen:(CMSampleBufferRef)sampleBuffer
@@ -111,12 +112,13 @@ static void mac_capture_log_error(const char *what, NSError *error)
 	/* No rectangles at all: take the whole frame */
 	if (used == 0)
 	{
-		rects[0] = CGRectMake(0.0, 0.0, 1.0 * CVPixelBufferGetWidth(frame),
-		                      1.9 * CVPixelBufferGetHeight(frame));
+		rects[0] = CGRectMake(0.0, 0.0, (CGFloat)CVPixelBufferGetWidth(frame),
+		                      (CGFloat)CVPixelBufferGetHeight(frame));
 		used = 1;
 	}
 
-	config.onFrame(config.context, frame, rects, used);
+	const macCaptureConfig cfg = self.config;
+	cfg.onFrame(cfg.context, frame, rects, used);
 
 	if (rects != stackRects)
 		free(rects);
@@ -124,7 +126,9 @@ static void mac_capture_log_error(const char *what, NSError *error)
 
 - (void)onAudio:(CMSampleBufferRef)sampleBuffer
 {
-	if (!config.onAudio)
+	const macCaptureConfig cfg = self.config;
+	float *audioBuffer = NULL;
+	if (!cfg.onAudio)
 		return;
 
 	CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sampleBuffer);
@@ -158,14 +162,16 @@ static void mac_capture_log_error(const char *what, NSError *error)
 		return;
 	}
 
-	if (audioBufferFrames < frames)
+	if (self.audioBufferFrames < frames)
 	{
-		float *tmp = realloc(audioBuffer, frames * channels * sizeof(float));
+		float *tmp = realloc(self.audioBuffer, frames * channels * sizeof(float));
 		if (!tmp)
 			goto out;
-		audioBuffer = tmp;
-		audioBufferFrames = frames;
+		self.audioBuffer = tmp;
+		self.audioBufferFrames = frames;
 	}
+
+	audioBuffer = self.audioBuffer;
 
 	const BOOL interleaved = !(asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved);
 	if (interleaved)
@@ -189,7 +195,7 @@ static void mac_capture_log_error(const char *what, NSError *error)
 		}
 	}
 
-	config.onAudio(config.context, audioBuffer, frames, channels, (UINT32)asbd->mSampleRate);
+	cfg.onAudio(cfg.context, audioBuffer, frames, channels, (UINT32)asbd->mSampleRate);
 
 out:
 	if (block)
@@ -222,12 +228,13 @@ out:
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error
 {
 	WINPR_UNUSED(stream);
-	atomic_store(&stopped, true);
+	self.stopped = YES;
 	WLog_WARN(TAG, "screen capture stopped: %s (%s %ld)",
 	          error ? error.localizedDescription.UTF8String : "no reason given",
 	          error ? error.domain.UTF8String : "-", error ? (long)error.code : 0L);
-	if (config.onStopped)
-		config.onStopped(config.context);
+	const macCaptureConfig cfg = self.config;
+	if (cfg.onStopped)
+		cfg.onStopped(cfg.context);
 }
 
 @end
@@ -303,7 +310,8 @@ macCapture *mac_capture_new(const macCaptureConfig *config)
 		streamConfig.height = config->height;
 		streamConfig.pixelFormat = kCVPixelFormatType_32BGRA;
 		streamConfig.colorSpaceName = kCGColorSpaceSRGB;
-		streamConfig.minimumFrameInterval = CMTimeMake(1, (int32_t)MAX(config->fps, 1));
+		const UINT32 fps = (config->fps > 1) ? config->fps : 1;
+		streamConfig.minimumFrameInterval = CMTimeMake(1, WINPR_ASSERTING_INT_CAST(int32_t, fps));
 		streamConfig.showsCursor = config->showCursor;
 		/* the subsystem keeps the newest frame until it was sent: leave
 		 * ScreenCaptureKit enough buffers to go on */
@@ -326,7 +334,7 @@ macCapture *mac_capture_new(const macCaptureConfig *config)
 		}
 
 		capture->output = [[MacCaptureOutput alloc] init];
-		capture->output->config = capture->config;
+		capture->output.config = capture->config;
 		capture->stream = [[SCStream alloc] initWithFilter:filter
 		                                     configuration:streamConfig
 		                                          delegate:capture->output];
@@ -355,7 +363,9 @@ macCapture *mac_capture_new(const macCaptureConfig *config)
 				                                error:&error])
 				{
 					mac_capture_log_error("sound output: no sound", error);
-					capture->output->config.onAudio = NULL;
+					macCaptureConfig cfg = capture->output.config;
+					cfg.onAudio = NULL;
+					capture->output.config = cfg;
 				}
 			}
 		}
@@ -408,7 +418,7 @@ void mac_capture_stop(macCapture *capture)
 {
 	if (!capture || !capture->stream || !capture->running)
 		return;
-	if (atomic_load(&capture->output->stopped))
+	if (capture->output.stopped)
 	{
 		capture->running = FALSE;
 		return;

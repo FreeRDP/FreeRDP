@@ -23,6 +23,7 @@
 #include <winpr/file.h>
 #include <winpr/json.h>
 #include <winpr/assert.h>
+#include <winpr/cast.h>
 
 #if !defined(WITH_JSONC)
 #error "This file must only be compiled when json-c is enabled"
@@ -76,8 +77,9 @@ size_t WINPR_JSON_GetArraySize(const WINPR_JSON* array)
 
 WINPR_JSON* WINPR_JSON_GetObjectItem(const WINPR_JSON* object, const char* string)
 {
-	struct json_object_iterator it = json_object_iter_begin((const json_object*)object);
-	struct json_object_iterator itEnd = json_object_iter_end((const json_object*)object);
+	json_object* obj = WINPR_CAST_CONST_PTR_AWAY(object, json_object*);
+	struct json_object_iterator it = json_object_iter_begin(obj);
+	struct json_object_iterator itEnd = json_object_iter_end(obj);
 	while (!json_object_iter_equal(&it, &itEnd))
 	{
 		const char* key = json_object_iter_peek_name(&it);

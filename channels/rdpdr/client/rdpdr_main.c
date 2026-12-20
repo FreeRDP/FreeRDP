@@ -635,6 +635,8 @@ static UINT handle_hotplug(WINPR_ATTR_UNUSED RdpdrClientContext* context,
 	}
 
 	closedir(pDir);
+	error = CHANNEL_RC_OK;
+
 	/* delete removed devices */
 	const size_t count = ListDictionary_GetKeys(rdpdr->devman->devices, &keys);
 
@@ -700,9 +702,11 @@ static UINT handle_hotplug(WINPR_ATTR_UNUSED RdpdrClientContext* context,
 		{
 			const char* path = dev->path;
 			const char* name = strrchr(path, '/') + 1;
-			error = rdpdr_load_drive(rdpdr, name, path, TRUE);
-			if (error)
+			if (!rdpdr_load_drive(rdpdr, name, path, TRUE))
+			{
+				error = ERROR_INTERNAL_ERROR;
 				goto cleanup;
+			}
 		}
 	}
 

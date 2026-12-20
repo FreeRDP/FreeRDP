@@ -142,11 +142,11 @@ static NSData *mac_clipboard_image_to_bmp(NSPasteboard *pasteboard)
 
 	/* B, G, R, A in memory, the first row at the top */
 	CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-	CGContextRef context =
-	    space ? CGBitmapContextCreate(&file[MAC_CLIPBOARD_BMP_HEADERS], width, height, 8, stride,
-	                                  space,
-	                                  kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little)
-	          : NULL;
+	const CGBitmapInfo bitmapInfo = (CGBitmapInfo)((uint32_t)kCGImageAlphaPremultipliedFirst |
+	                                               (uint32_t)kCGBitmapByteOrder32Little);
+	CGContextRef context = space ? CGBitmapContextCreate(&file[MAC_CLIPBOARD_BMP_HEADERS], width,
+	                                                     height, 8, stride, space, bitmapInfo)
+	                             : NULL;
 	CGColorSpaceRelease(space);
 	if (!context)
 		return nil;

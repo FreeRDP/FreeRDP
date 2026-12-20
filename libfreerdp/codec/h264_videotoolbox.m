@@ -528,7 +528,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 	/* Neither asynchronous nor temporal processing is enabled: the callback completes
 	 * before this returns. AVC444 feeds main/auxiliary pictures through the SAME session,
 	 * and FreeRDP must consume each output before submitting the following subframe. */
-	status = VTDecompressionSessionDecodeFrame(sys->session, sample, 0, &output, nullptr);
+	status = VTDecompressionSessionDecodeFrame(sys->session, sample, (VTDecodeFrameFlags)0, &output,
+	                                           nullptr);
 	if ((status != noErr) || (output.status != noErr) || (output.count != 1) || !output.image)
 	{
 		char *str1 = osstatus2str(status);
@@ -1012,7 +1013,7 @@ static BOOL videotoolbox_encoder_copy(CVPixelBufferRef image, const BYTE **WINPR
 {
 	if (CVPixelBufferGetPlaneCount(image) != 3)
 		return FALSE;
-	if (CVPixelBufferLockBaseAddress(image, 0) != kCVReturnSuccess)
+	if (CVPixelBufferLockBaseAddress(image, (CVPixelBufferLockFlags)0) != kCVReturnSuccess)
 		return FALSE;
 
 	BOOL rc = FALSE;
@@ -1031,7 +1032,7 @@ static BOOL videotoolbox_encoder_copy(CVPixelBufferRef image, const BYTE **WINPR
 	}
 	rc = TRUE;
 out:
-	(void)CVPixelBufferUnlockBaseAddress(image, 0);
+	(void)CVPixelBufferUnlockBaseAddress(image, (CVPixelBufferLockFlags)0);
 	return rc;
 }
 

@@ -49,7 +49,7 @@ wLogAppender* WLog_GetLogAppender(wLog* log)
 
 BOOL WLog_OpenAppender(wLog* log)
 {
-	int status = 0;
+	BOOL status = FALSE;
 	wLogAppender* appender = nullptr;
 
 	appender = WLog_GetLogAppender(log);
@@ -71,7 +71,7 @@ BOOL WLog_OpenAppender(wLog* log)
 
 BOOL WLog_CloseAppender(wLog* log)
 {
-	int status = 0;
+	BOOL status = FALSE;
 	wLogAppender* appender = nullptr;
 
 	appender = WLog_GetLogAppender(log);

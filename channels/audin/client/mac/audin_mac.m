@@ -179,8 +179,12 @@ static void mac_audio_queue_input_cb(void *aqData, AudioQueueRef inAQ, AudioQueu
 {
 	AudinMacDevice *mac = (AudinMacDevice *)aqData;
 	UINT error = CHANNEL_RC_OK;
+
+	WINPR_ASSERT(mac);
+	WINPR_ASSERT(inBuffer);
+
 	const BYTE *buffer = inBuffer->mAudioData;
-	int buffer_size = inBuffer->mAudioDataByteSize;
+	const size_t buffer_size = inBuffer->mAudioDataByteSize;
 	(void)inAQ;
 	(void)inStartTime;
 	(void)inNumPackets;

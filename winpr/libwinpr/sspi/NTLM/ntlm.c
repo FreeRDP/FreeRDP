@@ -383,9 +383,9 @@ static void apply_string(const char* config, WINPR_JSON* json, const char* name,
 	if (!winpr_config_apply_string(config, json, name, &str))
 		return;
 
-	const BOOL rc = ntml_setUnicodeStringA(dst, str, strlen(str));
+	const SECURITY_STATUS rc = ntml_setUnicodeStringA(dst, str, strlen(str));
 	winpr_zfree(str);
-	if (!rc)
+	if (rc != SEC_E_OK)
 		WLog_WARN(TAG, "[%s] Invalid setting %s: must be of type string", config, name);
 }
 

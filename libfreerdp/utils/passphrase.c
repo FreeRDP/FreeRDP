@@ -368,7 +368,7 @@ static const char* freerdp_passphrase_read_askpass(const char* prompt, char* buf
 		buf[strcspn(buf, "\r\n")] = '\0';
 	else
 		buf = nullptr;
-	const int status = pclose(askproc);
+	int status = pclose(askproc);
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		buf = nullptr;
 

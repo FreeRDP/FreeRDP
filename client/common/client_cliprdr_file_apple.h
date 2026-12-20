@@ -59,8 +59,9 @@ extern "C"
 	 *  \b offer_userdata is taken over in any case and freed with \b release_fkt, together
 	 *  with \b directory, once the offer was replaced and nobody reads from it. */
 	WINPR_ATTR_NODISCARD
-	BOOL cliprdr_file_apple_offer(const char* directory, const char** paths, const BOOL* present,
-	                              size_t count, const size_t* top_level, size_t top_level_count,
+	BOOL cliprdr_file_apple_offer(const char* directory, const char* const* paths,
+	                              const BOOL* present, size_t count, const size_t* top_level,
+	                              size_t top_level_count,
 	                              cliprdr_file_apple_download_fkt download_fkt,
 	                              cliprdr_file_apple_release_fkt release_fkt, void* offer_userdata,
 	                              const char** mime_types, size_t mime_count,

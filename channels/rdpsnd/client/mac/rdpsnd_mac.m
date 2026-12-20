@@ -37,6 +37,12 @@
 
 #include "rdpsnd_main.h"
 
+/* macOS 27 deprecates the AVAudioEngine/AVAudioPlayerNode calls without error reporting */
+#if defined(MAC_OS_VERSION_27_0) && defined(MAC_OS_X_VERSION_MIN_REQUIRED) && \
+    (MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_27_0)
+#define RDPSND_MAC_AVAUDIO_WITH_ERROR
+#endif
+
 typedef struct
 {
 	rdpsndDevicePlugin device;
@@ -148,9 +154,22 @@ static BOOL rdpsnd_mac_connect_player(rdpsndMacPlugin *mac)
 		return FALSE;
 	}
 
+#if defined(RDPSND_MAC_AVAUDIO_WITH_ERROR)
+	NSError *error = nil;
+	const BOOL rc = [mac->engine connect:mac->player
+	                                  to:mac->engine.mainMixerNode
+	                              format:format
+	                               error:&error];
+	[format release];
+	if (!rc)
+		WLog_ERR(TAG, "AVAudioEngine::connect() failed %s",
+		         [error.localizedDescription UTF8String]);
+	return rc;
+#else
 	[mac->engine connect:mac->player to:mac->engine.mainMixerNode format:format];
 	[format release];
 	return TRUE;
+#endif
 }
 
 static BOOL rdpsnd_mac_open(rdpsndDevicePlugin *device, const AUDIO_FORMAT *format, UINT32 latency)
@@ -191,9 +210,17 @@ static BOOL rdpsnd_mac_open(rdpsndDevicePlugin *device, const AUDIO_FORMAT *form
 		if (!mac->engine)
 			return FALSE;
 
-		err = AudioUnitSetProperty(mac->engine.outputNode.audioUnit,
-		                           kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
-		                           0, &outputDeviceID, sizeof(outputDeviceID));
+		AudioUnit outputUnit = mac->engine.outputNode.audioUnit;
+		if (!outputUnit)
+		{
+			rdpsnd_mac_release(mac);
+			WLog_ERR(TAG, "AVAudioEngine::outputNode has no audio unit");
+			return FALSE;
+		}
+
+		err = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_CurrentDevice,
+		                           kAudioUnitScope_Global, 0, &outputDeviceID,
+		                           sizeof(outputDeviceID));
 		if (err)
 		{
 			rdpsnd_mac_release(mac);
@@ -327,7 +354,17 @@ static void rdpsnd_mac_start(rdpsndDevicePlugin *device)
 
 		if (!mac->isPlaying)
 		{
+#if defined(RDPSND_MAC_AVAUDIO_WITH_ERROR)
+			NSError *error = nil;
+			if (![mac->player playAndReturnError:&error])
+			{
+				WLog_ERR(TAG, "AVAudioPlayerNode::play() failed %s",
+				         [error.localizedDescription UTF8String]);
+				return;
+			}
+#else
 			[mac->player play];
+#endif
 
 			mac->isPlaying = TRUE;
 			mac->diff = 100; /* Initial latency, corrected after first sample is played. */

@@ -1068,7 +1068,8 @@ static DWORD GetDosAttributesFromXAttr(WINPR_ATTR_UNUSED const char* path)
 #endif
 }
 
-static void SetDosAttributesToXAttr(const char* path, DWORD dwFileAttributes)
+static void SetDosAttributesToXAttr(WINPR_ATTR_UNUSED const char* path,
+                                    WINPR_ATTR_UNUSED DWORD dwFileAttributes)
 {
 #if defined(WINPR_HAVE_SYS_XATTR_H) || defined(WINPR_HAVE_LINUX_MSDOS_FS_H)
 	uint32_t intAttr =

@@ -1148,7 +1148,8 @@ BOOL freerdp_input_send_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UIN
 	}
 
 	input_update_last_event(
-	    input, flags & (PTR_FLAGS_MOVE | PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3),
+	    input,
+	    (flags & (PTR_FLAGS_MOVE | PTR_FLAGS_BUTTON1 | PTR_FLAGS_BUTTON2 | PTR_FLAGS_BUTTON3)) != 0,
 	    x, y);
 
 	const BOOL rc = IFCALLRESULT(TRUE, input->MouseEvent, input, flags, x, y);

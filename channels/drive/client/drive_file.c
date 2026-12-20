@@ -818,7 +818,7 @@ static BOOL drive_file_set_disposition_information(DRIVE_FILE* file, UINT32 Leng
 		}
 	}
 
-	file->delete_pending = delete_pending;
+	file->delete_pending = (delete_pending != 0);
 	return TRUE;
 }
 

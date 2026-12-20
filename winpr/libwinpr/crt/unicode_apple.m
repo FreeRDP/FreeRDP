@@ -32,10 +32,6 @@
 
 #include "unicode.h"
 
-#ifndef MIN
-#define MIN(a, b) (a) < (b) ? (a) : (b)
-#endif
-
 #if __has_feature(objc_arc)
 #define COND_AUTORELEASE(x) x
 #else
@@ -81,9 +77,10 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
 		cbMultiByte = (int)len + 1;
 	}
 
-	NSString *utf = COND_AUTORELEASE([[NSString alloc] initWithBytes:lpMultiByteStr
-	                                                          length:cbMultiByte
-	                                                        encoding:NSUTF8StringEncoding]);
+	NSString *utf = COND_AUTORELEASE([[NSString alloc]
+	    initWithBytes:lpMultiByteStr
+	           length:WINPR_ASSERTING_INT_CAST(NSUInteger, cbMultiByte)
+	         encoding:NSUTF8StringEncoding]);
 	if (!utf)
 	{
 		WLog_WARN(TAG, "[NSString alloc] NSUTF8StringEncoding failed [%d] '%s'", cbMultiByte,
@@ -110,7 +107,8 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
 	}
 	else
 	{
-		const size_t mlen = MIN(utf16CharLen, (size_t)cchWideChar);
+		const size_t cchWide = (size_t)cchWideChar;
+		const size_t mlen = (utf16CharLen < cchWide) ? utf16CharLen : cchWide;
 		const size_t len = _wcsnlen(utf16, mlen);
 		memcpy(lpWideCharStr, utf16, len * sizeof(WCHAR));
 		if ((len < (size_t)cchWideChar) &&
@@ -158,8 +156,9 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
 		cchWideChar = (int)len + 1;
 	}
 
-	NSString *utf = COND_AUTORELEASE([[NSString alloc] initWithCharacters:lpWideCharStr
-	                                                               length:cchWideChar]);
+	NSString *utf = COND_AUTORELEASE([[NSString alloc]
+	    initWithCharacters:lpWideCharStr
+	                length:WINPR_ASSERTING_INT_CAST(NSUInteger, cchWideChar)]);
 	if (!utf)
 	{
 		WLog_WARN(TAG, "[NSString alloc] initWithCharacters failed [%d] 'XXX'", cchWideChar);
@@ -183,7 +182,8 @@ int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr,
 	}
 	else
 	{
-		const size_t mlen = MIN((size_t)cbMultiByte, utf8Len);
+		const size_t cbMulti = (size_t)cbMultiByte;
+		const size_t mlen = (cbMulti < utf8Len) ? cbMulti : utf8Len;
 		const size_t len = strnlen(utf8, mlen);
 		memcpy(lpMultiByteStr, utf8, len * sizeof(char));
 		if ((len < (size_t)cbMultiByte) && (len > 0) && (lpMultiByteStr[len - 1] != '\0'))

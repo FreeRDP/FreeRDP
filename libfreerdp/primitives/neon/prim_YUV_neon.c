@@ -371,7 +371,7 @@ static inline int16x8x2_t loadUV444(uint8x16_t Vld)
 static inline void avgUV(BYTE U[2][2])
 {
 	const BYTE u00 = U[0][0];
-	const INT16 umul = (INT16)u00 << 2;
+	const INT16 umul = (INT16)(u00 << 2);
 	const INT16 sum = (INT16)U[0][1] + U[1][0] + U[1][1];
 	const INT16 wavg = umul - sum;
 	const BYTE val = CONDITIONAL_CLIP(wavg, u00);

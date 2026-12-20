@@ -118,6 +118,12 @@ static CliprdrFileOffer *s_previous_offer = nil;
 
 @implementation CliprdrFileOffer
 
+@synthesize downloadFkt = _downloadFkt;
+@synthesize releaseFkt = _releaseFkt;
+@synthesize userdata = _userdata;
+@synthesize directory = _directory;
+@synthesize presenters = _presenters;
+
 /* Stop watching the placeholders. Not on the download queue: it delivers their messages. */
 - (void)invalidate
 {
@@ -162,6 +168,10 @@ static CliprdrFileOffer *s_previous_offer = nil;
 
 @implementation CliprdrFilePresenter
 
+@synthesize offer = _offer;
+@synthesize index = _index;
+@synthesize url = _url;
+
 - (NSURL *)presentedItemURL
 {
 	return self.url;
@@ -198,6 +208,9 @@ static CliprdrFileOffer *s_previous_offer = nil;
 static CliprdrDataProvider *s_provider = nil;
 
 @implementation CliprdrDataProvider
+
+@synthesize generation = _generation;
+@synthesize mimeTypes = _mimeTypes;
 
 - (void)pasteboard:(NSPasteboard *)pasteboard
                   item:(NSPasteboardItem *)item
@@ -268,7 +281,7 @@ static NSURL *path_url(const char *path)
 	return str ? [NSURL fileURLWithPath:str] : nil;
 }
 
-BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const BOOL *present,
+BOOL cliprdr_file_apple_offer(const char *directory, const char *const *paths, const BOOL *present,
                               size_t count, const size_t *top_level, size_t top_level_count,
                               cliprdr_file_apple_download_fkt download_fkt,
                               cliprdr_file_apple_release_fkt release_fkt, void *offer_userdata,
@@ -324,8 +337,12 @@ BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const B
 				if (!url)
 					return FALSE;
 
+				NSString *urlString = [url absoluteString];
+				if (!urlString)
+					return FALSE;
+
 				NSPasteboardItem *item = [NSPasteboardItem new];
-				if (!url || ![item setString:[url absoluteString] forType:NSPasteboardTypeFileURL])
+				if (![item setString:urlString forType:NSPasteboardTypeFileURL])
 					return FALSE;
 
 				if ((i == 0) && ([mimeTypes count] > 0))
@@ -360,7 +377,9 @@ BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const B
 
 	if (release_fkt)
 		release_fkt(offer_userdata);
-	[[NSFileManager defaultManager] removeItemAtPath:@(directory) error:nil];
+	NSString *dir = @(directory);
+	if (dir)
+		[[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
 	return FALSE;
 }
 

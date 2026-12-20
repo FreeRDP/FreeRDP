@@ -714,11 +714,11 @@ fail:
 BOOL PathIsDirectoryEmptyA(LPCSTR pszPath)
 {
 	struct dirent* dp = nullptr;
-	int empty = 1;
+	BOOL empty = TRUE;
 	DIR* dir = opendir(pszPath);
 
 	if (dir == nullptr) /* Not a directory or doesn't exist */
-		return 1;
+		return TRUE;
 
 	// NOLINTNEXTLINE(concurrency-mt-unsafe)
 	while ((dp = readdir(dir)) != nullptr)
@@ -726,7 +726,7 @@ BOOL PathIsDirectoryEmptyA(LPCSTR pszPath)
 		if (strcmp(dp->d_name, ".") == 0 || strcmp(dp->d_name, "..") == 0)
 			continue; /* Skip . and .. */
 
-		empty = 0;
+		empty = FALSE;
 		break;
 	}
 

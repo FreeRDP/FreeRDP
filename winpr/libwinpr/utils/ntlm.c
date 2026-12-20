@@ -151,7 +151,7 @@ out_fail:
 BOOL NTOWFv2FromHashW(const BYTE* NtHashV1, LPCWSTR User, UINT32 UserLengthInBytes, LPCWSTR Domain,
                       UINT32 DomainLengthInBytes, BYTE* NtHash)
 {
-	BYTE result = FALSE;
+	BOOL result = FALSE;
 
 	if (!NtHash || !NtHashV1)
 		return FALSE;
