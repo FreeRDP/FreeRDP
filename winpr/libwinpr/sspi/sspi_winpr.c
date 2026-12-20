@@ -160,6 +160,7 @@ static void sspi_ContextBufferAllocTableFree(void)
 }
 
 /* NB: ContextBufferAllocTableLock must be held by the caller */
+WINPR_ATTR_MALLOC(sspi_ContextBufferFree, 1)
 static void* sspi_ContextBufferAllocLocked(UINT32 allocatorIndex, size_t size)
 {
 	void* contextBuffer = nullptr;
