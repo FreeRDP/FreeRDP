@@ -245,11 +245,11 @@ static void rfx_dwt_2d_decode_NEON(INT16* buffer, INT16* dwt_buffer)
 	rfx_dwt_2d_decode_block_NEON(buffer, dwt_buffer, 32);
 }
 
-static inline void rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, size_t nLowStep,
-                                                   const INT16* restrict pHighBand,
-                                                   size_t nHighStep, INT16* restrict pDstBand,
-                                                   size_t nDstStep, size_t nLowCount,
-                                                   size_t nHighCount, size_t nDstCount)
+static inline void
+rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, WINPR_ATTR_UNUSED size_t nLowStep,
+                                const INT16* restrict pHighBand, WINPR_ATTR_UNUSED size_t nHighStep,
+                                INT16* restrict pDstBand, WINPR_ATTR_UNUSED size_t nDstStep,
+                                size_t nLowCount, size_t nHighCount, size_t nDstCount)
 {
 	WINPR_ASSERT(pLowBand);
 	WINPR_ASSERT(pHighBand);
@@ -329,7 +329,8 @@ static inline void rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, siz
 	}
 }
 
-static inline void rfx_idwt_extrapolate_vert_neon(const INT16* restrict pLowBand, size_t nLowStep,
+static inline void rfx_idwt_extrapolate_vert_neon(const INT16* restrict pLowBand,
+                                                  WINPR_ATTR_UNUSED size_t nLowStep,
                                                   const INT16* restrict pHighBand, size_t nHighStep,
                                                   INT16* restrict pDstBand, size_t nDstStep,
                                                   size_t nLowCount, size_t nHighCount,

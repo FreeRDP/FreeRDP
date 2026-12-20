@@ -31,8 +31,8 @@
 
 static primitives_t* generic = nullptr;
 
-static pstatus_t neon_YCoCgToRGB_8u_X(const BYTE* WINPR_RESTRICT pSrc, INT32 srcStep,
-                                      BYTE* WINPR_RESTRICT pDst, UINT32 DstFormat, INT32 dstStep,
+static pstatus_t neon_YCoCgToRGB_8u_X(const BYTE* WINPR_RESTRICT pSrc, UINT32 srcStep,
+                                      BYTE* WINPR_RESTRICT pDst, UINT32 DstFormat, UINT32 dstStep,
                                       UINT32 width, UINT32 height, UINT8 shift, BYTE bPos,
                                       BYTE gPos, BYTE rPos, BYTE aPos, BOOL alpha)
 {
@@ -112,38 +112,46 @@ static pstatus_t neon_YCoCgToRGB_8u_AC4R(const BYTE* WINPR_RESTRICT pSrc, INT32 
                                          BYTE* WINPR_RESTRICT pDst, UINT32 DstFormat, INT32 dstStep,
                                          UINT32 width, UINT32 height, UINT8 shift, BOOL withAlpha)
 {
+	if (srcStep <= 0)
+		return -1;
+
+	if (dstStep <= 0)
+		return -1;
+
+	const UINT32 uSrcStep = WINPR_ASSERTING_INT_CAST(UINT32, srcStep);
+	const UINT32 uDstStep = WINPR_ASSERTING_INT_CAST(UINT32, dstStep);
 	switch (DstFormat)
 	{
 		case PIXEL_FORMAT_BGRA32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 2, 1, 0, 3, withAlpha);
 
 		case PIXEL_FORMAT_BGRX32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 2, 1, 0, 3, withAlpha);
 
 		case PIXEL_FORMAT_RGBA32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 0, 1, 2, 3, withAlpha);
 
 		case PIXEL_FORMAT_RGBX32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 0, 1, 2, 3, withAlpha);
 
 		case PIXEL_FORMAT_ARGB32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 1, 2, 3, 0, withAlpha);
 
 		case PIXEL_FORMAT_XRGB32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 1, 2, 3, 0, withAlpha);
 
 		case PIXEL_FORMAT_ABGR32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 3, 2, 1, 0, withAlpha);
 
 		case PIXEL_FORMAT_XBGR32:
-			return neon_YCoCgToRGB_8u_X(pSrc, srcStep, pDst, DstFormat, dstStep, width, height,
+			return neon_YCoCgToRGB_8u_X(pSrc, uSrcStep, pDst, DstFormat, uDstStep, width, height,
 			                            shift, 3, 2, 1, 0, withAlpha);
 
 		default:

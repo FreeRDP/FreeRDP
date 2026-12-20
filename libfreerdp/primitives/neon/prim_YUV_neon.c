@@ -35,7 +35,7 @@
 
 static primitives_t* generic = nullptr;
 
-static inline uint8x8_t neon_YUV2R_single(uint16x8_t C, int16x8_t D, int16x8_t E)
+static inline uint8x8_t neon_YUV2R_single(uint16x8_t C, WINPR_ATTR_UNUSED int16x8_t D, int16x8_t E)
 {
 	/* R = (256 * Y + 403 * (V - 128)) >> 8 */
 	const int32x4_t Ch = vreinterpretq_s32_u32(vmovl_u16(vget_high_u16(C)));
@@ -85,7 +85,7 @@ static inline uint8x8x2_t neon_YUV2G(uint16x8x2_t C, int16x8x2_t D, int16x8x2_t 
 	return res;
 }
 
-static inline uint8x8_t neon_YUV2B_single(uint16x8_t C, int16x8_t D, int16x8_t E)
+static inline uint8x8_t neon_YUV2B_single(uint16x8_t C, int16x8_t D, WINPR_ATTR_UNUSED int16x8_t E)
 {
 	/* B = (256L * Y + 475 * (U - 128)) >> 8*/
 	const int32x4_t Ch = vreinterpretq_s32_u32(vmovl_u16(vget_high_u16(C)));
@@ -109,7 +109,8 @@ static inline uint8x8x2_t neon_YUV2B(uint16x8x2_t C, int16x8x2_t D, int16x8x2_t 
 }
 
 static inline void neon_store_bgrx(BYTE* WINPR_RESTRICT pRGB, uint8x8_t r, uint8x8_t g, uint8x8_t b,
-                                   uint8_t rPos, uint8_t gPos, uint8_t bPos, uint8_t aPos)
+                                   uint8_t rPos, uint8_t gPos, uint8_t bPos,
+                                   WINPR_ATTR_UNUSED uint8_t aPos)
 {
 	uint8x8x4_t bgrx = vld4_u8(pRGB);
 	bgrx.val[rPos] = r;
@@ -168,7 +169,8 @@ static inline void loadUV420(const BYTE* WINPR_RESTRICT pU, const BYTE* WINPR_RE
 }
 
 static inline void neon_write_pixel(BYTE* pRGB, BYTE Y, BYTE U, BYTE V, const uint8_t rPos,
-                                    const uint8_t gPos, const uint8_t bPos, const uint8_t aPos)
+                                    const uint8_t gPos, const uint8_t bPos,
+                                    WINPR_ATTR_UNUSED const uint8_t aPos)
 {
 	const BYTE r = YUV2R(Y, U, V);
 	const BYTE g = YUV2G(Y, U, V);
@@ -1211,8 +1213,8 @@ neon_ChromaV1ToYUV444(const BYTE* WINPR_RESTRICT pSrcRaw[3], const UINT32 srcSte
 
 static inline pstatus_t neon_ChromaV2ToYUV444(const BYTE* WINPR_RESTRICT pSrc[3],
                                               const UINT32 srcStep[3], UINT32 nTotalWidth,
-                                              UINT32 nTotalHeight, BYTE* WINPR_RESTRICT pDst[3],
-                                              const UINT32 dstStep[3],
+                                              WINPR_ATTR_UNUSED UINT32 nTotalHeight,
+                                              BYTE* WINPR_RESTRICT pDst[3], const UINT32 dstStep[3],
                                               const RECTANGLE_16* WINPR_RESTRICT roi,
                                               const size_t cs)
 {
