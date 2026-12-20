@@ -250,8 +250,8 @@ static BOOL rdp_read_general_capability_set(wLog* log, wStream* s, rdpSettings* 
 	settings->AutoReconnectionPacketSupported = (extraFlags & AUTORECONNECT_SUPPORTED) != 0;
 	settings->FastPathOutput = (extraFlags & FASTPATH_OUTPUT_SUPPORTED) != 0;
 	settings->SaltedChecksum = (extraFlags & ENC_SALTED_CHECKSUM) != 0;
-	settings->RefreshRect = refreshRectSupport;
-	settings->SuppressOutput = suppressOutputSupport;
+	settings->RefreshRect = refreshRectSupport != 0;
+	settings->SuppressOutput = suppressOutputSupport != 0;
 
 	return TRUE;
 }
@@ -3422,7 +3422,7 @@ static BOOL rdp_read_codec_ts_rfx_capset(wLog* log, wStream* s, rdpSettings* set
 	if (rfxCodecId != 1)
 	{
 		WLog_Print(log, WLOG_ERROR,
-		           "[MS_RDPRFX] 2.2.1.1.1.1 TS_RFX_CAPSET::codecId[%" PRIu16 "] != 1", rfxCodecId);
+		           "[MS_RDPRFX] 2.2.1.1.1.1 TS_RFX_CAPSET::codecId[%" PRIu8 "] != 1", rfxCodecId);
 		return FALSE;
 	}
 
@@ -3611,8 +3611,8 @@ static BOOL rdp_read_bitmap_codecs_capability_set(wLog* log, wStream* s, rdpSett
 				if (colorLossLevel > 7)
 					colorLossLevel = 7;
 
-				settings->NSCodecAllowDynamicColorFidelity = fAllowDynamicFidelity;
-				settings->NSCodecAllowSubsampling = fAllowSubsampling;
+				settings->NSCodecAllowDynamicColorFidelity = fAllowDynamicFidelity != 0;
+				settings->NSCodecAllowSubsampling = fAllowSubsampling != 0;
 				settings->NSCodecColorLossLevel = colorLossLevel;
 			}
 			else if (sUuidEqual(&codecGuid, &CODEC_GUID_IGNORE))

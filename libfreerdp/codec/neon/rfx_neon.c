@@ -245,11 +245,11 @@ static void rfx_dwt_2d_decode_NEON(INT16* buffer, INT16* dwt_buffer)
 	rfx_dwt_2d_decode_block_NEON(buffer, dwt_buffer, 32);
 }
 
-static inline void rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, size_t nLowStep,
-                                                   const INT16* restrict pHighBand,
-                                                   size_t nHighStep, INT16* restrict pDstBand,
-                                                   size_t nDstStep, size_t nLowCount,
-                                                   size_t nHighCount, size_t nDstCount)
+static inline void
+rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, WINPR_ATTR_UNUSED size_t nLowStep,
+                                const INT16* restrict pHighBand, WINPR_ATTR_UNUSED size_t nHighStep,
+                                INT16* restrict pDstBand, WINPR_ATTR_UNUSED size_t nDstStep,
+                                size_t nLowCount, size_t nHighCount, size_t nDstCount)
 {
 	WINPR_ASSERT(pLowBand);
 	WINPR_ASSERT(pHighBand);
@@ -329,7 +329,8 @@ static inline void rfx_idwt_extrapolate_horiz_neon(INT16* restrict pLowBand, siz
 	}
 }
 
-static inline void rfx_idwt_extrapolate_vert_neon(const INT16* restrict pLowBand, size_t nLowStep,
+static inline void rfx_idwt_extrapolate_vert_neon(const INT16* restrict pLowBand,
+                                                  WINPR_ATTR_UNUSED size_t nLowStep,
                                                   const INT16* restrict pHighBand, size_t nHighStep,
                                                   INT16* restrict pDstBand, size_t nDstStep,
                                                   size_t nLowCount, size_t nHighCount,
@@ -539,9 +540,9 @@ void rfx_init_neon_int(RFX_CONTEXT* WINPR_RESTRICT context)
 {
 #if defined(NEON_INTRINSICS_ENABLED)
 	WLog_VRB(PRIM_TAG, "NEON optimizations");
-	PROFILER_RENAME(context->priv->prof_rfx_ycbcr_to_rgb, "rfx_decode_YCbCr_to_RGB_NEON");
-	PROFILER_RENAME(context->priv->prof_rfx_quantization_decode, "rfx_quantization_decode_NEON");
-	PROFILER_RENAME(context->priv->prof_rfx_dwt_2d_decode, "rfx_dwt_2d_decode_NEON");
+	PROFILER_RENAME(context->priv->prof_rfx_ycbcr_to_rgb, "rfx_decode_YCbCr_to_RGB_NEON")
+	PROFILER_RENAME(context->priv->prof_rfx_quantization_decode, "rfx_quantization_decode_NEON")
+	PROFILER_RENAME(context->priv->prof_rfx_dwt_2d_decode, "rfx_dwt_2d_decode_NEON")
 	context->quantization_decode = rfx_quantization_decode_NEON;
 	context->dwt_2d_decode = rfx_dwt_2d_decode_NEON;
 	context->dwt_2d_extrapolate_decode = rfx_dwt_2d_extrapolate_decode_neon;

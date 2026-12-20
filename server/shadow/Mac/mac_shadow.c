@@ -586,8 +586,8 @@ static void mac_shadow_on_frame(void* context, CVPixelBufferRef frame, const CGR
 	macShadowSubsystem* mac = (macShadowSubsystem*)context;
 	WINPR_ASSERT(mac);
 
-	const CGRect frameRect = CGRectMake(0, 0, (CGFloat)CVPixelBufferGetWidth(frame),
-	                                    (CGFloat)CVPixelBufferGetHeight(frame));
+	const CGRect frameRect = CGRectMake(0.0, 0.0, 1.0 * CVPixelBufferGetWidth(frame),
+	                                    1.0 * CVPixelBufferGetHeight(frame));
 
 	EnterCriticalSection(&mac->frameLock);
 
@@ -1073,7 +1073,7 @@ static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 wi
 	CGDisplayModeRef best = nullptr;
 	for (CFIndex x = 0; x < CFArrayGetCount(modes); x++)
 	{
-		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, x);
+		const CGDisplayModeRef mode = (const CGDisplayModeRef)CFArrayGetValueAtIndex(modes, x);
 		if (!CGDisplayModeIsUsableForDesktopGUI(mode))
 			continue;
 		if (mac_shadow_mode_better(mode, best, width, height, refresh))
@@ -1875,12 +1875,13 @@ static rdpShadowSubsystem* mac_shadow_subsystem_new(void)
 	return &mac->common;
 }
 
-FREERDP_API const char* ShadowSubsystemName(void)
+FREERDP_ENTRY_POINT(FREERDP_API WINPR_ATTR_NODISCARD const char* ShadowSubsystemName(void))
 {
 	return "Mac";
 }
 
-FREERDP_API int ShadowSubsystemEntry(RDP_SHADOW_ENTRY_POINTS* pEntryPoints)
+FREERDP_ENTRY_POINT(FREERDP_API WINPR_ATTR_NODISCARD int ShadowSubsystemEntry(
+    RDP_SHADOW_ENTRY_POINTS* pEntryPoints))
 {
 	pEntryPoints->New = mac_shadow_subsystem_new;
 	pEntryPoints->Free = mac_shadow_subsystem_free;

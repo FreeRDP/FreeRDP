@@ -1093,9 +1093,9 @@ static BOOL arm_fill_gateway_parameters(rdpArm* arm, const char* message, size_t
 	{
 		/* The profile identifies the desktop, the broker identifies the selected session host. */
 		WINPR_JSON* id = WINPR_JSON_GetObjectItemCaseSensitive(json, "deviceId");
-		aad_set_arm_device_id(arm->context->rdp->aad,
-		                      WINPR_JSON_IsString(id) ? WINPR_JSON_GetStringValue(id) : nullptr);
-		status = TRUE;
+		status = aad_set_arm_device_id(arm->context->rdp->aad, WINPR_JSON_IsString(id)
+		                                                           ? WINPR_JSON_GetStringValue(id)
+		                                                           : nullptr);
 	}
 	else
 		status = arm_fill_rdstls(arm, settings, json, redirectedServerCert);

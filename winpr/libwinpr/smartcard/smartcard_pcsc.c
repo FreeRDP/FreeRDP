@@ -3481,7 +3481,7 @@ static LONG WINAPI PCSC_SCardAudit(SCARDCONTEXT hContext, DWORD dwEvent)
 
 #ifdef __MACOSX__
 WINPR_ATTR_NODISCARD
-unsigned int determineMacOSXVersion(void)
+static unsigned int determineMacOSXVersion(void)
 {
 	int mib[2];
 	size_t len = 0;
@@ -3540,6 +3540,9 @@ unsigned int determineMacOSXVersion(void)
 					goto fail;
 
 				break;
+
+			default:
+				goto fail;
 		}
 
 		tok = strtok_s(nullptr, ".", &context);

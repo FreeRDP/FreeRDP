@@ -74,16 +74,12 @@
 #include "client_cliprdr_file_win32.h"
 #endif
 
+#if defined(WITH_FUSE)
 #define NO_CLIP_DATA_ID (UINT64_C(1) << 32)
-#define WIN32_FILETIME_TO_UNIX_EPOCH INT64_C(11644473600)
+#endif
 
-#ifdef WITH_DEBUG_CLIPRDR
-#define DEBUG_CLIPRDR(log, ...) WLog_Print(log, WLOG_DEBUG, __VA_ARGS__)
-#else
-#define DEBUG_CLIPRDR(log, ...) \
-	do                          \
-	{                           \
-	} while (0)
+#if defined(WITH_FUSE) || defined(WITH_CLIPRDR_FILE_APPLE)
+#define WIN32_FILETIME_TO_UNIX_EPOCH INT64_C(11644473600)
 #endif
 
 #if defined(WITH_FUSE)
@@ -409,8 +405,8 @@ static BOOL maybe_clear_fuse_request(const void* key, void* value, void* arg)
 	                             clear_context->has_clip_data_id, clear_context->clip_data_id))
 		return TRUE;
 
-	DEBUG_CLIPRDR(file_context->log, "Clearing FileContentsRequest for file \"%s\"",
-	              fuse_file->filename_with_root);
+	WLog_Print(file_context->log, WLOG_TRACE, "Clearing FileContentsRequest for file \"%s\"",
+	           fuse_file->filename_with_root);
 
 	fuse_reply_err(fuse_request->fuse_req, EIO);
 	HashTable_Remove(file_context->request_table, key);
@@ -475,8 +471,8 @@ static BOOL invalidate_inode(void* data, WINPR_ATTR_UNUSED size_t index, va_list
 	const BOOL res =
 	    ArrayList_ForEach(fuse_file->children, notify_delete_child, file_context, fuse_file);
 
-	DEBUG_CLIPRDR(file_context->log, "Invalidating inode %lu for file \"%s\"", fuse_file->ino,
-	              fuse_file->filename);
+	WLog_Print(file_context->log, WLOG_TRACE, "Invalidating inode %lu for file \"%s\"",
+	           fuse_file->ino, fuse_file->filename);
 	fuse_lowlevel_notify_inval_inode(file_context->fuse_sess, fuse_file->ino, 0, 0);
 	WLog_Print(file_context->log, WLOG_DEBUG, "Inode %lu invalidated", fuse_file->ino);
 
@@ -730,7 +726,9 @@ UINT cliprdr_file_context_notify_new_client_format_list(CliprdrFileContext* file
 
 static CliprdrLocalStream* cliprdr_local_stream_new(CliprdrFileContext* context, UINT32 streamID,
                                                     const char* data, size_t size);
+#if defined(WITH_FUSE)
 static void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread);
+#endif
 static BOOL local_stream_discard(const void* key, void* value, void* arg);
 
 WINPR_ATTR_FORMAT_ARG(6, 7)
@@ -790,8 +788,8 @@ get_fuse_file_by_name_from_parent(WINPR_ATTR_UNUSED CliprdrFileContext* file_con
 			return child;
 	}
 
-	DEBUG_CLIPRDR(file_context->log, "Requested file \"%s\" in directory \"%s\" does not exist",
-	              name, parent->filename);
+	WLog_Print(file_context->log, WLOG_TRACE,
+	           "Requested file \"%s\" in directory \"%s\" does not exist", name, parent->filename);
 
 	return nullptr;
 }
@@ -868,8 +866,9 @@ static BOOL request_file_size_async(CliprdrFileContext* file_context, CliprdrFus
 		return FALSE;
 	}
 	// NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
-	DEBUG_CLIPRDR(file_context->log, "Requested file size for file \"%s\" with stream id %u",
-	              fuse_file->filename, fuse_request->stream_id);
+	WLog_Print(file_context->log, WLOG_TRACE,
+	           "Requested file size for file \"%s\" with stream id %u", fuse_file->filename,
+	           fuse_request->stream_id);
 
 	// NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
 	return TRUE;
@@ -925,9 +924,9 @@ static void cliprdr_file_fuse_lookup(fuse_req_t fuse_req, fuse_ino_t parent_ino,
 		return;
 	}
 
-	DEBUG_CLIPRDR(file_context->log, "lookup() has been called for \"%s\"", name);
-	DEBUG_CLIPRDR(file_context->log, "Parent is \"%s\", child is \"%s\"",
-	              parent->filename_with_root, fuse_file->filename_with_root);
+	WLog_Print(file_context->log, WLOG_TRACE, "lookup() has been called for \"%s\"", name);
+	WLog_Print(file_context->log, WLOG_TRACE, "Parent is \"%s\", child is \"%s\"",
+	           parent->filename_with_root, fuse_file->filename_with_root);
 
 	if (!fuse_file->is_directory && !fuse_file->has_size)
 	{
@@ -974,8 +973,8 @@ static void cliprdr_file_fuse_getattr(fuse_req_t fuse_req, fuse_ino_t fuse_ino,
 		return;
 	}
 
-	DEBUG_CLIPRDR(file_context->log, "getattr() has been called for file \"%s\"",
-	              fuse_file->filename_with_root);
+	WLog_Print(file_context->log, WLOG_TRACE, "getattr() has been called for file \"%s\"",
+	           fuse_file->filename_with_root);
 
 	if (!fuse_file->is_directory && !fuse_file->has_size)
 	{
@@ -1075,10 +1074,9 @@ static BOOL request_file_range_async(CliprdrFileContext* file_context, CliprdrFu
 
 	// file_context->request_table owns fuse_request
 	// NOLINTBEGIN(clang-analyzer-unix.Malloc)
-	DEBUG_CLIPRDR(
-	    file_context->log,
-	    "Requested file range (%zu Bytes at offset %ld) for file \"%s\" with stream id %u",
-	    requested_size, offset, fuse_file->filename, fuse_request->stream_id);
+	WLog_Print(file_context->log, WLOG_TRACE,
+	           "Requested file range (%zu Bytes at offset %ld) for file \"%s\" with stream id %u",
+	           requested_size, offset, fuse_file->filename, fuse_request->stream_id);
 
 	return TRUE;
 	// NOLINTEND(clang-analyzer-unix.Malloc)
@@ -1183,8 +1181,8 @@ static void cliprdr_file_fuse_readdir(fuse_req_t fuse_req, fuse_ino_t fuse_ino, 
 		return;
 	}
 
-	DEBUG_CLIPRDR(file_context->log, "Reading directory \"%s\" at offset %ld",
-	              fuse_file->filename_with_root, offset);
+	WLog_Print(file_context->log, WLOG_TRACE, "Reading directory \"%s\" at offset %ld",
+	           fuse_file->filename_with_root, offset);
 
 	if ((offset < 0) || ((size_t)offset >= ArrayList_Count(fuse_file->children)))
 	{
@@ -1292,7 +1290,7 @@ static DWORD WINAPI cliprdr_file_fuse_thread(LPVOID arg)
 
 	WINPR_ASSERT(file);
 
-	DEBUG_CLIPRDR(file->log, "Starting fuse with mountpoint '%s'", file->path);
+	WLog_Print(file->log, WLOG_TRACE, "Starting fuse with mountpoint '%s'", file->path);
 
 	struct fuse_args args = FUSE_ARGS_INIT(0, nullptr);
 	fuse_opt_add_arg(&args, file->path);
@@ -1334,7 +1332,7 @@ static DWORD WINAPI cliprdr_file_fuse_thread(LPVOID arg)
 	}
 	fuse_opt_free_args(&args);
 
-	DEBUG_CLIPRDR(file->log, "Quitting fuse with mountpoint '%s'", file->path);
+	WLog_Print(file->log, WLOG_TRACE, "Quitting fuse with mountpoint '%s'", file->path);
 
 	ExitThread(0);
 	return 0;
@@ -1409,8 +1407,9 @@ static UINT cliprdr_file_context_server_file_contents_response(
 	if (fuse_request->operation_type == FUSE_LL_OPERATION_LOOKUP ||
 	    fuse_request->operation_type == FUSE_LL_OPERATION_GETATTR)
 	{
-		DEBUG_CLIPRDR(file_context->log, "Received file size for file \"%s\" with stream id %u",
-		              fuse_request->fuse_file->filename, file_contents_response->streamId);
+		WLog_Print(file_context->log, WLOG_TRACE,
+		           "Received file size for file \"%s\" with stream id %u",
+		           fuse_request->fuse_file->filename, file_contents_response->streamId);
 
 		fuse_request->fuse_file->size =
 		    winpr_Data_Get_UINT64(file_contents_response->requestedData);
@@ -1429,8 +1428,9 @@ static UINT cliprdr_file_context_server_file_contents_response(
 	}
 	else if (fuse_request->operation_type == FUSE_LL_OPERATION_READ)
 	{
-		DEBUG_CLIPRDR(file_context->log, "Received file range for file \"%s\" with stream id %u",
-		              fuse_request->fuse_file->filename, file_contents_response->streamId);
+		WLog_Print(file_context->log, WLOG_TRACE,
+		           "Received file range for file \"%s\" with stream id %u",
+		           fuse_request->fuse_file->filename, file_contents_response->streamId);
 	}
 
 	/* request_table is only accessed under the inode_table lock and owns fuse_request, so
@@ -2782,12 +2782,12 @@ void* cliprdr_file_context_get_context(CliprdrFileContext* file)
 	return file->clipboard;
 }
 
+#if defined(WITH_FUSE)
 void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread)
 {
 	if (!file)
 		return;
 
-#if defined(WITH_FUSE)
 	WINPR_ASSERT(file->fuse_stop_sync);
 
 	WLog_Print(file->log, WLOG_DEBUG, "Setting FUSE exit flag");
@@ -2799,16 +2799,14 @@ void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread)
 		WLog_Print(file->log, WLOG_DEBUG, "Setting FUSE stop event");
 		(void)SetEvent(file->fuse_stop_sync);
 	}
-#endif
 	/* 	not elegant but works for umounting FUSE
 	    fuse_chan must receive an oper buf to unblock fuse_session_receive_buf function.
 	*/
-#if defined(WITH_FUSE)
 	WLog_Print(file->log, WLOG_DEBUG, "Forcing FUSE to check exit flag");
-#endif
 	if (winpr_PathFileExists(file->path))
 		WLog_Print(file->log, WLOG_WARN, "winpr_PathFileExists(%s) failed", file->path);
 }
+#endif
 
 void cliprdr_file_context_free(CliprdrFileContext* file)
 {

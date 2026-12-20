@@ -425,7 +425,7 @@ static BOOL check_primary_order_supported(wLog* log, const rdpSettings* settings
                                           const char* orderName)
 {
 	const char* extendedMessage = nullptr;
-	BOOL condition = FALSE;
+	BYTE condition = 0;
 
 	switch (orderType)
 	{
@@ -522,7 +522,7 @@ static BOOL check_primary_order_supported(wLog* log, const rdpSettings* settings
 			break;
 	}
 
-	return check_order_activated(log, settings, orderName, condition, extendedMessage);
+	return check_order_activated(log, settings, orderName, condition != 0, extendedMessage);
 }
 
 WINPR_PRAGMA_DIAG_PUSH
@@ -1321,16 +1321,16 @@ static inline BOOL read_order_field_uint32(const char* orderName, const ORDER_IN
 
 WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_coord(const char* orderName, const ORDER_INFO* orderInfo,
-                                          wStream* s, UINT32 NO, INT32* TARGET, BOOL optional)
+                                          wStream* s, UINT32 nr, INT32* TARGET, BOOL optional)
 {
 	WINPR_ASSERT(orderName);
 	WINPR_ASSERT(orderInfo);
 	WINPR_ASSERT(TARGET);
 
-	if (!order_field_flag_is_set(orderInfo, get_checked_uint8(NO)))
+	if (!order_field_flag_is_set(orderInfo, get_checked_uint8(nr)))
 	{
 		WLog_DBG(TAG, "order %s field %" PRIu8 " not found [optional:%d]", orderName,
-		         get_checked_uint8(NO), optional);
+		         get_checked_uint8(nr), optional);
 		return TRUE;
 	}
 
@@ -1339,16 +1339,16 @@ static inline BOOL read_order_field_coord(const char* orderName, const ORDER_INF
 
 WINPR_ATTR_NODISCARD
 static inline BOOL read_order_field_color(const char* orderName, const ORDER_INFO* orderInfo,
-                                          wStream* s, UINT32 NO, UINT32* TARGET, BOOL optional)
+                                          wStream* s, UINT32 nr, UINT32* TARGET, BOOL optional)
 {
 	WINPR_ASSERT(orderName);
 	WINPR_ASSERT(orderInfo);
 	WINPR_ASSERT(TARGET);
 
-	if (!order_field_flag_is_set(orderInfo, get_checked_uint8(NO)))
+	if (!order_field_flag_is_set(orderInfo, get_checked_uint8(nr)))
 	{
 		WLog_DBG(TAG, "order %s field %" PRIu8 " not found [optional:%d]", orderName,
-		         get_checked_uint8(NO), optional);
+		         get_checked_uint8(nr), optional);
 		return TRUE;
 	}
 

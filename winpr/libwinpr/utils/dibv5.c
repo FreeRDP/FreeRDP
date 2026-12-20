@@ -249,7 +249,7 @@ static int png_encode_mem(const uint8_t* rgba, uint32_t w, uint32_t h, size_t st
 	}
 	free(tmp);
 	*out = buf;
-	*out_len = (size_t)sz;
+	*out_len = 1ull * sz;
 	return DIBV5_OK;
 }
 #endif /* WINPR_UTILS_IMAGE_PNG */
@@ -265,6 +265,7 @@ typedef struct
 	jmp_buf jb;
 } jerr_t;
 
+WINPR_DECLSPEC_NORETURN
 static void j_error_exit(j_common_ptr c)
 {
 	WINPR_ASSERT(c);
@@ -307,7 +308,9 @@ static void j_src_skip(j_decompress_ptr c, long n)
 
 	if (n <= 0)
 		return;
-	if ((size_t)n > c->src->bytes_in_buffer)
+
+	const size_t un = WINPR_ASSERTING_INT_CAST(size_t, n);
+	if (un > c->src->bytes_in_buffer)
 	{
 		c->src->next_input_byte += c->src->bytes_in_buffer;
 		c->src->bytes_in_buffer = 0;
@@ -315,8 +318,8 @@ static void j_src_skip(j_decompress_ptr c, long n)
 	}
 	else
 	{
-		c->src->next_input_byte += n;
-		c->src->bytes_in_buffer -= (size_t)n;
+		c->src->next_input_byte += un;
+		c->src->bytes_in_buffer -= un;
 	}
 }
 
@@ -410,6 +413,9 @@ static int jpeg_decode_mem(const uint8_t* data, size_t len, dibv5_image* out)
 	ci.src = &src;
 
 	jpeg_read_header(&ci, TRUE);
+	if ((ci.output_width <= 0) || (ci.output_height <= 0) || (ci.output_components <= 0))
+		return DIBV5_OK;
+
 	switch (ci.jpeg_color_space)
 	{
 		case JCS_GRAYSCALE:
@@ -435,7 +441,8 @@ static int jpeg_decode_mem(const uint8_t* data, size_t len, dibv5_image* out)
 		}
 		pix = p;
 	}
-	row = (uint8_t*)malloc(1ull * ci.output_width * ci.output_components);
+	row = (uint8_t*)calloc(1ull * ci.output_width,
+	                       WINPR_ASSERTING_INT_CAST(UINT32, ci.output_components));
 	if (!row)
 	{
 		jpeg_destroy_decompress(&ci);
@@ -450,7 +457,7 @@ static int jpeg_decode_mem(const uint8_t* data, size_t len, dibv5_image* out)
 		jpeg_read_scanlines(&ci, &r, 1);
 		for (JDIMENSION x = 0; x < ci.output_width; x++, d += 4)
 		{
-			const uint8_t* s = row + (size_t)x * ci.output_components;
+			const uint8_t* s = &row[x * WINPR_ASSERTING_INT_CAST(size_t, ci.output_components)];
 			if (ci.output_components == 1)
 			{
 				d[0] = d[1] = d[2] = s[0];
@@ -765,6 +772,8 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 		top_down = 1;
 		h = -h;
 	}
+	const UINT32 uw = WINPR_ASSERTING_INT_CAST(UINT32, w);
+	const UINT32 uh = WINPR_ASSERTING_INT_CAST(UINT32, h);
 
 	/* Colour masks stored after the header. */
 	if (comp == DIBV5_BI_BITFIELDS || comp == DIBV5_BI_ALPHABITFIELDS)
@@ -788,13 +797,13 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 			/* Quirk: masks duplicated after a V4/V5 header. Skip them only if
 			   they match and the remaining data is still large enough. */
 			const size_t pos = Stream_GetPosition(s);
-			const size_t stride = (((size_t)w * bpp + 31) / 32) * 4;
+			const size_t stride = ((1ull * uw * bpp + 31) / 32) * 4;
 
 			const UINT32 r = Stream_Get_UINT32(s);
 			const UINT32 g = Stream_Get_UINT32(s);
 			const UINT32 b = Stream_Get_UINT32(s);
 			if (r != rmask || g != gmask || b != bmask ||
-			    Stream_GetRemainingLength(s) < 1ull * stride * h)
+			    Stream_GetRemainingLength(s) < 1ull * stride * uh)
 				if (!Stream_SetPosition(s, pos))
 					return DIBV5_E_FORMAT;
 		}
@@ -804,7 +813,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 	pal_entry_size = core ? 3 : 4;
 	if (bpp <= 8 && bpp != 0)
 	{
-		const size_t maxc = (size_t)1 << bpp;
+		const size_t maxc = 1ull * 1 << bpp;
 		pal_entries = (clr_used && !core) ? clr_used : maxc;
 	}
 	else
@@ -910,11 +919,11 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 		goto post;
 	}
 
-	rc = alloc_rgba((uint32_t)w, (uint32_t)h, &out->pixels);
+	rc = alloc_rgba(uw, uh, &out->pixels);
 	if (rc)
 		goto fail;
-	out->width = (uint32_t)w;
-	out->height = (uint32_t)h;
+	out->width = uw;
+	out->height = uh;
 
 	/* ---- RLE ---- */
 	if (comp == DIBV5_BI_RLE8 || comp == DIBV5_BI_RLE4)
@@ -932,7 +941,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 		rs = Stream_StaticConstInit(&rbuf, Stream_ConstPointer(s), len);
 		rle_decode(rs, comp == DIBV5_BI_RLE4, out, (const uint8_t (*)[4])pal);
 		/* untouched pixels stay (0,0,0,0) -> transparent */
-		for (p = out->pixels, e = p + (size_t)w * h * 4; p < e; p += 4)
+		for (p = out->pixels, e = p + 1ull * uw * uh * 4ull; p < e; p += 4)
 			if (p[3] == 0)
 			{
 				src_has_alpha = 1;
@@ -943,8 +952,8 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 
 	/* ---- Uncompressed / bit-fields ---- */
 	{
-		const size_t stride = (((size_t)w * bpp + 31) / 32) * 4;
-		const size_t last_row = ((size_t)w * bpp + 7) / 8;
+		const size_t stride = ((1ull * uw * bpp + 31) / 32) * 4;
+		const size_t last_row = (1ull * uw * bpp + 7) / 8;
 		chan_t cr = WINPR_C_ARRAY_INIT;
 		chan_t cg = WINPR_C_ARRAY_INIT;
 		chan_t cb = WINPR_C_ARRAY_INIT;
@@ -1004,7 +1013,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 			rc = DIBV5_E_FORMAT;
 			goto fail;
 		}
-		if (!Stream_CheckAndLogRequiredLength(TAG, s, stride * (1ull * h - 1) + last_row))
+		if (!Stream_CheckAndLogRequiredLength(TAG, s, stride * (1ull * uh - 1) + last_row))
 		{
 			rc = DIBV5_E_TRUNCATED;
 			goto fail;
@@ -1015,10 +1024,10 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 		ca = make_chan(amask);
 		alpha_heuristic = use_masks && ca.bits;
 
-		for (size_t y = 0; y < h; y++)
+		for (size_t y = 0; y < uh; y++)
 		{
-			uint8_t* d = out->pixels + y * w * 4ull;
-			if (!Stream_SetPosition(s, pix + 1ull * (top_down ? y : h - 1 - y) * stride))
+			uint8_t* d = &out->pixels[y * uw * 4ull];
+			if (!Stream_SetPosition(s, pix + 1ull * (top_down ? y : uh - 1 - y) * stride))
 			{
 				rc = DIBV5_E_TRUNCATED;
 				goto fail;
@@ -1028,7 +1037,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 			{
 				const unsigned m = (1u << bpp) - 1u;
 				BYTE byte = 0;
-				for (size_t x = 0; x < w; x++, d += 4)
+				for (size_t x = 0; x < uw; x++, d += 4)
 				{
 					const size_t bit = x * bpp;
 					if ((bit & 7) == 0)
@@ -1038,7 +1047,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 			}
 			else if (!use_masks)
 			{ /* 24-bit BGR */
-				for (size_t x = 0; x < w; x++, d += 4)
+				for (size_t x = 0; x < uw; x++, d += 4)
 				{
 					const BYTE b = Stream_Get_UINT8(s);
 					const BYTE g = Stream_Get_UINT8(s);
@@ -1051,7 +1060,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 			}
 			else
 			{
-				for (size_t x = 0; x < w; x++, d += 4)
+				for (size_t x = 0; x < uw; x++, d += 4)
 				{
 					UINT32 px = 0;
 					if (bpp == 16)
@@ -1081,7 +1090,7 @@ int dibv5_decode(const void* data_, size_t size, unsigned flags, dibv5_image* ou
 		if (alpha_heuristic)
 		{
 			/* An all-zero alpha channel means "no alpha" in practice. */
-			uint8_t* e = out->pixels + (size_t)w * h * 4;
+			uint8_t* e = &out->pixels[uw * uh * 4ull];
 			int any_nonzero = 0;
 			int any_translucent = 0;
 			for (uint8_t* p = out->pixels; p < e; p += 4)
@@ -1103,14 +1112,14 @@ post:
 	out->has_alpha = src_has_alpha;
 	if (flags & DIBV5_DECODE_IGNORE_ALPHA)
 	{
-		uint8_t* e = out->pixels + (size_t)out->width * out->height * 4;
+		uint8_t* e = &out->pixels[1ull * out->width * out->height * 4ull];
 		for (uint8_t* p = out->pixels; p < e; p += 4)
 			p[3] = 255;
 		out->has_alpha = 0;
 	}
 	else if ((flags & DIBV5_DECODE_UNPREMULTIPLY) && out->has_alpha)
 	{
-		uint8_t* e = out->pixels + (size_t)out->width * out->height * 4;
+		uint8_t* e = &out->pixels[1ull * out->width * out->height * 4ull];
 		for (uint8_t* p = out->pixels; p < e; p += 4)
 		{
 			unsigned a = p[3];
@@ -1172,8 +1181,8 @@ int dibv5_encode(const uint8_t* rgba, uint32_t width, uint32_t height, size_t st
 	if ((uint64_t)width * height * 4 > (uint64_t)UINT32_MAX - (1u << 20))
 		return DIBV5_E_TOO_LARGE;
 	if (stride == 0)
-		stride = (size_t)width * 4;
-	if (stride < (size_t)width * 4)
+		stride = 1ull * width * 4;
+	if (stride < 1ull * width * 4)
 		return DIBV5_E_ARG;
 
 	if (opt_in)
@@ -1199,16 +1208,16 @@ int dibv5_encode(const uint8_t* rgba, uint32_t width, uint32_t height, size_t st
 		case DIBV5_ENC_BGRA32:
 			comp = DIBV5_BI_BITFIELDS;
 			bpp = 32;
-			payload_len = (size_t)width * height * 4;
+			payload_len = 1ull * width * height * 4;
 			if (opt.extra_masks)
 				extra = 12;
 			break;
 		case DIBV5_ENC_BGR24:
 		{
-			const size_t dstride = (((size_t)width * 24 + 31) / 32) * 4;
+			const size_t dstride = ((1ull * width * 24 + 31) / 32) * 4;
 			comp = DIBV5_BI_RGB;
 			bpp = 24;
-			row_pad = dstride - (size_t)width * 3;
+			row_pad = dstride - 1ull * width * 3;
 			payload_len = dstride * height;
 			break;
 		}
@@ -1242,7 +1251,7 @@ int dibv5_encode(const uint8_t* rgba, uint32_t width, uint32_t height, size_t st
 	total = V5_HEADER_SIZE + extra + payload_len;
 	if (opt.icc_size)
 	{
-		prof_off = (total + 3) & ~(size_t)3;
+		prof_off = (total + 3ull) & ~3ull;
 		total = prof_off + opt.icc_size;
 	}
 	if (total > UINT32_MAX)
@@ -1310,10 +1319,10 @@ int dibv5_encode(const uint8_t* rgba, uint32_t width, uint32_t height, size_t st
 	}
 	else
 	{
-		for (size_t ry = 0; ry < height; ry++)
+		for (uint32_t ry = 0; ry < height; ry++)
 		{
 			const UINT32 sy = opt.top_down ? ry : height - 1 - ry;
-			const uint8_t* p = rgba + (size_t)sy * stride;
+			const uint8_t* p = &rgba[1ull * sy * stride];
 			if (opt.encoding == DIBV5_ENC_BGRA32)
 			{
 				for (size_t x = 0; x < width; x++, p += 4)

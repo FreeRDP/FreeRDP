@@ -74,22 +74,27 @@ typedef struct
 {
 	NCryptBaseHandle baseHandle;
 
-	NCryptEnumKeysFn enumKeysFn;
-	NCryptOpenKeyFn openKeyFn;
+	WINPR_ATTR_NODISCARD NCryptEnumKeysFn enumKeysFn;
+	WINPR_ATTR_NODISCARD NCryptOpenKeyFn openKeyFn;
 } NCryptBaseProvider;
 
+WINPR_ATTR_NODISCARD
 SECURITY_STATUS checkNCryptHandle(NCRYPT_HANDLE handle, NCryptHandleType matchType);
 
+WINPR_ATTR_NODISCARD
 SECURITY_STATUS winpr_NCryptDefault_dtor(NCRYPT_HANDLE handle);
 
+WINPR_ATTR_NODISCARD
 void* ncrypt_new_handle(NCryptHandleType kind, size_t len, NCryptGetPropertyFn getProp,
                         NCryptReleaseFn dtor);
 
 #if defined(WITH_PKCS11)
+WINPR_ATTR_NODISCARD
 SECURITY_STATUS NCryptOpenP11StorageProviderEx(NCRYPT_PROV_HANDLE* phProvider,
                                                LPCWSTR pszProviderName, DWORD dwFlags,
                                                LPCSTR* modulePaths);
 
+WINPR_ATTR_NODISCARD
 const char* NCryptGetModulePath(NCRYPT_PROV_HANDLE phProvider);
 #endif
 

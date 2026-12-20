@@ -1287,7 +1287,7 @@ static BOOL rdpsnd_queue_pdu(rdpsndPlugin* rdpsnd, wStream* s)
 	{
 		Sleep(1);
 		if (freerdp_shall_disconnect_context(rdpsnd->rdpcontext))
-			return ERROR_INTERRUPT_STILL_CONNECTED;
+			return FALSE;
 	}
 
 	return MessageQueue_Post(rdpsnd->queue, nullptr, 0, s, nullptr);
