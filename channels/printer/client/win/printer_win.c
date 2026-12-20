@@ -82,6 +82,8 @@ static WCHAR* printer_win_get_printjob_name(size_t id)
 
 	const time_t tt = time(nullptr);
 	const errno_t err = localtime_s(&tres, &tt);
+	if (err != 0)
+		return nullptr;
 
 	do
 	{

@@ -1605,7 +1605,7 @@ BOOL update_write_opaque_rect_order(wStream* s, ORDER_INFO* orderInfo,
 	byte = (opaque_rect->color & 0x0000FF00) >> 8;
 	Stream_Write_UINT8(s, byte);
 	orderInfo->fieldFlags |= ORDER_FIELD_07;
-	byte = (opaque_rect->color & 0x00FF0000) >> 16;
+	byte = ((opaque_rect->color & 0x00FF0000) >> 16) & 0xff;
 	Stream_Write_UINT8(s, byte);
 	return TRUE;
 }

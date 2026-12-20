@@ -1479,12 +1479,12 @@ static UINT rdpdr_server_receive_io_create_request(RdpdrServerContext* context, 
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 32))
 		return ERROR_INVALID_DATA;
 
-	WINPR_ATTR_UNUSED const UINT32 DesiredAccess = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 AllocationSize = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 FileAttributes = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 SharedAccess = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 CreateDisposition = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 CreateOptions = Stream_Get_UINT32(s);
+	Stream_Seek_UINT32(s); /* DesiredAccess */
+	Stream_Seek_UINT32(s); /* AllocationSize */
+	Stream_Seek_UINT32(s); /* FileAttributes */
+	Stream_Seek_UINT32(s); /* SharedAccess */
+	Stream_Seek_UINT32(s); /* CreateDisposition */
+	Stream_Seek_UINT32(s); /* CreateOptions */
 	const UINT32 PathLength = Stream_Get_UINT32(s);
 
 	const WCHAR* path = rdpdr_read_ustring(priv->log, s, PathLength);
@@ -1595,9 +1595,9 @@ static UINT rdpdr_server_receive_io_device_control_request(RdpdrServerContext* c
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 32))
 		return ERROR_INVALID_DATA;
 
-	WINPR_ATTR_UNUSED const UINT32 OutputBufferLength = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 InputBufferLength = Stream_Get_UINT32(s);
-	WINPR_ATTR_UNUSED const UINT32 IoControlCode = Stream_Get_UINT32(s);
+	const UINT32 OutputBufferLength = Stream_Get_UINT32(s);
+	const UINT32 InputBufferLength = Stream_Get_UINT32(s);
+	Stream_Seek_UINT32(s); /* IoControlCode */
 	Stream_Seek(s, 20); /* Padding */
 
 	const BYTE* InputBuffer = Stream_ConstPointer(s);
@@ -1804,8 +1804,8 @@ static UINT rdpdr_server_receive_io_change_directory_request(RdpdrServerContext*
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 32))
 		return ERROR_INVALID_DATA;
 
-	WINPR_ATTR_UNUSED const BYTE WatchTree = Stream_Get_UINT8(s);
-	WINPR_ATTR_UNUSED const UINT32 CompletionFilter = Stream_Get_UINT32(s);
+	Stream_Seek_UINT8(s);  /* WatchTree */
+	Stream_Seek_UINT32(s); /* CompletionFilter */
 	Stream_Seek(s, 27); /* Padding */
 
 	WLog_Print(priv->log, WLOG_WARN,
@@ -3979,7 +3979,7 @@ static UINT rdpdr_server_drive_rename_file_callback2(RdpdrServerContext* context
 	if (!Stream_CheckAndLogRequiredLengthWLog(priv->log, s, 4))
 		return rdpdr_server_irp_free_with_error(irp, ERROR_INVALID_DATA);
 
-	WINPR_ATTR_UNUSED const UINT32 length = Stream_Get_UINT32(s); /* Length (4 bytes) */
+	Stream_Seek_UINT32(s); /* Length (4 bytes) */
 	/* [MS-RDPEFS] 2.2.3.4.9 DR_DRIVE_SET_INFORMATION_RSP: the padding is optional */
 	if (Stream_GetRemainingLength(s) > 0)
 		Stream_Seek(s, 1); /* Padding (1 byte) */

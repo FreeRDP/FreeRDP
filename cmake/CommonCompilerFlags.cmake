@@ -6,7 +6,9 @@ option(ENABLE_WARNING_ERROR "enable -Werror for compile" OFF)
 set(COMMON_COMPILER_FLAGS "")
 if(ENABLE_WARNING_VERBOSE)
   if(MSVC)
-    list(APPEND COMMON_COMPILER_FLAGS /W4 /wo4324)
+    # C4324: structure padded due to alignment specifier, intended for DECLSPEC_ALIGN members
+    # C4565: __declspec(restrict) (WINPR_ATTR_MALLOC) is only given on the declaration
+    list(APPEND COMMON_COMPILER_FLAGS /W4 /wd4324 /wd4565)
   else()
     list(
       APPEND

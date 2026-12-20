@@ -118,7 +118,7 @@ ssize_t SdlInputWidgetList::get_index(const SDL_MouseButtonEvent& button)
 	const Sint32 x = button.x;
 	const Sint32 y = button.y;
 
-	assert(_list.size() <= std::numeric_limits<ssize_t>::max());
+	assert(_list.size() <= static_cast<size_t>(std::numeric_limits<ssize_t>::max()));
 	for (size_t i = 0; i < _list.size(); i++)
 	{
 		auto& cur = _list.at(i);

@@ -523,32 +523,33 @@ BOOL sdlInput::keyboard_handle_event(const SDL_KeyboardEvent* ev)
 	 * before a modifier. */
 	const auto mods = static_cast<SDL_Keymod>(ev->keysym.mod);
 
+	const auto hotkeyScancode = static_cast<uint32_t>(ev->keysym.scancode);
 	if (_hotkeysEnabled && (mods & _hotkeyModmask) == _hotkeyModmask)
 	{
 		if (ev->type == SDL_KEYDOWN)
 		{
-			if (ev->keysym.scancode == _hotkeyFullscreen)
+			if (hotkeyScancode == _hotkeyFullscreen)
 			{
 				_sdl->update_fullscreen(!_sdl->fullscreen);
 				return TRUE;
 			}
-			if (ev->keysym.scancode == _hotkeyResizable)
+			if (hotkeyScancode == _hotkeyResizable)
 			{
 				_sdl->update_resizeable(!_sdl->resizeable);
 				return TRUE;
 			}
 
-			if (ev->keysym.scancode == _hotkeyGrab)
+			if (hotkeyScancode == _hotkeyGrab)
 			{
 				keyboard_grab(ev->windowID, !_sdl->grab_kbd);
 				return TRUE;
 			}
-			if (ev->keysym.scancode == _hotkeyDisconnect)
+			if (hotkeyScancode == _hotkeyDisconnect)
 			{
 				freerdp_abort_connect_context(_sdl->context());
 				return TRUE;
 			}
-			if (ev->keysym.scancode == _hotkeyMinimize)
+			if (hotkeyScancode == _hotkeyMinimize)
 			{
 				_sdl->update_minimize();
 				return TRUE;

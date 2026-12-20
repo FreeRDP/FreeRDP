@@ -343,7 +343,7 @@ class ChannelData
 			return FALSE;
 		}
 		const auto s = Stream_Length(data->data);
-		if (s > std::numeric_limits<std::streamsize>::max())
+		if (s > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
 		{
 			WLog_ERR(TAG, "Stream length %" PRIuz " exceeds std::streamsize::max", s);
 			return FALSE;

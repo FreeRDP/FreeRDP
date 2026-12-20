@@ -31,7 +31,6 @@
 
 static void shw_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEventArgs* e)
 {
-	shwContext* shw = (shwContext*)context;
 	WINPR_ASSERT(e);
 	WLog_INFO(TAG, "OnChannelConnected: %s", e->name);
 }
@@ -39,7 +38,6 @@ static void shw_OnChannelConnectedEventHandler(void* context, const ChannelConne
 static void shw_OnChannelDisconnectedEventHandler(void* context,
                                                   const ChannelDisconnectedEventArgs* e)
 {
-	shwContext* shw = (shwContext*)context;
 	WINPR_ASSERT(e);
 	WLog_INFO(TAG, "OnChannelDisconnected: %s", e->name);
 }
@@ -73,10 +71,11 @@ static BOOL shw_end_paint(rdpContext* context)
 	EnterCriticalSection(&subsystem->wdsProducerLock);
 	for (int index = 0; index < ninvalid; index++)
 	{
-		invalidRect.left = cinvalid[index].x;
-		invalidRect.top = cinvalid[index].y;
-		invalidRect.right = cinvalid[index].x + cinvalid[index].w;
-		invalidRect.bottom = cinvalid[index].y + cinvalid[index].h;
+		invalidRect.left = WINPR_ASSERTING_INT_CAST(UINT16, cinvalid[index].x);
+		invalidRect.top = WINPR_ASSERTING_INT_CAST(UINT16, cinvalid[index].y);
+		invalidRect.right = WINPR_ASSERTING_INT_CAST(UINT16, cinvalid[index].x + cinvalid[index].w);
+		invalidRect.bottom =
+		    WINPR_ASSERTING_INT_CAST(UINT16, cinvalid[index].y + cinvalid[index].h);
 		region16_union_rect(&(surface->invalidRegion), &(surface->invalidRegion), &invalidRect);
 	}
 	LeaveCriticalSection(&subsystem->wdsProducerLock);
@@ -122,7 +121,6 @@ static BOOL shw_desktop_resize(rdpContext* context)
 static BOOL shw_surface_frame_marker(rdpContext* context,
                                      const SURFACE_FRAME_MARKER* surfaceFrameMarker)
 {
-	shwContext* shw = (shwContext*)context;
 	return TRUE;
 }
 
@@ -143,7 +141,6 @@ static int shw_verify_x509_certificate(freerdp* instance, const BYTE* data, size
 
 static void shw_OnConnectionResultEventHandler(void* context, const ConnectionResultEventArgs* e)
 {
-	shwContext* shw = (shwContext*)context;
 	WINPR_ASSERT(e);
 	WLog_INFO(TAG, "OnConnectionResult: %d", e->result);
 }
@@ -196,8 +193,6 @@ static DWORD WINAPI shw_client_thread(LPVOID arg)
 
 	rdpContext* context = (rdpContext*)instance->context;
 	WINPR_ASSERT(context);
-
-	shwContext* shw = (shwContext*)context;
 
 	const BOOL bSuccess = freerdp_connect(instance);
 	WLog_INFO(TAG, "freerdp_connect: %d", bSuccess);
