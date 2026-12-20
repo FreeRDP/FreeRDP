@@ -322,13 +322,14 @@ static void aad_detect_device_id_from_server_certificate(rdpAad* aad)
 
 	if (deviceId)
 	{
-		aad_set_arm_device_id(aad, deviceId);
-
-		RPC_STATUS status = RPC_S_OK;
-		if (!UuidIsNil(&aad->armDeviceId, &status))
-			WLog_Print(aad->log, WLOG_DEBUG,
-			           "Using Entra device id %s from the server certificate [%s] for RDS AAD",
-			           deviceId, issuer);
+		if (aad_set_arm_device_id(aad, deviceId))
+		{
+			RPC_STATUS status = RPC_S_OK;
+			if (!UuidIsNil(&aad->armDeviceId, &status))
+				WLog_Print(aad->log, WLOG_DEBUG,
+				           "Using Entra device id %s from the server certificate [%s] for RDS AAD",
+				           deviceId, issuer);
+		}
 	}
 
 	free(deviceId);
