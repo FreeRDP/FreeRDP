@@ -3540,6 +3540,9 @@ static unsigned int determineMacOSXVersion(void)
 					goto fail;
 
 				break;
+
+			default:
+				goto fail;
 		}
 
 		tok = strtok_s(nullptr, ".", &context);
