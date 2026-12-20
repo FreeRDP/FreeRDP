@@ -284,19 +284,17 @@ static BOOL rdpsnd_mac_set_volume(rdpsndDevicePlugin *device, UINT32 value)
 {
 	@autoreleasepool
 	{
-		Float32 fVolume;
-		UINT16 volumeLeft;
-		UINT16 volumeRight;
 		rdpsndMacPlugin *mac = (rdpsndMacPlugin *)device;
 
 		if (!mac->player)
 			return FALSE;
 
-		volumeLeft = (value & 0xFFFF);
-		volumeRight = ((value >> 16) & 0xFFFF);
-		fVolume = ((float)volumeLeft) / 65535.0f;
+		const UINT16 volumeLeft = (value & 0xFFFF);
+		const UINT16 volumeRight = ((value >> 16) & 0xFFFF);
+		const Float32 fVolumeLeft = ((float)volumeLeft) / 65535.0f;
+		const Float32 fVolumeRight = ((float)volumeRight) / 65535.0f;
 
-		mac->player.volume = fVolume;
+		mac->player.volume = (fVolumeLeft + fVolumeRight) / 2.0f;
 
 		return TRUE;
 	}
