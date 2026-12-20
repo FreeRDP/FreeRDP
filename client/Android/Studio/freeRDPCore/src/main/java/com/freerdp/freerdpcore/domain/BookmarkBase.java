@@ -378,8 +378,7 @@ public class BookmarkBase implements Parcelable, Cloneable
 
 		screenSettings.setColors(store.getInt(keyColors, 32));
 		screenSettings.setResolution(store.getString(keyResolution, "automatic"),
-		                             store.getInt(keyWidth, 800),
-		                             store.getInt(keyHeight, 600));
+		                             store.getInt(keyWidth, 800), store.getInt(keyHeight, 600));
 		screenSettings.setScale(store.getString(keyScaleMode, "100"),
 		                        store.getInt(keyScaleDesktop, 100),
 		                        store.getInt(keyScaleDevice, 100));

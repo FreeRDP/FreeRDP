@@ -183,8 +183,8 @@ public class BookmarkActivity
 		protected BookmarkEditStore getEditStore()
 		{
 			return new ViewModelProvider(requireActivity())
-				.get(BookmarkViewModel.class)
-				.getEditStore();
+			    .get(BookmarkViewModel.class)
+			    .getEditStore();
 		}
 
 		protected void loadPreferences(int resource, String rootKey)

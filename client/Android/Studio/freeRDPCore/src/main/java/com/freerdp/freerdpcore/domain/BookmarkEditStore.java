@@ -28,7 +28,7 @@ public final class BookmarkEditStore extends PreferenceDataStore
 			changed = true;
 	}
 
-	private synchronized <T> T get(String key, T defaultValue, Class<T> type)
+	private synchronized<T> T get(String key, T defaultValue, Class<T> type)
 	{
 		Object value = values.get(key);
 		return value == null ? defaultValue : type.cast(value);
