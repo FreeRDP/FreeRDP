@@ -85,13 +85,15 @@ static BOOL CALLBACK tsssp_native_init(WINPR_ATTR_UNUSED PINIT_ONCE once,
 
 static PSecurityFunctionTableW tsssp_native_W(void)
 {
-	(void)InitOnceExecuteOnce(&g_NativeOnce, tsssp_native_init, nullptr, nullptr);
+	if (!InitOnceExecuteOnce(&g_NativeOnce, tsssp_native_init, nullptr, nullptr))
+		return nullptr;
 	return g_NativeW;
 }
 
 static PSecurityFunctionTableA tsssp_native_A(void)
 {
-	(void)InitOnceExecuteOnce(&g_NativeOnce, tsssp_native_init, nullptr, nullptr);
+	if (!InitOnceExecuteOnce(&g_NativeOnce, tsssp_native_init, nullptr, nullptr))
+		return nullptr;
 	return g_NativeA;
 }
 
