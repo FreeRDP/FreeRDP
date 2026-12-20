@@ -103,10 +103,23 @@ int int_MultiByteToWideChar(UINT CodePage, DWORD dwFlags, LPCSTR lpMultiByteStr,
 }
 
 int int_WideCharToMultiByte(UINT CodePage, DWORD dwFlags, LPCWSTR lpWideCharStr, int cchWideChar,
-                            LPSTR lpMultiByteStr, int cbMultiByte, LPCSTR lpDefaultChar,
-                            LPBOOL lpUsedDefaultChar)
+                            LPSTR lpMultiByteStr, int cbMultiByte,
+                            WINPR_ATTR_UNUSED LPCSTR lpDefaultChar,
+                            WINPR_ATTR_UNUSED LPBOOL lpUsedDefaultChar)
 {
 	const BOOL isNullTerminated = cchWideChar < 0;
+
+	if (CodePage != CP_UTF8)
+	{
+		WLog_WARN(TAG, "unsupported CodePage %" PRIu32, CodePage);
+		return -1;
+	}
+
+	if (dwFlags != 0)
+	{
+		WLog_WARN(TAG, "unsupported dwFags 0x%08" PRIx32, dwFlags);
+		return -1;
+	}
 
 	/* If cchWideChar is 0, the function fails */
 	if ((cchWideChar == 0) || (cchWideChar < -1))
