@@ -13,6 +13,10 @@
 
 @class RDPKeyboard;
 
+// auto repeat timing of a held key
+extern const NSTimeInterval RDPKeyRepeatDelay;
+extern const NSTimeInterval RDPKeyRepeatInterval;
+
 @protocol RDPKeyboardDelegate <NSObject>
 @optional
 - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard;
@@ -60,6 +64,9 @@
 
 // send a single key down or up event for the given virtual key code
 - (void)sendVirtualKey:(NSInteger)vKey up:(BOOL)up;
+
+// same, repeat marks an auto repeated key down of a key that is already down
+- (void)sendVirtualKey:(NSInteger)vKey up:(BOOL)up repeat:(BOOL)repeat;
 
 // toggle ctrl key, returns true if pressed, otherwise false
 - (void)toggleCtrlKey;

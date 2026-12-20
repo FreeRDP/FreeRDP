@@ -9,6 +9,7 @@
  */
 
 #import "AdvancedKeyboardView.h"
+#import "RDPKeyboard.h"
 #import "RDPOverlayStyle.h"
 #import "Utils.h"
 #include <freerdp/locale/keyboard.h>
@@ -149,10 +150,6 @@ static const CGFloat kTabRowHeight = 36.0;
 static const CGFloat kTabWidth = 64.0;
 static const CGFloat kTabHeight = 30.0;
 
-// key auto repeat
-static const NSTimeInterval kRepeatDelay = 0.4;
-static const NSTimeInterval kRepeatInterval = 0.08;
-
 @interface AdvancedKeyboardView (Private)
 - (NSInteger)displayedPage;
 - (const AdvancedPage *)pageForDisplay;
@@ -286,12 +283,12 @@ static const NSTimeInterval kRepeatInterval = 0.08;
 	[self sendKey:[sender tag]];
 
 	_repeat_key = [sender tag];
-	_repeat_timer = [[NSTimer timerWithTimeInterval:kRepeatInterval
+	_repeat_timer = [[NSTimer timerWithTimeInterval:RDPKeyRepeatInterval
 	                                         target:self
 	                                       selector:@selector(repeatTimerFired:)
 	                                       userInfo:nil
 	                                        repeats:YES] retain];
-	[_repeat_timer setFireDate:[NSDate dateWithTimeIntervalSinceNow:kRepeatDelay]];
+	[_repeat_timer setFireDate:[NSDate dateWithTimeIntervalSinceNow:RDPKeyRepeatDelay]];
 	[[NSRunLoop currentRunLoop] addTimer:_repeat_timer forMode:NSRunLoopCommonModes];
 }
 

@@ -11,6 +11,9 @@
 #import "RDPKeyboard.h"
 #include <freerdp/locale/keyboard.h>
 
+const NSTimeInterval RDPKeyRepeatDelay = 0.4;
+const NSTimeInterval RDPKeyRepeatInterval = 0.08;
+
 @interface RDPKeyboard (Private)
 - (void)sendUnicodeKey:(NSInteger)character up:(BOOL)up;
 - (void)handleSpecialKey:(NSInteger)character;
@@ -182,9 +185,15 @@
 // sends the vk code to the session
 - (void)sendVirtualKey:(NSInteger)vKey up:(BOOL)up
 {
+	[self sendVirtualKey:vKey up:up repeat:NO];
+}
+
+- (void)sendVirtualKey:(NSInteger)vKey up:(BOOL)up repeat:(BOOL)repeat
+{
 	const DWORD dvKey = WINPR_ASSERTING_INT_CAST(DWORD, vKey);
 	DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(dvKey, 4);
-	int flags = (up ? KBD_FLAGS_RELEASE : KBD_FLAGS_DOWN);
+	// KBD_FLAGS_DOWN means the key was already down: set only on auto repeat
+	int flags = up ? KBD_FLAGS_RELEASE : (repeat ? KBD_FLAGS_DOWN : 0);
 	flags |= ((scancode & KBDEXT) ? KBD_FLAGS_EXTENDED : 0);
 	[_session
 	    sendInputEvent:[NSDictionary
