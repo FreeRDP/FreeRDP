@@ -808,12 +808,10 @@ static int rpc_out_channel_connect(RpcOutChannel* outChannel, UINT32 timeout)
 
 int rpc_out_channel_replacement_connect(RpcOutChannel* outChannel, uint32_t timeout)
 {
-	rdpContext* context = nullptr;
-
 	if (!outChannel || !outChannel->common.client || !outChannel->common.client->context)
 		return -1;
 
-	context = outChannel->common.client->context;
+	rdpContext* context = outChannel->common.client->context;
 
 	/* Connect OUT Channel */
 
@@ -822,7 +820,7 @@ int rpc_out_channel_replacement_connect(RpcOutChannel* outChannel, uint32_t time
 
 	rpc_out_channel_transition_to_state(outChannel, CLIENT_OUT_CHANNEL_STATE_CONNECTED);
 
-	if (!rpc_ncacn_http_auth_init(context, (RpcChannel*)outChannel))
+	if (!rpc_ncacn_http_auth_init(context, &outChannel->common))
 		return FALSE;
 
 	/* Send OUT Channel Request */
