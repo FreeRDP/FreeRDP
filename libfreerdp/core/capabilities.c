@@ -250,8 +250,8 @@ static BOOL rdp_read_general_capability_set(wLog* log, wStream* s, rdpSettings* 
 	settings->AutoReconnectionPacketSupported = (extraFlags & AUTORECONNECT_SUPPORTED) != 0;
 	settings->FastPathOutput = (extraFlags & FASTPATH_OUTPUT_SUPPORTED) != 0;
 	settings->SaltedChecksum = (extraFlags & ENC_SALTED_CHECKSUM) != 0;
-	settings->RefreshRect = refreshRectSupport;
-	settings->SuppressOutput = suppressOutputSupport;
+	settings->RefreshRect = refreshRectSupport != 0;
+	settings->SuppressOutput = suppressOutputSupport != 0;
 
 	return TRUE;
 }
@@ -3611,8 +3611,8 @@ static BOOL rdp_read_bitmap_codecs_capability_set(wLog* log, wStream* s, rdpSett
 				if (colorLossLevel > 7)
 					colorLossLevel = 7;
 
-				settings->NSCodecAllowDynamicColorFidelity = fAllowDynamicFidelity;
-				settings->NSCodecAllowSubsampling = fAllowSubsampling;
+				settings->NSCodecAllowDynamicColorFidelity = fAllowDynamicFidelity != 0;
+				settings->NSCodecAllowSubsampling = fAllowSubsampling != 0;
 				settings->NSCodecColorLossLevel = colorLossLevel;
 			}
 			else if (sUuidEqual(&codecGuid, &CODEC_GUID_IGNORE))
