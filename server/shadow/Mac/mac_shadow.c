@@ -1875,12 +1875,13 @@ static rdpShadowSubsystem* mac_shadow_subsystem_new(void)
 	return &mac->common;
 }
 
-FREERDP_API const char* ShadowSubsystemName(void)
+FREERDP_ENTRY_POINT(FREERDP_API WINPR_ATTR_NODISCARD const char* ShadowSubsystemName(void))
 {
 	return "Mac";
 }
 
-FREERDP_API int ShadowSubsystemEntry(RDP_SHADOW_ENTRY_POINTS* pEntryPoints)
+FREERDP_ENTRY_POINT(FREERDP_API WINPR_ATTR_NODISCARD int ShadowSubsystemEntry(
+    RDP_SHADOW_ENTRY_POINTS* pEntryPoints))
 {
 	pEntryPoints->New = mac_shadow_subsystem_new;
 	pEntryPoints->Free = mac_shadow_subsystem_free;
