@@ -117,7 +117,8 @@ static inline void HashTable_SipRound(UINT64 v[4])
 
 UINT32 HashTable_StringHash(const void* key)
 {
-	(void)InitOnceExecuteOnce(&s_StringHashKeyOnce, HashTable_StringHashKeyInit, nullptr, nullptr);
+	if (!InitOnceExecuteOnce(&s_StringHashKeyOnce, HashTable_StringHashKeyInit, nullptr, nullptr))
+		return 0;
 
 	const BYTE* str = (const BYTE*)key;
 	const size_t len = strlen((const char*)key);
