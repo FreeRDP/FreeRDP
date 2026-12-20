@@ -74,8 +74,13 @@
 #include "client_cliprdr_file_win32.h"
 #endif
 
+#if defined(WITH_FUSE)
 #define NO_CLIP_DATA_ID (UINT64_C(1) << 32)
+#endif
+
+#if defined(WITH_FUSE) || defined(WITH_CLIPRDR_FILE_APPLE)
 #define WIN32_FILETIME_TO_UNIX_EPOCH INT64_C(11644473600)
+#endif
 
 #if defined(WITH_FUSE)
 typedef enum eFuseLowlevelOperationType
