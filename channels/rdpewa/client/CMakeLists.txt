@@ -20,8 +20,8 @@ set(${MODULE_PREFIX}_SRCS rdpewa_main.c rdpewa_main.h rdpewa_cbor.c rdpewa_cbor.
 set(${MODULE_PREFIX}_LIBS winpr freerdp ${LIBCBOR_LIBRARIES} ${LIBFIDO2_LIBRARIES})
 
 include_directories(..)
-include_directories(${LIBCBOR_INCLUDE_DIRS})
-include_directories(${LIBFIDO2_INCLUDE_DIRS})
+include_directories(SYSTEM ${LIBCBOR_INCLUDE_DIRS})
+include_directories(SYSTEM ${LIBFIDO2_INCLUDE_DIRS})
 
 add_channel_client_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} TRUE "DVCPluginEntry")
 
