@@ -290,7 +290,7 @@ static BOOL fastpath_recv_update_common(rdpUpdate* update, wStream* s)
 {
 	BOOL rc = FALSE;
 	UINT16 updateType = 0;
-	BOOL defaultReturn = 0;
+	BOOL defaultReturn = FALSE;
 
 	rdp_update_internal* up = update_cast(update);
 	if (!s)
