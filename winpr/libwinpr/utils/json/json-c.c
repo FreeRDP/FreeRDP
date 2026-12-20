@@ -99,7 +99,7 @@ WINPR_JSON* WINPR_JSON_GetObjectItemCaseSensitive(const WINPR_JSON* object, cons
 
 BOOL WINPR_JSON_HasObjectItem(const WINPR_JSON* object, const char* string)
 {
-	return json_object_object_get_ex((const json_object*)object, string, nullptr);
+	return json_object_object_get_ex((const json_object*)object, string, nullptr) != 0;
 }
 
 const char* WINPR_JSON_GetErrorPtr(void)
@@ -162,12 +162,12 @@ BOOL WINPR_JSON_IsTrue(const WINPR_JSON* item)
 
 BOOL WINPR_JSON_IsBool(const WINPR_JSON* item)
 {
-	return json_object_is_type((const json_object*)item, json_type_boolean);
+	return json_object_is_type((const json_object*)item, json_type_boolean) != 0;
 }
 
 BOOL WINPR_JSON_IsNull(const WINPR_JSON* item)
 {
-	return json_object_is_type((const json_object*)item, json_type_null);
+	return json_object_is_type((const json_object*)item, json_type_null) != 0;
 }
 
 BOOL WINPR_JSON_IsNumber(const WINPR_JSON* item)
@@ -178,17 +178,17 @@ BOOL WINPR_JSON_IsNumber(const WINPR_JSON* item)
 
 BOOL WINPR_JSON_IsString(const WINPR_JSON* item)
 {
-	return json_object_is_type((const json_object*)item, json_type_string);
+	return json_object_is_type((const json_object*)item, json_type_string) != 0;
 }
 
 BOOL WINPR_JSON_IsArray(const WINPR_JSON* item)
 {
-	return json_object_is_type((const json_object*)item, json_type_array);
+	return json_object_is_type((const json_object*)item, json_type_array) != 0;
 }
 
 BOOL WINPR_JSON_IsObject(const WINPR_JSON* item)
 {
-	return json_object_is_type((const json_object*)item, json_type_object);
+	return json_object_is_type((const json_object*)item, json_type_object) != 0;
 }
 
 WINPR_JSON* WINPR_JSON_CreateNull(void)
