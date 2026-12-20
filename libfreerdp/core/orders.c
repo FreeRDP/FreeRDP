@@ -425,7 +425,7 @@ static BOOL check_primary_order_supported(wLog* log, const rdpSettings* settings
                                           const char* orderName)
 {
 	const char* extendedMessage = nullptr;
-	BOOL condition = FALSE;
+	BYTE condition = 0;
 
 	switch (orderType)
 	{
@@ -522,7 +522,7 @@ static BOOL check_primary_order_supported(wLog* log, const rdpSettings* settings
 			break;
 	}
 
-	return check_order_activated(log, settings, orderName, condition, extendedMessage);
+	return check_order_activated(log, settings, orderName, condition != 0, extendedMessage);
 }
 
 WINPR_PRAGMA_DIAG_PUSH
