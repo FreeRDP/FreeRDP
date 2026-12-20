@@ -62,6 +62,7 @@
 
 #define FILETIME_TO_UNIX_OFFSET_S 11644473600UL
 
+#if !((defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE >= 199309L)) || defined(__EMSCRIPTEN__))
 #if defined(__MACH__) && defined(__APPLE__)
 
 #include <mach/mach_time.h>
@@ -83,6 +84,7 @@ static UINT64 mac_get_time_ns(void)
 	return scaleHighPrecision(t, timebase.numer, timebase.denom);
 }
 
+#endif
 #endif
 
 /**
