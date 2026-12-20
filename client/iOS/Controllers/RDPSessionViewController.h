@@ -16,6 +16,8 @@
 #import "AdvancedKeyboardView.h"
 #import "RDPKeyboardToolbarView.h"
 
+@class RDPSessionToolbar;
+
 @interface RDPSessionViewController
     : UIViewController <RDPSessionDelegate, AdvancedKeyboardDelegate, RDPKeyboardDelegate,
                         UIScrollViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate,
@@ -28,7 +30,7 @@
 	IBOutlet RDPSessionView *_session_view;
 
 	// rdp session toolbar
-	IBOutlet UIToolbar *_session_toolbar;
+	RDPSessionToolbar *_session_toolbar;
 	BOOL _session_toolbar_visible;
 
 	// dummy text field used to display the keyboard
