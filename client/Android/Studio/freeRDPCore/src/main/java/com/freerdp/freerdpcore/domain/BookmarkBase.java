@@ -10,7 +10,6 @@
 
 package com.freerdp.freerdpcore.domain;
 
-import android.content.SharedPreferences;
 import android.os.Parcel;
 import android.os.Parcelable;
 
@@ -306,126 +305,125 @@ public class BookmarkBase implements Parcelable, Cloneable
 		ParcelCompat.writeBoolean(out, directConnect);
 	}
 
-	// write to shared preferences
-	public void writeToSharedPreferences(@NonNull SharedPreferences sharedPrefs)
+	// Populate the in-memory bookmark editor.
+	public void writeToEditStore(@NonNull BookmarkEditStore store)
 	{
 		Locale locale = Locale.ENGLISH;
 
-		SharedPreferences.Editor editor = sharedPrefs.edit();
-		editor.clear();
-		editor.putString(keyLabel, label);
-		editor.putString(keyUsername, username);
-		editor.putString(keyPassword, password);
-		editor.putString(keyDomain, domain);
+		store.clear();
+		store.putString(keyLabel, label);
+		store.putString(keyUsername, username);
+		store.putString(keyPassword, password);
+		store.putString(keyDomain, domain);
 
-		editor.putInt(keyColors, screenSettings.getColors());
-		editor.putString(keyResolution, screenSettings.getResolutionString().toLowerCase(locale));
-		editor.putInt(keyWidth, screenSettings.getWidth());
-		editor.putInt(keyHeight, screenSettings.getHeight());
-		editor.putString(keyScaleMode, screenSettings.getScaleMode());
-		editor.putInt(keyScaleDesktop, screenSettings.getScaleDesktop());
-		editor.putInt(keyScaleDevice, screenSettings.getScaleDevice());
+		store.putInt(keyColors, screenSettings.getColors());
+		store.putString(keyResolution, screenSettings.getResolutionString().toLowerCase(locale));
+		store.putInt(keyWidth, screenSettings.getWidth());
+		store.putInt(keyHeight, screenSettings.getHeight());
+		store.putString(keyScaleMode, screenSettings.getScaleMode());
+		store.putInt(keyScaleDesktop, screenSettings.getScaleDesktop());
+		store.putInt(keyScaleDevice, screenSettings.getScaleDevice());
 
-		editor.putBoolean(keyRFX, performanceFlags.getRemoteFX());
-		editor.putBoolean(keyGFX, performanceFlags.getGfx());
-		editor.putBoolean(keyH264, performanceFlags.getH264());
-		editor.putBoolean(keyFlagWallpaper, performanceFlags.getWallpaper());
-		editor.putBoolean(keyFlagFonts, performanceFlags.getFontSmoothing());
-		editor.putBoolean(keyFlagComposition, performanceFlags.getDesktopComposition());
-		editor.putBoolean(keyFlagWindowDrag, performanceFlags.getFullWindowDrag());
-		editor.putBoolean(keyFlagMenuAnim, performanceFlags.getMenuAnimations());
-		editor.putBoolean(keyFlagTheming, performanceFlags.getTheming());
+		store.putBoolean(keyRFX, performanceFlags.getRemoteFX());
+		store.putBoolean(keyGFX, performanceFlags.getGfx());
+		store.putBoolean(keyH264, performanceFlags.getH264());
+		store.putBoolean(keyFlagWallpaper, performanceFlags.getWallpaper());
+		store.putBoolean(keyFlagFonts, performanceFlags.getFontSmoothing());
+		store.putBoolean(keyFlagComposition, performanceFlags.getDesktopComposition());
+		store.putBoolean(keyFlagWindowDrag, performanceFlags.getFullWindowDrag());
+		store.putBoolean(keyFlagMenuAnim, performanceFlags.getMenuAnimations());
+		store.putBoolean(keyFlagTheming, performanceFlags.getTheming());
 
-		editor.putInt(keyTlsSecLevel, advancedSettings.tlsSecLevel);
-		editor.putInt(keyTlsMinLevel, advancedSettings.tlsMinLevel);
+		store.putInt(keyTlsSecLevel, advancedSettings.tlsSecLevel);
+		store.putInt(keyTlsMinLevel, advancedSettings.tlsMinLevel);
 
-		editor.putString(keyLoadBalanceInfo, advancedSettings.getLoadBalanceInfo());
-		editor.putBoolean(keyRedirectSDCard, advancedSettings.getRedirectSDCard());
-		editor.putInt(keySound, advancedSettings.getRedirectSound());
-		editor.putBoolean(keyMicrophone, advancedSettings.getRedirectMicrophone());
-		editor.putBoolean(keyCamera, advancedSettings.getRedirectCamera());
-		editor.putBoolean(keyPrinter, advancedSettings.getRedirectPrinter());
-		editor.putBoolean(keyClipboard, advancedSettings.getRedirectClipboard());
-		editor.putInt(keySecurity, advancedSettings.getSecurity());
-		editor.putString(keyRemoteApp, advancedSettings.getRemoteProgram());
-		editor.putString(keyAlternateShell, advancedSettings.getAlternateShell());
-		editor.putString(keyWorkDir, advancedSettings.getWorkDir());
-		editor.putBoolean(keyConsoleMode, advancedSettings.getConsoleMode());
-		editor.putBoolean(keyVmConnectMode, advancedSettings.getVmConnectMode());
-		editor.putString(keyVmConnectGuid, advancedSettings.getVmConnectGuid());
+		store.putString(keyLoadBalanceInfo, advancedSettings.getLoadBalanceInfo());
+		store.putBoolean(keyRedirectSDCard, advancedSettings.getRedirectSDCard());
+		store.putInt(keySound, advancedSettings.getRedirectSound());
+		store.putBoolean(keyMicrophone, advancedSettings.getRedirectMicrophone());
+		store.putBoolean(keyCamera, advancedSettings.getRedirectCamera());
+		store.putBoolean(keyPrinter, advancedSettings.getRedirectPrinter());
+		store.putBoolean(keyClipboard, advancedSettings.getRedirectClipboard());
+		store.putInt(keySecurity, advancedSettings.getSecurity());
+		store.putString(keyRemoteApp, advancedSettings.getRemoteProgram());
+		store.putString(keyAlternateShell, advancedSettings.getAlternateShell());
+		store.putString(keyWorkDir, advancedSettings.getWorkDir());
+		store.putBoolean(keyConsoleMode, advancedSettings.getConsoleMode());
+		store.putBoolean(keyVmConnectMode, advancedSettings.getVmConnectMode());
+		store.putString(keyVmConnectGuid, advancedSettings.getVmConnectGuid());
 
-		editor.putBoolean(keyAsyncChannel, debugSettings.getAsyncChannel());
-		editor.putBoolean(keyAsyncUpdate, debugSettings.getAsyncUpdate());
-		editor.putString(keyDebugLevel, debugSettings.getDebugLevel());
+		store.putBoolean(keyAsyncChannel, debugSettings.getAsyncChannel());
+		store.putBoolean(keyAsyncUpdate, debugSettings.getAsyncUpdate());
+		store.putString(keyDebugLevel, debugSettings.getDebugLevel());
 
-		editor.putString(keyHostname, hostname);
-		editor.putInt(keyPort, port);
-		editor.putBoolean(keyGatewayEnabled, enableGatewaySettings);
-		editor.putString(keyGatewayHostname, gatewaySettings.getHostname());
-		editor.putInt(keyGatewayPort, gatewaySettings.getPort());
-		editor.putString(keyGatewyUser, gatewaySettings.getUsername());
-		editor.putString(keyGatewayPassword, gatewaySettings.getPassword());
-		editor.putString(keyGatewayDomain, gatewaySettings.getDomain());
+		store.putString(keyHostname, hostname);
+		store.putInt(keyPort, port);
+		store.putBoolean(keyGatewayEnabled, enableGatewaySettings);
+		store.putString(keyGatewayHostname, gatewaySettings.getHostname());
+		store.putInt(keyGatewayPort, gatewaySettings.getPort());
+		store.putString(keyGatewyUser, gatewaySettings.getUsername());
+		store.putString(keyGatewayPassword, gatewaySettings.getPassword());
+		store.putString(keyGatewayDomain, gatewaySettings.getDomain());
 
-		editor.apply();
+		store.markClean();
 	}
 
-	// read from shared preferences
-	public void readFromSharedPreferences(@NonNull SharedPreferences sharedPrefs)
+	// Read the edited bookmark from its in-memory draft.
+	public void readFromEditStore(@NonNull BookmarkEditStore store)
 	{
-		label = sharedPrefs.getString(keyLabel, "");
-		username = sharedPrefs.getString(keyUsername, "");
-		password = sharedPrefs.getString(keyPassword, "");
-		domain = sharedPrefs.getString(keyDomain, "");
+		label = store.getString(keyLabel, "");
+		username = store.getString(keyUsername, "");
+		password = store.getString(keyPassword, "");
+		domain = store.getString(keyDomain, "");
 
-		screenSettings.setColors(sharedPrefs.getInt(keyColors, 32));
-		screenSettings.setResolution(sharedPrefs.getString(keyResolution, "automatic"),
-		                             sharedPrefs.getInt(keyWidth, 800),
-		                             sharedPrefs.getInt(keyHeight, 600));
-		screenSettings.setScale(sharedPrefs.getString(keyScaleMode, "100"),
-		                        sharedPrefs.getInt(keyScaleDesktop, 100),
-		                        sharedPrefs.getInt(keyScaleDevice, 100));
+		screenSettings.setColors(store.getInt(keyColors, 32));
+		screenSettings.setResolution(store.getString(keyResolution, "automatic"),
+		                             store.getInt(keyWidth, 800),
+		                             store.getInt(keyHeight, 600));
+		screenSettings.setScale(store.getString(keyScaleMode, "100"),
+		                        store.getInt(keyScaleDesktop, 100),
+		                        store.getInt(keyScaleDevice, 100));
 
-		performanceFlags.setRemoteFX(sharedPrefs.getBoolean(keyRFX, false));
-		performanceFlags.setGfx(sharedPrefs.getBoolean(keyGFX, true));
-		performanceFlags.setH264(sharedPrefs.getBoolean(keyH264, true));
-		performanceFlags.setWallpaper(sharedPrefs.getBoolean(keyFlagWallpaper, false));
-		performanceFlags.setFontSmoothing(sharedPrefs.getBoolean(keyFlagFonts, false));
-		performanceFlags.setDesktopComposition(sharedPrefs.getBoolean(keyFlagComposition, false));
-		performanceFlags.setFullWindowDrag(sharedPrefs.getBoolean(keyFlagWindowDrag, false));
-		performanceFlags.setMenuAnimations(sharedPrefs.getBoolean(keyFlagMenuAnim, false));
-		performanceFlags.setTheming(sharedPrefs.getBoolean(keyFlagTheming, false));
+		performanceFlags.setRemoteFX(store.getBoolean(keyRFX, false));
+		performanceFlags.setGfx(store.getBoolean(keyGFX, true));
+		performanceFlags.setH264(store.getBoolean(keyH264, true));
+		performanceFlags.setWallpaper(store.getBoolean(keyFlagWallpaper, false));
+		performanceFlags.setFontSmoothing(store.getBoolean(keyFlagFonts, false));
+		performanceFlags.setDesktopComposition(store.getBoolean(keyFlagComposition, false));
+		performanceFlags.setFullWindowDrag(store.getBoolean(keyFlagWindowDrag, false));
+		performanceFlags.setMenuAnimations(store.getBoolean(keyFlagMenuAnim, false));
+		performanceFlags.setTheming(store.getBoolean(keyFlagTheming, false));
 
-		advancedSettings.setTlsSecLevel(sharedPrefs.getInt(keyTlsSecLevel, -1));
-		advancedSettings.setTlsMinLevel(sharedPrefs.getInt(keyTlsMinLevel, -1));
+		advancedSettings.setTlsSecLevel(store.getInt(keyTlsSecLevel, -1));
+		advancedSettings.setTlsMinLevel(store.getInt(keyTlsMinLevel, -1));
 
-		advancedSettings.setLoadBalanceInfo(sharedPrefs.getString(keyLoadBalanceInfo, ""));
-		advancedSettings.setRedirectSDCard(sharedPrefs.getBoolean(keyRedirectSDCard, false));
-		advancedSettings.setRedirectSound(sharedPrefs.getInt(keySound, 0));
-		advancedSettings.setRedirectMicrophone(sharedPrefs.getBoolean(keyMicrophone, false));
-		advancedSettings.setRedirectCamera(sharedPrefs.getBoolean(keyCamera, false));
-		advancedSettings.setRedirectPrinter(sharedPrefs.getBoolean(keyPrinter, false));
-		advancedSettings.setRedirectClipboard(sharedPrefs.getBoolean(keyClipboard, true));
-		advancedSettings.setSecurity(sharedPrefs.getInt(keySecurity, 0));
-		advancedSettings.setRemoteProgram(sharedPrefs.getString(keyRemoteApp, ""));
-		advancedSettings.setAlternateShell(sharedPrefs.getString(keyAlternateShell, ""));
-		advancedSettings.setWorkDir(sharedPrefs.getString(keyWorkDir, ""));
-		advancedSettings.setConsoleMode(sharedPrefs.getBoolean(keyConsoleMode, false));
-		advancedSettings.setVmConnectMode(sharedPrefs.getBoolean(keyVmConnectMode, false));
-		advancedSettings.setVmConnectGuid(sharedPrefs.getString(keyVmConnectGuid, ""));
+		advancedSettings.setLoadBalanceInfo(store.getString(keyLoadBalanceInfo, ""));
+		advancedSettings.setRedirectSDCard(store.getBoolean(keyRedirectSDCard, false));
+		advancedSettings.setRedirectSound(store.getInt(keySound, 0));
+		advancedSettings.setRedirectMicrophone(store.getBoolean(keyMicrophone, false));
+		advancedSettings.setRedirectCamera(store.getBoolean(keyCamera, false));
+		advancedSettings.setRedirectPrinter(store.getBoolean(keyPrinter, false));
+		advancedSettings.setRedirectClipboard(store.getBoolean(keyClipboard, true));
+		advancedSettings.setSecurity(store.getInt(keySecurity, 0));
+		advancedSettings.setRemoteProgram(store.getString(keyRemoteApp, ""));
+		advancedSettings.setAlternateShell(store.getString(keyAlternateShell, ""));
+		advancedSettings.setWorkDir(store.getString(keyWorkDir, ""));
+		advancedSettings.setConsoleMode(store.getBoolean(keyConsoleMode, false));
+		advancedSettings.setVmConnectMode(store.getBoolean(keyVmConnectMode, false));
+		advancedSettings.setVmConnectGuid(store.getString(keyVmConnectGuid, ""));
 
-		debugSettings.setAsyncChannel(sharedPrefs.getBoolean(keyAsyncChannel, true));
-		debugSettings.setAsyncUpdate(sharedPrefs.getBoolean(keyAsyncUpdate, true));
-		debugSettings.setDebugLevel(sharedPrefs.getString(keyDebugLevel, "INFO"));
+		debugSettings.setAsyncChannel(store.getBoolean(keyAsyncChannel, true));
+		debugSettings.setAsyncUpdate(store.getBoolean(keyAsyncUpdate, true));
+		debugSettings.setDebugLevel(store.getString(keyDebugLevel, "INFO"));
 
-		hostname = sharedPrefs.getString(keyHostname, "");
-		port = sharedPrefs.getInt(keyPort, 3389);
-		enableGatewaySettings = sharedPrefs.getBoolean(keyGatewayEnabled, false);
-		gatewaySettings.setHostname(sharedPrefs.getString(keyGatewayHostname, ""));
-		gatewaySettings.setPort(sharedPrefs.getInt(keyGatewayPort, 443));
-		gatewaySettings.setUsername(sharedPrefs.getString(keyGatewyUser, ""));
-		gatewaySettings.setPassword(sharedPrefs.getString(keyGatewayPassword, ""));
-		gatewaySettings.setDomain(sharedPrefs.getString(keyGatewayDomain, ""));
+		hostname = store.getString(keyHostname, "");
+		port = store.getInt(keyPort, 3389);
+		enableGatewaySettings = store.getBoolean(keyGatewayEnabled, false);
+		gatewaySettings.setHostname(store.getString(keyGatewayHostname, ""));
+		gatewaySettings.setPort(store.getInt(keyGatewayPort, 443));
+		gatewaySettings.setUsername(store.getString(keyGatewyUser, ""));
+		gatewaySettings.setPassword(store.getString(keyGatewayPassword, ""));
+		gatewaySettings.setDomain(store.getString(keyGatewayDomain, ""));
 	}
 
 	@Override public Object clone() throws CloneNotSupportedException
