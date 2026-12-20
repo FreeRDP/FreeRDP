@@ -796,6 +796,8 @@ void SdlContext::sdl_client_cleanup(int exit_code, const std::string& error_msg)
 			case sdl::error::DISCONNECT:
 			case sdl::error::LOGOFF:
 			case sdl::error::DISCONNECT_BY_USER:
+			case sdl::error::SERVER_SHUTDOWN:
+			case sdl::error::SERVER_REBOOT:
 			case sdl::error::CONNECT_CANCELLED:
 				break;
 			default:

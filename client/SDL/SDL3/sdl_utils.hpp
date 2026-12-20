@@ -149,6 +149,8 @@ namespace sdl::error
 		USER_PRIVILEGES = 9,
 		FRESH_CREDENTIALS_REQUIRED = 10,
 		DISCONNECT_BY_USER = 11,
+		SERVER_SHUTDOWN = 12,
+		SERVER_REBOOT = 13,
 
 		/* section 16-31: license error set */
 		LICENSE_INTERNAL = 16,

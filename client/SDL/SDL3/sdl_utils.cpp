@@ -603,6 +603,13 @@ namespace sdl::error
 		ENTRY(ERRINFO_SERVER_FRESH_CREDENTIALS_REQUIRED, FRESH_CREDENTIALS_REQUIRED),
 		ENTRY(ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER, DISCONNECT_BY_USER),
 		ENTRY(ERRINFO_LOGOFF_BY_USER, DISCONNECT_BY_USER), ENTRY(FREERDP_ERROR_NONE, UNKNOWN),
+		/* Server shutting down / rebooting ends the session on purpose ([MS-RDPBCGR]
+		 * 2.2.5.1.1); exit silently like a logoff instead of a CONN_FAILED dialog.
+		 * Keep shutdown and reboot distinct exit codes so a supervising wrapper
+		 * (e.g. winvm) can tell a final shutdown from a reboot it should follow
+		 * by waiting for the RDP listener to return and reconnecting. */
+		ENTRY(ERRINFO_SERVER_SHUTDOWN, SERVER_SHUTDOWN),
+		ENTRY(ERRINFO_SERVER_REBOOT, SERVER_REBOOT),
 
 		/* section 16-31: license error set */
 		ENTRY(ERRINFO_LICENSE_INTERNAL, LICENSE_INTERNAL),
