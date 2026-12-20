@@ -2358,8 +2358,6 @@ fail:
 WINPR_ATTR_NODISCARD
 static int rts_recv_OUT_R1_A2_pdu(rdpRpc* rpc, wStream* buffer)
 {
-	int status = 0;
-	UINT32 Destination = 0;
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(buffer);
 
@@ -2368,9 +2366,32 @@ static int rts_recv_OUT_R1_A2_pdu(rdpRpc* rpc, wStream* buffer)
 
 	WLog_DBG(TAG, "Receiving OUT R1/A2 RTS PDU");
 
+	UINT32 Command = 0;
+	int status = rts_destination_command_read(rpc, buffer, &Command);
+	if (status < 0)
+		return status;
+
+	if (Command != 0x000D)
+	{
+		WLog_ERR(TAG,
+		         "[MS-RPCH] 2.2.4.24 OUT_R1/A2 RTS PDU Destination{Command} expected 0x000D, got "
+		         "0x%08" PRIx32,
+		         Command);
+		return -1;
+	}
+	UINT32 Destination = 0;
 	status = rts_destination_command_read(rpc, buffer, &Destination);
 	if (status < 0)
 		return status;
+
+	if (Destination != FDClient)
+	{
+		WLog_ERR(TAG,
+		         "[MS-RPCH] 2.2.4.24 OUT_R1/A2 RTS PDU Destination{Destination} expected "
+		         "FDClient{0x0000}, got 0x%08" PRIx32,
+		         Destination);
+		return -1;
+	}
 
 	connection->NonDefaultOutChannel = rpc_out_channel_new(rpc, &connection->Cookie);
 
