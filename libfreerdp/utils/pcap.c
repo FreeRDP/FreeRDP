@@ -105,7 +105,6 @@ static BOOL pcap_read_record(rdpPcap* pcap, pcap_record* record)
 	return TRUE;
 }
 
-WINPR_ATTR_NODISCARD
 static BOOL pcap_write_record(rdpPcap* pcap, const pcap_record* record)
 {
 	WINPR_ASSERT(pcap);
