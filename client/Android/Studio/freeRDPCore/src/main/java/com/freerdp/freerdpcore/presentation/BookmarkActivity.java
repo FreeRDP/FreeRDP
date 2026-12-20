@@ -42,10 +42,9 @@ public class BookmarkActivity
 
 	@Override protected void onCreate(Bundle savedInstanceState)
 	{
-		// Do not restore fragments/dialogs from saved instance state: AndroidX
-		// EditTextPreference dialogs can contain the old password in their Bundles.
-		// The ViewModel preserves the draft across configuration changes instead.
-		super.onCreate(null);
+		// Restore fragments across configuration changes.
+		// Temporary bookmark settings are retained in the ViewModel.
+		super.onCreate(savedInstanceState);
 		setContentView(R.layout.activity_bookmark);
 
 		if (getSupportActionBar() != null)
@@ -90,19 +89,6 @@ public class BookmarkActivity
 					handleRootBackPress();
 			}
 		});
-	}
-
-	@Override protected void onSaveInstanceState(Bundle outState)
-	{
-		super.onSaveInstanceState(outState);
-		// A draft is intentionally RAM-only; do not hand preference dialog or
-		// view hierarchy state (which can include passwords) to Android.
-		outState.clear();
-	}
-
-	@Override protected void onRestoreInstanceState(Bundle savedInstanceState)
-	{
-		super.onRestoreInstanceState(new Bundle());
 	}
 
 	@Override public boolean onSupportNavigateUp()
@@ -196,7 +182,9 @@ public class BookmarkActivity
 	{
 		protected BookmarkEditStore getEditStore()
 		{
-			return ((BookmarkActivity)requireActivity()).viewModel.getEditStore();
+			return new ViewModelProvider(requireActivity())
+				.get(BookmarkViewModel.class)
+				.getEditStore();
 		}
 
 		protected void loadPreferences(int resource, String rootKey)
