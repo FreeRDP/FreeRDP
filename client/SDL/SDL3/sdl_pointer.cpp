@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 
+#include <utility>
 #include <algorithm>
 #include <cmath>
 
@@ -124,16 +125,10 @@ void sdl_Pointer_FreeCopy(rdpPointer* pointer)
 	return sdl_push_user_event(SDL_EVENT_USER_POINTER_SET, pointer);
 }
 
-bool sdl_Pointer_Set_Process(SdlContext* sdl)
+[[nodiscard]] static bool sdl_Pointer_Show(SdlContext* sdl, sdlPointer* ptr)
 {
-	WINPR_ASSERT(sdl);
-
-	std::unique_lock lock(sdl->lock());
 	auto context = sdl->context();
-	auto pointer = sdl->cursor();
-	auto ptr = reinterpret_cast<sdlPointer*>(pointer);
-	if (!ptr)
-		return true;
+	auto pointer = &ptr->pointer;
 
 	rdpGdi* gdi = context->gdi;
 	WINPR_ASSERT(gdi);
@@ -287,6 +282,33 @@ bool sdl_Pointer_Set_Process(SdlContext* sdl)
 		return false;
 	}
 	sdl->setHasCursor(true);
+	return true;
+}
+
+bool sdl_Pointer_Set_Process(SdlContext* sdl)
+{
+	WINPR_ASSERT(sdl);
+
+	std::unique_lock lock(sdl->lock());
+	auto ptr = reinterpret_cast<sdlPointer*>(sdl->cursor());
+	if (!ptr)
+		return true;
+
+	/* the cursor on the screen goes only when the new one is there: one that SDL refuses costs a
+	 * wrong picture of the pointer, not the session */
+	auto old = std::exchange(ptr->cursor, nullptr);
+	const bool shown = sdl_Pointer_Show(sdl, ptr);
+	if (!shown)
+	{
+		WLog_Print(sdl->getWLog(), WLOG_WARN, "the server's cursor is not shown: %s",
+		           SDL_GetError());
+		SDL_DestroyCursor(ptr->cursor);
+		ptr->cursor = nullptr;
+	}
+	if (ptr->cursor)
+		SDL_DestroyCursor(old);
+	else
+		ptr->cursor = old;
 	return true;
 }
 
