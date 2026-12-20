@@ -150,7 +150,8 @@ static BOOL wts_queue_receive_data(rdpPeerChannel* channel, const void* Buffer1,
 		return FALSE;
 	}
 
-	(void)InterlockedExchangeAdd(&channel->queuedBytes, cost);
+	const LONG old = InterlockedExchangeAdd(&channel->queuedBytes, cost);
+	(void)old;
 	return TRUE;
 }
 
@@ -1534,8 +1535,11 @@ static void peer_channel_queue_free_message(void* obj)
 	rdpPeerChannel* channel = msg->wParam;
 	const wtsChannelMessage* messageCtx = msg->context;
 	if (channel && messageCtx)
-		(void)InterlockedExchangeAdd(&channel->queuedBytes,
-		                             -wts_queue_receive_cost(messageCtx->length));
+	{
+		const LONG cost = -1l * wts_queue_receive_cost(messageCtx->length);
+		const LONG old = InterlockedExchangeAdd(&channel->queuedBytes, cost);
+		(void)old;
+	}
 
 	free(msg->context);
 	msg->context = nullptr;
