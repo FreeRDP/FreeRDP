@@ -292,7 +292,9 @@ static BOOL rail_ipc_on_event_int(rdpContext* context, void* userdata)
 			if (ipc && ipc->rail)
 			{
 				const UINT rc = ipc->rail->ClientExecute(ipc->rail, &exec);
-				(void)WINPR_JSON_AddUIntegerToObject(input, "ClientExecuteReturn", rc);
+				if (!WINPR_JSON_AddUIntegerToObject(input, "ClientExecuteReturn", rc))
+					WLog_Print(ipc->log, WLOG_WARN,
+					           "Failed to add 'ClientExecuteReturn' %" PRIu32 " to JSON", rc);
 				char* str = WINPR_JSON_PrintUnformatted(input);
 				if (rc != 0)
 					WLog_Print(ipc->log, WLOG_WARN, "Failed to execute %s", str);
