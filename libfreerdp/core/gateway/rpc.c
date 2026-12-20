@@ -806,23 +806,21 @@ static int rpc_out_channel_connect(RpcOutChannel* outChannel, UINT32 timeout)
 	return 1;
 }
 
-int rpc_out_channel_replacement_connect(RpcOutChannel* outChannel, uint32_t timeout)
+BOOL rpc_out_channel_replacement_connect(RpcOutChannel* outChannel, uint32_t timeout)
 {
-	rdpContext* context = nullptr;
-
 	if (!outChannel || !outChannel->common.client || !outChannel->common.client->context)
-		return -1;
+		return FALSE;
 
-	context = outChannel->common.client->context;
+	rdpContext* context = outChannel->common.client->context;
 
 	/* Connect OUT Channel */
 
 	if (!rpc_channel_tls_connect(&outChannel->common, timeout))
-		return -1;
+		return FALSE;
 
 	rpc_out_channel_transition_to_state(outChannel, CLIENT_OUT_CHANNEL_STATE_CONNECTED);
 
-	if (!rpc_ncacn_http_auth_init(context, (RpcChannel*)outChannel))
+	if (!rpc_ncacn_http_auth_init(context, &outChannel->common))
 		return FALSE;
 
 	/* Send OUT Channel Request */
@@ -834,8 +832,7 @@ int rpc_out_channel_replacement_connect(RpcOutChannel* outChannel, uint32_t time
 		return FALSE;
 	}
 
-	rpc_out_channel_transition_to_state(outChannel, CLIENT_OUT_CHANNEL_STATE_SECURITY);
-	return 1;
+	return rpc_out_channel_transition_to_state(outChannel, CLIENT_OUT_CHANNEL_STATE_SECURITY);
 }
 
 BOOL rpc_connect(rdpRpc* rpc, UINT32 timeout)

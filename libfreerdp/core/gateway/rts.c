@@ -67,7 +67,7 @@
  *
  */
 WINPR_ATTR_NODISCARD
-static int rts_destination_command_read(rdpRpc* rpc, wStream* buffer, UINT32* Destination);
+static BOOL rts_destination_command_read(rdpRpc* rpc, wStream* buffer, UINT32* Destination);
 
 WINPR_ATTR_NODISCARD
 static const char* rts_command_to_string(UINT32 cmd, char* buffer, size_t len)
@@ -1354,8 +1354,8 @@ static BOOL rts_receive_window_size_command_write(wStream* s, UINT32 ReceiveWind
 
 /* [MS-RPCH] 2.2.3.5.2 FlowControlAck */
 WINPR_ATTR_NODISCARD
-static int rts_flow_control_ack_command_read(rdpRpc* rpc, wStream* buffer, UINT32* BytesReceived,
-                                             UINT32* AvailableWindow, BYTE* ChannelCookie)
+static BOOL rts_flow_control_ack_command_read(rdpRpc* rpc, wStream* buffer, UINT32* BytesReceived,
+                                              UINT32* AvailableWindow, BYTE* ChannelCookie)
 {
 	UINT32 val = 0;
 	UINT32 Command = 0;
@@ -1363,8 +1363,8 @@ static int rts_flow_control_ack_command_read(rdpRpc* rpc, wStream* buffer, UINT3
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(buffer);
 
-	int rc = rts_destination_command_read(rpc, buffer, &Command);
-	if (rc < 0)
+	BOOL rc = rts_destination_command_read(rpc, buffer, &Command);
+	if (!rc)
 		return rc;
 
 	if (Command != RTS_CMD_FLOW_CONTROL_ACK)
@@ -1374,12 +1374,12 @@ static int rts_flow_control_ack_command_read(rdpRpc* rpc, wStream* buffer, UINT3
 		WLog_Print(rpc->log, WLOG_ERROR, "got command %s, expected %s",
 		           rts_command_to_string(Command, buffer1, sizeof(buffer1)),
 		           rts_command_to_string(RTS_CMD_FLOW_CONTROL_ACK, buffer2, sizeof(buffer2)));
-		return -1;
+		return FALSE;
 	}
 
 	/* Ack (24 bytes) */
 	if (!Stream_CheckAndLogRequiredLength(TAG, buffer, 24))
-		return -1;
+		return FALSE;
 
 	Stream_Read_UINT32(buffer, val);
 	if (BytesReceived)
@@ -1603,20 +1603,19 @@ static BOOL rts_association_group_id_command_write(wStream* s, const BYTE* Assoc
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_destination_command_read(WINPR_ATTR_UNUSED rdpRpc* rpc, wStream* buffer,
-                                        UINT32* Destination)
+static BOOL rts_destination_command_read(WINPR_ATTR_UNUSED rdpRpc* rpc, wStream* buffer,
+                                         UINT32* Destination)
 {
-	UINT32 val = 0;
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(buffer);
 
 	if (!Stream_CheckAndLogRequiredLength(TAG, buffer, 4))
-		return -1;
-	Stream_Read_UINT32(buffer, val);
+		return FALSE;
+	const UINT32 val = Stream_Get_UINT32(buffer);
 	if (Destination)
 		*Destination = val; /* Destination (4 bytes) */
 
-	return 4;
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
@@ -1703,7 +1702,7 @@ BOOL rts_send_CONN_A1_pdu(rdpRpc* rpc)
 	buffer = Stream_New(nullptr, header.header.frag_length);
 
 	if (!buffer)
-		return -1;
+		return FALSE;
 
 	if (!rts_write_pdu_header(buffer, &header)) /* RTS Header (20 bytes) */
 		goto fail;
@@ -1952,16 +1951,15 @@ fail:
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_recv_flow_control_ack_pdu(rdpRpc* rpc, wStream* buffer)
+static BOOL rts_recv_flow_control_ack_pdu(rdpRpc* rpc, wStream* buffer)
 {
-	int rc = 0;
 	UINT32 BytesReceived = 0;
 	UINT32 AvailableWindow = 0;
 	BYTE ChannelCookie[16] = WINPR_C_ARRAY_INIT;
 
-	rc = rts_flow_control_ack_command_read(rpc, buffer, &BytesReceived, &AvailableWindow,
-	                                       (BYTE*)&ChannelCookie);
-	if (rc < 0)
+	BOOL rc = rts_flow_control_ack_command_read(rpc, buffer, &BytesReceived, &AvailableWindow,
+	                                            (BYTE*)&ChannelCookie);
+	if (!rc)
 		return rc;
 	WLog_ERR(TAG,
 	         "Receiving FlowControlAck RTS PDU: BytesReceived: %" PRIu32
@@ -1973,11 +1971,11 @@ static int rts_recv_flow_control_ack_pdu(rdpRpc* rpc, wStream* buffer)
 
 	rpc->VirtualConnection->DefaultInChannel->SenderAvailableWindow =
 	    AvailableWindow - (rpc->VirtualConnection->DefaultInChannel->BytesSent - BytesReceived);
-	return 1;
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_recv_flow_control_ack_with_destination_pdu(rdpRpc* rpc, wStream* buffer)
+static BOOL rts_recv_flow_control_ack_with_destination_pdu(rdpRpc* rpc, wStream* buffer)
 {
 	UINT32 Command = 0;
 	UINT32 Destination = 0;
@@ -2001,8 +1999,8 @@ static int rts_recv_flow_control_ack_with_destination_pdu(rdpRpc* rpc, wStream* 
 	 *
 	 */
 
-	int rc = rts_destination_command_read(rpc, buffer, &Command);
-	if (rc < 0)
+	BOOL rc = rts_destination_command_read(rpc, buffer, &Command);
+	if (!rc)
 		return rc;
 
 	if (Command != RTS_CMD_DESTINATION)
@@ -2012,11 +2010,11 @@ static int rts_recv_flow_control_ack_with_destination_pdu(rdpRpc* rpc, wStream* 
 		WLog_Print(rpc->log, WLOG_ERROR, "got command %s, expected %s",
 		           rts_command_to_string(Command, buffer1, sizeof(buffer1)),
 		           rts_command_to_string(RTS_CMD_DESTINATION, buffer2, sizeof(buffer2)));
-		return -1;
+		return FALSE;
 	}
 
 	rc = rts_destination_command_read(rpc, buffer, &Destination);
-	if (rc < 0)
+	if (!rc)
 		return rc;
 
 	switch (Destination)
@@ -2034,12 +2032,12 @@ static int rts_recv_flow_control_ack_with_destination_pdu(rdpRpc* rpc, wStream* 
 			           "got destination %" PRIu32
 			           ", expected one of [FDClient[0]|FDInProxy[1]|FDServer[2]|FDOutProxy[3]",
 			           Destination);
-			return -1;
+			return FALSE;
 	}
 
 	rc = rts_flow_control_ack_command_read(rpc, buffer, &BytesReceived, &AvailableWindow,
 	                                       ChannelCookie);
-	if (rc < 0)
+	if (!rc)
 		return rc;
 
 	WLog_DBG(TAG,
@@ -2051,7 +2049,7 @@ static int rts_recv_flow_control_ack_with_destination_pdu(rdpRpc* rpc, wStream* 
 	WINPR_ASSERT(rpc->VirtualConnection->DefaultInChannel);
 	rpc->VirtualConnection->DefaultInChannel->SenderAvailableWindow =
 	    AvailableWindow - (rpc->VirtualConnection->DefaultInChannel->BytesSent - BytesReceived);
-	return 1;
+	return TRUE;
 }
 
 BOOL rts_recv_ping_pdu(rdpRpc* rpc, wStream* s)
@@ -2085,7 +2083,7 @@ fail:
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_send_ping_pdu(rdpRpc* rpc)
+static BOOL rts_send_ping_pdu(rdpRpc* rpc)
 {
 	BOOL status = FALSE;
 	wStream* buffer = nullptr;
@@ -2106,7 +2104,7 @@ static int rts_send_ping_pdu(rdpRpc* rpc)
 	if (BIO_wpending(bio) > 0)
 	{
 		WLog_DBG(TAG, "IN channel output pending, skipping Ping RTS PDU");
-		return 1;
+		return TRUE;
 	}
 
 	header.header.frag_length = 20;
@@ -2124,7 +2122,7 @@ static int rts_send_ping_pdu(rdpRpc* rpc)
 	status = rts_send_buffer(&inChannel->common, buffer, header.header.frag_length);
 fail:
 	Stream_Free(buffer, TRUE);
-	return (status) ? 1 : -1;
+	return status;
 }
 
 BOOL rts_command_length(UINT32 CommandType, wStream* s, size_t* length, BOOL silent)
@@ -2213,22 +2211,18 @@ BOOL rts_command_length(UINT32 CommandType, wStream* s, size_t* length, BOOL sil
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_send_OUT_R2_A7_pdu(rdpRpc* rpc)
+static BOOL rts_send_OUT_R2_A7_pdu(rdpRpc* rpc)
 {
 	BOOL status = FALSE;
-	wStream* buffer = nullptr;
 	rpcconn_rts_hdr_t header = rts_pdu_header_init();
-	BYTE* SuccessorChannelCookie = nullptr;
-	RpcInChannel* inChannel = nullptr;
-	RpcOutChannel* nextOutChannel = nullptr;
 
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(rpc->VirtualConnection);
 
-	inChannel = rpc->VirtualConnection->DefaultInChannel;
+	RpcInChannel* inChannel = rpc->VirtualConnection->DefaultInChannel;
 	WINPR_ASSERT(inChannel);
 
-	nextOutChannel = rpc->VirtualConnection->NonDefaultOutChannel;
+	RpcOutChannel* nextOutChannel = rpc->VirtualConnection->NonDefaultOutChannel;
 	WINPR_ASSERT(nextOutChannel);
 
 	header.header.frag_length = 56;
@@ -2237,11 +2231,11 @@ static int rts_send_OUT_R2_A7_pdu(rdpRpc* rpc)
 
 	WLog_DBG(TAG, "Sending OUT_R2/A7 RTS PDU");
 
-	SuccessorChannelCookie = (BYTE*)&(nextOutChannel->common.Cookie);
-	buffer = Stream_New(nullptr, header.header.frag_length);
+	BYTE* SuccessorChannelCookie = (BYTE*)&(nextOutChannel->common.Cookie);
+	wStream* buffer = Stream_New(nullptr, header.header.frag_length);
 
 	if (!buffer)
-		return -1;
+		return FALSE;
 
 	if (!rts_write_pdu_header(buffer, &header)) /* RTS Header (20 bytes) */
 		goto fail;
@@ -2255,21 +2249,19 @@ static int rts_send_OUT_R2_A7_pdu(rdpRpc* rpc)
 	status = rts_send_buffer(&inChannel->common, buffer, header.header.frag_length);
 fail:
 	Stream_Free(buffer, TRUE);
-	return (status) ? 1 : -1;
+	return status;
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_send_OUT_R2_C1_pdu(rdpRpc* rpc)
+static BOOL rts_send_OUT_R2_C1_pdu(rdpRpc* rpc)
 {
 	BOOL status = FALSE;
-	wStream* buffer = nullptr;
 	rpcconn_rts_hdr_t header = rts_pdu_header_init();
-	RpcOutChannel* nextOutChannel = nullptr;
 
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(rpc->VirtualConnection);
 
-	nextOutChannel = rpc->VirtualConnection->NonDefaultOutChannel;
+	RpcOutChannel* nextOutChannel = rpc->VirtualConnection->NonDefaultOutChannel;
 	WINPR_ASSERT(nextOutChannel);
 
 	header.header.frag_length = 24;
@@ -2277,10 +2269,10 @@ static int rts_send_OUT_R2_C1_pdu(rdpRpc* rpc)
 	header.NumberOfCommands = 1;
 
 	WLog_DBG(TAG, "Sending OUT_R2/C1 RTS PDU");
-	buffer = Stream_New(nullptr, header.header.frag_length);
+	wStream* buffer = Stream_New(nullptr, header.header.frag_length);
 
 	if (!buffer)
-		return -1;
+		return FALSE;
 
 	if (!rts_write_pdu_header(buffer, &header)) /* RTS Header (20 bytes) */
 		goto fail;
@@ -2290,7 +2282,7 @@ static int rts_send_OUT_R2_C1_pdu(rdpRpc* rpc)
 	status = rts_send_buffer(&nextOutChannel->common, buffer, header.header.frag_length);
 fail:
 	Stream_Free(buffer, TRUE);
-	return (status) ? 1 : -1;
+	return status;
 }
 
 BOOL rts_send_OUT_R1_A3_pdu(rdpRpc* rpc)
@@ -2330,7 +2322,7 @@ BOOL rts_send_OUT_R1_A3_pdu(rdpRpc* rpc)
 	buffer = Stream_New(nullptr, header.header.frag_length);
 
 	if (!buffer)
-		return -1;
+		return FALSE;
 
 	if (!rts_write_pdu_header(buffer, &header)) /* RTS Header (20 bytes) */
 		goto fail;
@@ -2356,10 +2348,8 @@ fail:
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_recv_OUT_R1_A2_pdu(rdpRpc* rpc, wStream* buffer)
+static BOOL rts_recv_OUT_R1_A2_pdu(rdpRpc* rpc, wStream* buffer)
 {
-	int status = 0;
-	UINT32 Destination = 0;
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(buffer);
 
@@ -2368,66 +2358,85 @@ static int rts_recv_OUT_R1_A2_pdu(rdpRpc* rpc, wStream* buffer)
 
 	WLog_DBG(TAG, "Receiving OUT R1/A2 RTS PDU");
 
-	status = rts_destination_command_read(rpc, buffer, &Destination);
-	if (status < 0)
+	UINT32 Command = 0;
+	BOOL status = rts_destination_command_read(rpc, buffer, &Command);
+	if (!status)
 		return status;
+
+	if (Command != 0x000D)
+	{
+		WLog_ERR(TAG,
+		         "[MS-RPCH] 2.2.4.24 OUT_R1/A2 RTS PDU Destination{Command} expected 0x000D, got "
+		         "0x%08" PRIx32,
+		         Command);
+		return FALSE;
+	}
+	UINT32 Destination = 0;
+	status = rts_destination_command_read(rpc, buffer, &Destination);
+	if (!status)
+		return status;
+
+	if (Destination != FDClient)
+	{
+		WLog_ERR(TAG,
+		         "[MS-RPCH] 2.2.4.24 OUT_R1/A2 RTS PDU Destination{Destination} expected "
+		         "FDClient{0x0000}, got 0x%08" PRIx32,
+		         Destination);
+		return FALSE;
+	}
 
 	connection->NonDefaultOutChannel = rpc_out_channel_new(rpc, &connection->Cookie);
 
 	if (!connection->NonDefaultOutChannel)
-		return -1;
+		return FALSE;
 
 	status = rpc_out_channel_replacement_connect(connection->NonDefaultOutChannel, 5000);
 
-	if (status < 0)
+	if (!status)
 	{
 		WLog_ERR(TAG, "rpc_out_channel_replacement_connect failure");
-		return -1;
+		return FALSE;
 	}
 
-	rpc_out_channel_transition_to_state(connection->DefaultOutChannel,
-	                                    CLIENT_OUT_CHANNEL_STATE_OPENED_A6W);
-	return 1;
+	return rpc_out_channel_transition_to_state(connection->DefaultOutChannel,
+	                                           CLIENT_OUT_CHANNEL_STATE_OPENED_A6W);
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_recv_OUT_R2_A6_pdu(rdpRpc* rpc, WINPR_ATTR_UNUSED wStream* buffer)
+static BOOL rts_recv_OUT_R2_A6_pdu(rdpRpc* rpc, WINPR_ATTR_UNUSED wStream* buffer)
 {
-	int status = 0;
-	RpcVirtualConnection* connection = nullptr;
-
 	WINPR_ASSERT(rpc);
 	WINPR_ASSERT(buffer);
 
-	connection = rpc->VirtualConnection;
+	RpcVirtualConnection* connection = rpc->VirtualConnection;
 	WINPR_ASSERT(connection);
 
 	WLog_DBG(TAG, "Receiving OUT R2/A6 RTS PDU");
-	status = rts_send_OUT_R2_C1_pdu(rpc);
+	BOOL status = rts_send_OUT_R2_C1_pdu(rpc);
 
-	if (status < 0)
+	if (!status)
 	{
 		WLog_ERR(TAG, "rts_send_OUT_R2_C1_pdu failure");
-		return -1;
+		return FALSE;
 	}
 
 	status = rts_send_OUT_R2_A7_pdu(rpc);
 
-	if (status < 0)
+	if (!status)
 	{
 		WLog_ERR(TAG, "rts_send_OUT_R2_A7_pdu failure");
-		return -1;
+		return FALSE;
 	}
 
-	rpc_out_channel_transition_to_state(connection->NonDefaultOutChannel,
-	                                    CLIENT_OUT_CHANNEL_STATE_OPENED_B3W);
-	rpc_out_channel_transition_to_state(connection->DefaultOutChannel,
-	                                    CLIENT_OUT_CHANNEL_STATE_OPENED_B3W);
-	return 1;
+	if (!rpc_out_channel_transition_to_state(connection->NonDefaultOutChannel,
+	                                         CLIENT_OUT_CHANNEL_STATE_OPENED_B3W))
+		return FALSE;
+	return rpc_out_channel_transition_to_state(connection->DefaultOutChannel,
+	                                           CLIENT_OUT_CHANNEL_STATE_OPENED_B3W);
 }
 
 WINPR_ATTR_NODISCARD
-static int rts_recv_OUT_R2_B3_pdu(rdpRpc* rpc, WINPR_ATTR_UNUSED wStream* buffer)
+static BOOL rts_recv_OUT_R2_B3_pdu(rdpRpc* rpc, WINPR_ATTR_UNUSED wStream* buffer)
 {
 	RpcVirtualConnection* connection = nullptr;
 
@@ -2438,9 +2447,8 @@ static int rts_recv_OUT_R2_B3_pdu(rdpRpc* rpc, WINPR_ATTR_UNUSED wStream* buffer
 	WINPR_ASSERT(connection);
 
 	WLog_DBG(TAG, "Receiving OUT R2/B3 RTS PDU");
-	rpc_out_channel_transition_to_state(connection->DefaultOutChannel,
-	                                    CLIENT_OUT_CHANNEL_STATE_RECYCLED);
-	return 1;
+	return rpc_out_channel_transition_to_state(connection->DefaultOutChannel,
+	                                           CLIENT_OUT_CHANNEL_STATE_RECYCLED);
 }
 
 BOOL rts_recv_out_of_sequence_pdu(rdpRpc* rpc, wStream* buffer, const rpcconn_hdr_t* header)
