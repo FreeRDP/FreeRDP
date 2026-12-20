@@ -10,39 +10,40 @@
 
 package com.freerdp.freerdpcore.presentation;
 
-import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.preference.EditTextPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceScreen;
 
 import com.freerdp.freerdpcore.R;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
+import com.freerdp.freerdpcore.domain.BookmarkEditStore;
 import com.freerdp.freerdpcore.services.LibFreeRDP;
 
 public class BookmarkActivity
     extends AppCompatActivity implements PreferenceFragmentCompat.OnPreferenceStartFragmentCallback
 {
 	public static final String PARAM_CONNECTION_REFERENCE = "conRef";
-	private static final String TAG = "BookmarkActivity";
-	private static final String PREFS_NAME = "TEMP";
 
 	private BookmarkViewModel viewModel;
 
-	private final SharedPreferences.OnSharedPreferenceChangeListener prefsListener =
-	    (prefs, key) -> viewModel.setSettingsChanged(true);
-
 	@Override protected void onCreate(Bundle savedInstanceState)
 	{
+		// Restore fragments across configuration changes.
+		// Temporary bookmark settings are retained in the ViewModel.
 		super.onCreate(savedInstanceState);
 		setContentView(R.layout.activity_bookmark);
 
@@ -67,7 +68,7 @@ public class BookmarkActivity
 		});
 
 		viewModel.getBookmarkLiveData().observe(this, bookmark -> {
-			// Once data is loaded and written to SharedPreferences, attach the fragment
+			// Attach the fragment only after the in-memory draft has been populated.
 			if (getSupportFragmentManager().findFragmentByTag("main") == null)
 			{
 				getSupportFragmentManager()
@@ -75,13 +76,9 @@ public class BookmarkActivity
 				    .replace(R.id.bookmark_fragment_container, new MainFragment(), "main")
 				    .commit();
 			}
-
-			getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-			    .registerOnSharedPreferenceChangeListener(prefsListener);
 		});
 
-		viewModel.loadBookmark(getIntent().getExtras(),
-		                       getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+		viewModel.loadBookmark(getIntent().getExtras());
 
 		getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
 			@Override public void handleOnBackPressed()
@@ -92,13 +89,6 @@ public class BookmarkActivity
 					handleRootBackPress();
 			}
 		});
-	}
-
-	@Override protected void onDestroy()
-	{
-		super.onDestroy();
-		getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-		    .unregisterOnSharedPreferenceChangeListener(prefsListener);
 	}
 
 	@Override public boolean onSupportNavigateUp()
@@ -118,7 +108,7 @@ public class BookmarkActivity
 	{
 		if (item.getItemId() == R.id.action_save)
 		{
-			SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+			BookmarkEditStore prefs = viewModel.getEditStore();
 			if (!verifySettings(prefs))
 			{
 				new AlertDialog.Builder(this)
@@ -130,7 +120,7 @@ public class BookmarkActivity
 			}
 			else
 			{
-				viewModel.saveBookmark(prefs);
+				viewModel.saveBookmark();
 			}
 			return true;
 		}
@@ -155,7 +145,7 @@ public class BookmarkActivity
 
 	private void handleRootBackPress()
 	{
-		SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+		BookmarkEditStore prefs = viewModel.getEditStore();
 		if (!verifySettings(prefs))
 		{
 			new AlertDialog.Builder(this)
@@ -170,7 +160,7 @@ public class BookmarkActivity
 			new AlertDialog.Builder(this)
 			    .setTitle(R.string.dlg_title_save_bookmark)
 			    .setMessage(R.string.dlg_save_bookmark)
-			    .setPositiveButton(R.string.yes, (d, w) -> { viewModel.saveBookmark(prefs); })
+			    .setPositiveButton(R.string.yes, (d, w) -> { viewModel.saveBookmark(); })
 			    .setNegativeButton(R.string.no, (d, w) -> finish())
 			    .show();
 		}
@@ -180,30 +170,64 @@ public class BookmarkActivity
 		}
 	}
 
-	private boolean verifySettings(SharedPreferences prefs)
+	private boolean verifySettings(BookmarkEditStore prefs)
 	{
 		return !prefs.getString("bookmark.label", "").isEmpty() &&
 		    !prefs.getString("bookmark.hostname", "").isEmpty() &&
 		    prefs.getInt("bookmark.port", -1) > 0;
 	}
 
+	/** All bookmark fragments share the same per-editor RAM store. */
+	public abstract static class EditorFragment extends PreferenceFragmentCompat
+	{
+		protected BookmarkEditStore getEditStore()
+		{
+			return new ViewModelProvider(requireActivity())
+			    .get(BookmarkViewModel.class)
+			    .getEditStore();
+		}
+
+		protected void loadPreferences(int resource, String rootKey)
+		{
+			// Set the data store before inflating any preferences, not afterwards.
+			getPreferenceManager().setPreferenceDataStore(getEditStore());
+			setPreferencesFromResource(resource, rootKey);
+		}
+
+		protected void configurePasswordPreference(String key)
+		{
+			EditTextPreference password = findPreference(key);
+			if (password != null)
+			{
+				password.setOnBindEditTextListener(editText -> {
+					editText.setInputType(InputType.TYPE_CLASS_TEXT |
+					                      InputType.TYPE_TEXT_VARIATION_PASSWORD);
+					editText.setSingleLine(true);
+					editText.setSaveEnabled(false);
+					editText.setFreezesText(false);
+					editText.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+					editText.setImeOptions(editText.getImeOptions() |
+					                       EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+				});
+			}
+		}
+	}
+
 	/** Root screen loaded by the activity on start-up. */
 
 	// -------------------------------------------------------------------------
 
-	public static class MainFragment extends PreferenceFragmentCompat
+	public static class MainFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.bookmark_settings, rootKey);
+			loadPreferences(R.xml.bookmark_settings, rootKey);
 
 			Preference credPref = findPreference("bookmark.credentials");
 			if (credPref != null)
 			{
 				credPref.setSummaryProvider(preference -> {
-					SharedPreferences sp = getPreferenceManager().getSharedPreferences();
+					BookmarkEditStore sp = getEditStore();
 					String username = sp.getString("bookmark.username", "<none>");
 					String domain = sp.getString("bookmark.domain", "");
 
@@ -221,7 +245,7 @@ public class BookmarkActivity
 			if (screenPref != null)
 			{
 				screenPref.setSummaryProvider(preference -> {
-					SharedPreferences sp = getPreferenceManager().getSharedPreferences();
+					BookmarkEditStore sp = getEditStore();
 					String res = sp.getString("bookmark.resolution", "800x600");
 					if ("automatic".equals(res))
 						res = getString(R.string.resolution_automatic);
@@ -238,19 +262,18 @@ public class BookmarkActivity
 
 	// -------------------------------------------------------------------------
 
-	public static class CredentialsFragment extends PreferenceFragmentCompat
+	public static class CredentialsFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.credentials_settings, rootKey);
+			loadPreferences(R.xml.credentials_settings, rootKey);
+			configurePasswordPreference("bookmark.password");
 
 			Preference passwordPref = findPreference("bookmark.password");
 			if (passwordPref != null)
 			{
 				passwordPref.setSummaryProvider(preference -> {
-					SharedPreferences sp = getPreferenceManager().getSharedPreferences();
+					BookmarkEditStore sp = getEditStore();
 					String pwd = sp.getString("bookmark.password", "");
 					return pwd.isEmpty() ? getString(R.string.settings_password_empty)
 					                     : getString(R.string.settings_password_present);
@@ -261,13 +284,11 @@ public class BookmarkActivity
 
 	// -------------------------------------------------------------------------
 
-	public static class ScreenFragment extends PreferenceFragmentCompat
+	public static class ScreenFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.screen_settings, rootKey);
+			loadPreferences(R.xml.screen_settings, rootKey);
 			applyInitialScreenState();
 			setIntSummaryProvider();
 		}
@@ -299,7 +320,7 @@ public class BookmarkActivity
 
 		private void applyInitialScreenState()
 		{
-			SharedPreferences prefs = getPreferenceManager().getSharedPreferences();
+			BookmarkEditStore prefs = getEditStore();
 			boolean custom = "custom".equalsIgnoreCase(prefs.getString("bookmark.resolution", ""));
 			setEnabled("bookmark.width", custom);
 			setEnabled("bookmark.height", custom);
@@ -322,7 +343,7 @@ public class BookmarkActivity
 			if (resPref != null)
 			{
 				resPref.setSummaryProvider(preference -> {
-					SharedPreferences sp = getPreferenceManager().getSharedPreferences();
+					BookmarkEditStore sp = getEditStore();
 					String res = sp.getString("bookmark.resolution", "800x600");
 					if ("automatic".equals(res))
 						return getString(R.string.resolution_automatic);
@@ -338,7 +359,7 @@ public class BookmarkActivity
 			if (scaleDesktopPref != null)
 			{
 				scaleDesktopPref.setSummaryProvider(preference -> {
-					SharedPreferences sp = getPreferenceManager().getSharedPreferences();
+					BookmarkEditStore sp = getEditStore();
 					return sp.getInt("bookmark.scale_desktop", 100) + "%";
 				});
 			}
@@ -347,13 +368,11 @@ public class BookmarkActivity
 
 	// -------------------------------------------------------------------------
 
-	public static class PerformanceFragment extends PreferenceFragmentCompat
+	public static class PerformanceFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.performance_flags, rootKey);
+			loadPreferences(R.xml.performance_flags, rootKey);
 			if (!LibFreeRDP.hasH264Support())
 			{
 				Preference p = findPreference(getString(R.string.preference_key_h264));
@@ -365,18 +384,16 @@ public class BookmarkActivity
 
 	// -------------------------------------------------------------------------
 
-	public static class AdvancedFragment extends PreferenceFragmentCompat
+	public static class AdvancedFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.advanced_settings, rootKey);
+			loadPreferences(R.xml.advanced_settings, rootKey);
 
 			if (!LibFreeRDP.hasCameraRedirectionSupport())
 				setEnabled("bookmark.redirect_camera", false);
 
-			SharedPreferences prefs = getPreferenceManager().getSharedPreferences();
+			BookmarkEditStore prefs = getEditStore();
 
 			// Apply initial enabled states based on saved checkbox values.
 			setEnabled("bookmark.gateway_settings",
@@ -436,25 +453,22 @@ public class BookmarkActivity
 
 	// -------------------------------------------------------------------------
 
-	public static class GatewayFragment extends PreferenceFragmentCompat
+	public static class GatewayFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.gateway_settings, rootKey);
+			loadPreferences(R.xml.gateway_settings, rootKey);
+			configurePasswordPreference("bookmark.gateway_password");
 		}
 	}
 
 	// -------------------------------------------------------------------------
 
-	public static class DebugFragment extends PreferenceFragmentCompat
+	public static class DebugFragment extends EditorFragment
 	{
 		@Override public void onCreatePreferences(Bundle savedInstanceState, String rootKey)
 		{
-			getPreferenceManager().setSharedPreferencesName(PREFS_NAME);
-			getPreferenceManager().setSharedPreferencesMode(MODE_PRIVATE);
-			setPreferencesFromResource(R.xml.debug_settings, rootKey);
+			loadPreferences(R.xml.debug_settings, rootKey);
 		}
 	}
 }
