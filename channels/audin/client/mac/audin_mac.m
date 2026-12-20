@@ -147,7 +147,7 @@ static UINT audin_mac_set_format(IAudinDevice *device, const AUDIO_FORMAT *forma
 
 	mac->FramesPerPacket = FramesPerPacket;
 	mac->format = *format;
-	WLog_INFO(TAG, "Audio Format %s [channels=%d, samples=%d, bits=%d]",
+	WLog_INFO(TAG, "Audio Format %s [channels=%" PRIu32 ", samples=%" PRIu32 ", bits=%" PRIu32 "]",
 	          audio_format_get_tag_string(format->wFormatTag), format->nChannels,
 	          format->nSamplesPerSec, format->wBitsPerSample);
 	mac->audioFormat.mBitsPerChannel = format->wBitsPerSample;
@@ -214,9 +214,9 @@ static UINT audin_mac_close(IAudinDevice *device)
 		if (devStat != 0)
 		{
 			errCode = GetLastError();
-			char errString[1024] = WINPR_C_ARRAY_INIT;
-			WLog_ERR(TAG, "AudioQueueStop failed with %s [%" PRIu32 "]",
-			         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+			const HRESULT herr = HRESULT_FROM_WIN32(errCode);
+			WLog_ERR(TAG, "AudioQueueStop failed with %s [%" PRIu32 "]", NtStatus2Tag(herr),
+			         errCode);
 		}
 
 		mac->isOpen = false;
@@ -229,9 +229,9 @@ static UINT audin_mac_close(IAudinDevice *device)
 		if (devStat != 0)
 		{
 			errCode = GetLastError();
-			char errString[1024] = WINPR_C_ARRAY_INIT;
-			WLog_ERR(TAG, "AudioQueueDispose failed with %s [%" PRIu32 "]",
-			         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+			const HRESULT herr = HRESULT_FROM_WIN32(errCode);
+			WLog_ERR(TAG, "AudioQueueDispose failed with %s [%" PRIu32 "]", NtStatus2Tag(herr),
+			         errCode);
 		}
 
 		mac->audioQueue = nullptr;
@@ -246,7 +246,6 @@ static UINT audin_mac_open(IAudinDevice *device, AudinReceive receive, void *use
 {
 	AudinMacDevice *mac = (AudinMacDevice *)device;
 	DWORD errCode;
-	char errString[1024];
 	OSStatus devStat;
 
 	if (!mac->isAuthorized)
@@ -260,8 +259,9 @@ static UINT audin_mac_open(IAudinDevice *device, AudinReceive receive, void *use
 	if (devStat != 0)
 	{
 		errCode = GetLastError();
-		WLog_ERR(TAG, "AudioQueueNewInput failed with %s [%" PRIu32 "]",
-		         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+		const HRESULT herr = HRESULT_FROM_WIN32(errCode);
+		WLog_ERR(TAG, "AudioQueueNewInput failed with %s [%" PRIu32 "]", NtStatus2Tag(herr),
+		         errCode);
 		goto err_out;
 	}
 
@@ -277,8 +277,9 @@ static UINT audin_mac_open(IAudinDevice *device, AudinReceive receive, void *use
 		if (devStat != 0)
 		{
 			errCode = GetLastError();
+			const HRESULT herr = HRESULT_FROM_WIN32(errCode);
 			WLog_ERR(TAG, "AudioQueueAllocateBuffer failed with %s [%" PRIu32 "]",
-			         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+			         NtStatus2Tag(herr), errCode);
 			goto err_out;
 		}
 
@@ -287,8 +288,9 @@ static UINT audin_mac_open(IAudinDevice *device, AudinReceive receive, void *use
 		if (devStat != 0)
 		{
 			errCode = GetLastError();
+			const HRESULT herr = HRESULT_FROM_WIN32(errCode);
 			WLog_ERR(TAG, "AudioQueueEnqueueBuffer failed with %s [%" PRIu32 "]",
-			         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+			         NtStatus2Tag(herr), errCode);
 			goto err_out;
 		}
 	}
@@ -298,8 +300,8 @@ static UINT audin_mac_open(IAudinDevice *device, AudinReceive receive, void *use
 	if (devStat != 0)
 	{
 		errCode = GetLastError();
-		WLog_ERR(TAG, "AudioQueueStart failed with %s [%" PRIu32 "]",
-		         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+		const HRESULT herr = HRESULT_FROM_WIN32(errCode);
+		WLog_ERR(TAG, "AudioQueueStart failed with %s [%" PRIu32 "]", NtStatus2Tag(herr), errCode);
 		goto err_out;
 	}
 
@@ -313,7 +315,6 @@ err_out:
 static UINT audin_mac_free(IAudinDevice *device)
 {
 	AudinMacDevice *mac = (AudinMacDevice *)device;
-	int error;
 
 	if (device == nullptr)
 		return ERROR_INVALID_PARAMETER;
@@ -327,7 +328,6 @@ static UINT audin_mac_free(IAudinDevice *device)
 static UINT audin_mac_parse_addin_args(AudinMacDevice *device, const ADDIN_ARGV *args)
 {
 	DWORD errCode;
-	char errString[1024];
 	int status;
 	char *str_num, *eptr;
 	DWORD flags;
@@ -365,12 +365,18 @@ static UINT audin_mac_parse_addin_args(AudinMacDevice *device, const ADDIN_ARGV 
 			if (!str_num)
 			{
 				errCode = GetLastError();
-				WLog_ERR(TAG, "_strdup failed with %s [%d]",
-				         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+				const HRESULT herr = HRESULT_FROM_WIN32(errCode);
+				WLog_ERR(TAG, "_strdup failed with %s [%u]", NtStatus2Tag(herr), errCode);
 				return CHANNEL_RC_NO_MEMORY;
 			}
 
-			mac->dev_unit = strtol(str_num, &eptr, 10);
+			const long unit = strtol(str_num, &eptr, 10);
+			if ((unit < INT_MIN) || (unit > INT_MAX) || (errno != 0))
+			{
+				free(str_num);
+				return ERROR_INVALID_PARAMETER;
+			}
+			mac->dev_unit = WINPR_ASSERTING_INT_CAST(int, unit);
 
 			if (mac->dev_unit < 0 || *eptr != '\0')
 				mac->dev_unit = -1;
@@ -386,18 +392,16 @@ static UINT audin_mac_parse_addin_args(AudinMacDevice *device, const ADDIN_ARGV 
 FREERDP_ENTRY_POINT(UINT VCAPITYPE mac_freerdp_audin_client_subsystem_entry(
     PFREERDP_AUDIN_DEVICE_ENTRY_POINTS pEntryPoints))
 {
-	DWORD errCode;
-	char errString[1024];
-	const ADDIN_ARGV *args;
-	AudinMacDevice *mac;
-	UINT error;
-	mac = (AudinMacDevice *)calloc(1, sizeof(AudinMacDevice));
+	DWORD errCode = 0;
+	const ADDIN_ARGV *args = nullptr;
+	UINT error = 0;
+	AudinMacDevice *mac = (AudinMacDevice *)calloc(1, sizeof(AudinMacDevice));
 
 	if (!mac)
 	{
 		errCode = GetLastError();
-		WLog_ERR(TAG, "calloc failed with %s [%" PRIu32 "]",
-		         winpr_strerror(errCode, errString, sizeof(errString)), errCode);
+		const HRESULT herr = HRESULT_FROM_WIN32(errCode);
+		WLog_ERR(TAG, "calloc failed with %s [%" PRIu32 "]", NtStatus2Tag(herr), errCode);
 		return CHANNEL_RC_NO_MEMORY;
 	}
 
