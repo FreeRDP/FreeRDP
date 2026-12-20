@@ -105,10 +105,8 @@ static inline pstatus_t sse_image_copy_bgrx32_bgrx32(BYTE* WINPR_RESTRICT pDstDa
 
 	const int64_t srcByte = 4;
 	const int64_t dstByte = 4;
-
-	const __m128i mask = _mm_setr_epi8((char)0xFF, (char)0xFF, (char)0xFF, 0x00, (char)0xFF,
-	                                   (char)0xFF, (char)0xFF, 0x00, (char)0xFF, (char)0xFF,
-	                                   (char)0xFF, 0x00, (char)0xFF, (char)0xFF, (char)0xFF, 0x00);
+	const __m128i mask = mm_set_epu8(0x00, 0xff, 0xff, 0xff, 0x00, 0xff, 0xff, 0xff, 0x00, 0xff,
+	                                 0xff, 0xff, 0x00, 0xff, 0xff, 0xff);
 	const UINT32 rem = nWidth % 4;
 	const int64_t width = nWidth - rem;
 	for (int64_t y = 0; y < nHeight; y++)

@@ -1174,7 +1174,7 @@ static BOOL pool_encode(YUV_CONTEXT* WINPR_RESTRICT context, PTP_WORK_CALLBACK c
 			}
 
 			current = &context->work_enc_params[waitCount];
-			r.top += y * context->heightStep;
+			r.top = WINPR_ASSERTING_INT_CAST(UINT16, r.top + y * context->heightStep);
 			/* Limit the slice to its own rows. Without this every slice converts everything from
 			 * its first row down to the bottom of the region, so the same rows are converted over
 			 * and over (about 34 times for a 1080p frame and 16 row slices). getSteps rounds to the

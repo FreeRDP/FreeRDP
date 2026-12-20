@@ -56,12 +56,20 @@ extern "C"
 	 * @return The initialized context
 	 * @since version 3.24.0
 	 */
+#if defined(_MSC_VER) && defined(__cplusplus)
+#pragma warning(push)
+/* returning a struct from an extern "C" function, harmless for a static inline helper */
+#pragma warning(disable : 4190)
+#endif
 	WINPR_ATTR_NODISCARD
 	static inline wStream Stream_Init(void)
 	{
 		const wStream empty = { nullptr, nullptr, 0, 0, 0, nullptr, FALSE, FALSE };
 		return empty;
 	}
+#if defined(_MSC_VER) && defined(__cplusplus)
+#pragma warning(pop)
+#endif
 
 	WINPR_ATTR_NODISCARD static inline size_t Stream_Capacity(const wStream* _s);
 

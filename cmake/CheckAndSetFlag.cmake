@@ -2,8 +2,15 @@ include(CheckCCompilerFlag)
 include(CheckCXXCompilerFlag)
 
 macro(RemoveFlag FLAG)
-  string(REPLACE "${FLAG}" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
-  string(REPLACE "${FLAG}" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  # Only touch the flags of enabled languages: setting CMAKE_<LANG>_FLAGS before the language
+  # is enabled creates a variable that hides the compiler defaults (e.g. MSVC /EHsc for C++)
+  get_property(languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+  if("C" IN_LIST languages)
+    string(REPLACE "${FLAG}" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
+  endif()
+  if("CXX" IN_LIST languages)
+    string(REPLACE "${FLAG}" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  endif()
 endmacro()
 
 macro(CheckAndSetFlag FLAG)

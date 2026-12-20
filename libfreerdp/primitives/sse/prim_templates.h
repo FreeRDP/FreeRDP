@@ -37,6 +37,14 @@
  * So don't save it as an intermediate value.
  */
 
+/* log2(sizeof(_type_)) + 1, a constant expression instead of an if chain on sizeof */
+#define SSE3_TYPE_SHIFTS(_type_) \
+	((sizeof(_type_) == 1)   ? 1 \
+	 : (sizeof(_type_) == 2) ? 2 \
+	 : (sizeof(_type_) == 4) ? 3 \
+	 : (sizeof(_type_) == 8) ? 4 \
+	                         : 0)
+
 /* ----------------------------------------------------------------------------
  * SCD = Source, Constant, Destination
  */
@@ -53,14 +61,7 @@
 			return PRIMITIVES_SUCCESS;                                           \
 		if (val >= 16)                                                           \
 			return -1;                                                           \
-		if (sizeof(_type_) == 1)                                                 \
-			shifts = 1;                                                          \
-		else if (sizeof(_type_) == 2)                                            \
-			shifts = 2;                                                          \
-		else if (sizeof(_type_) == 4)                                            \
-			shifts = 3;                                                          \
-		else if (sizeof(_type_) == 8)                                            \
-			shifts = 4;                                                          \
+		shifts = SSE3_TYPE_SHIFTS(_type_);                                       \
 		/* Use 8 128-bit SSE registers. */                                       \
 		size_t count = len >> (8 - shifts);                                      \
 		len -= count << (8 - shifts);                                            \
@@ -142,14 +143,7 @@
 		const _type_* sptr = pSrc;                                         \
 		_type_* dptr = pDst;                                               \
 		__m128i xmm0;                                                      \
-		if (sizeof(_type_) == 1)                                           \
-			shifts = 1;                                                    \
-		else if (sizeof(_type_) == 2)                                      \
-			shifts = 2;                                                    \
-		else if (sizeof(_type_) == 4)                                      \
-			shifts = 3;                                                    \
-		else if (sizeof(_type_) == 8)                                      \
-			shifts = 4;                                                    \
+		shifts = SSE3_TYPE_SHIFTS(_type_);                                 \
 		/* Use 4 128-bit SSE registers. */                                 \
 		size_t count = len >> (7 - shifts);                                \
 		len -= count << (7 - shifts);                                      \
@@ -211,14 +205,7 @@
 		const _type_* sptr2 = pSrc2;                                                         \
 		_type_* dptr = pDst;                                                                 \
 		size_t count;                                                                        \
-		if (sizeof(_type_) == 1)                                                             \
-			shifts = 1;                                                                      \
-		else if (sizeof(_type_) == 2)                                                        \
-			shifts = 2;                                                                      \
-		else if (sizeof(_type_) == 4)                                                        \
-			shifts = 3;                                                                      \
-		else if (sizeof(_type_) == 8)                                                        \
-			shifts = 4;                                                                      \
+		shifts = SSE3_TYPE_SHIFTS(_type_);                                                   \
 		/* Use 4 128-bit SSE registers. */                                                   \
 		count = len >> (7 - shifts);                                                         \
 		len -= count << (7 - shifts);                                                        \

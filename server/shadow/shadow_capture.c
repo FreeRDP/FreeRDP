@@ -29,36 +29,34 @@
 
 int shadow_capture_align_clip_rect(RECTANGLE_16* rect, const RECTANGLE_16* clip)
 {
-	int dx = 0;
-	int dy = 0;
-	dx = (rect->left % 16);
+	UINT16 dx = (rect->left % 16);
 
 	if (dx != 0)
 	{
-		rect->left -= dx;
-		rect->right += dx;
+		rect->left = rect->left - dx;
+		rect->right = rect->right + dx;
 	}
 
 	dx = (rect->right % 16);
 
 	if (dx != 0)
 	{
-		rect->right += (16 - dx);
+		rect->right = rect->right + (16 - dx);
 	}
 
-	dy = (rect->top % 16);
+	UINT16 dy = (rect->top % 16);
 
 	if (dy != 0)
 	{
-		rect->top -= dy;
-		rect->bottom += dy;
+		rect->top = rect->top - dy;
+		rect->bottom = rect->bottom + dy;
 	}
 
 	dy = (rect->bottom % 16);
 
 	if (dy != 0)
 	{
-		rect->bottom += (16 - dy);
+		rect->bottom = rect->bottom + (16 - dy);
 	}
 
 	if (rect->left < clip->left)

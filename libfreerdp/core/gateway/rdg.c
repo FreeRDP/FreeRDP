@@ -2376,7 +2376,7 @@ static int rdg_read_data_packet(rdpRdg* rdg, BYTE* buffer, size_t size)
 		return 0;
 	}
 
-	rdg->packetRemainingCount -= status;
+	rdg->packetRemainingCount -= WINPR_ASSERTING_INT_CAST(UINT16, status);
 	return status;
 }
 
@@ -2619,7 +2619,7 @@ rdpRdg* rdg_new(rdpContext* context)
 		goto rdg_alloc_error;
 
 	GUID guid = WINPR_C_ARRAY_INIT;
-	if (UuidFromStringA(settings->CorrelationId, &guid) != RPC_S_OK)
+	if (UuidFromStringA((RPC_CSTR)settings->CorrelationId, &guid) != RPC_S_OK)
 		goto rdg_alloc_error;
 
 	{
@@ -2763,7 +2763,7 @@ WINPR_ATTR_NODISCARD
 static BOOL rdg_send_redirect_close(rdpRdg* rdg)
 {
 	BYTE buf[12] = WINPR_C_ARRAY_INIT;
-	const size_t bsize = sizeof(buf);
+	const UINT32 bsize = sizeof(buf);
 	wStream s = WINPR_C_ARRAY_INIT;
 	Stream_StaticInit(&s, buf, sizeof(buf));
 	Stream_Write_UINT16(&s, PKT_TYPE_CLOSE_CHANNEL);
