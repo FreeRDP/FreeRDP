@@ -346,9 +346,7 @@ BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const B
 			if (![pasteboard writeObjects:items])
 				return FALSE;
 
-			/* Keep the previous offer, Finder might still be copying from it */
 			os_unfair_lock_lock(&s_lock);
-			CliprdrFileOffer *oldest = s_previous_offer;
 			s_previous_offer = s_offer;
 			s_offer = offer;
 			s_data_fkt = data_fkt;
@@ -356,7 +354,6 @@ BOOL cliprdr_file_apple_offer(const char *directory, const char **paths, const B
 			provider.generation = ++s_generation;
 			s_provider = provider;
 			os_unfair_lock_unlock(&s_lock);
-			oldest = nil; /* released without the lock */
 			return TRUE;
 		}
 	}
