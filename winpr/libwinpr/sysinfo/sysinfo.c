@@ -125,7 +125,6 @@ static UINT64 mac_get_time_ns(void)
 
 static WORD GetProcessorArchitecture(void)
 {
-	WORD cpuArch = PROCESSOR_ARCHITECTURE_UNKNOWN;
 #if defined(ANDROID)
 	AndroidCpuFamily family = android_getCpuFamily();
 
@@ -188,7 +187,9 @@ static WORD GetProcessorArchitecture(void)
 			return PROCESSOR_ARCHITECTURE_UNKNOWN;
 	}
 
-#elif defined(_M_ARM)
+#else
+	WORD cpuArch = PROCESSOR_ARCHITECTURE_UNKNOWN;
+#if defined(_M_ARM)
 	cpuArch = PROCESSOR_ARCHITECTURE_ARM;
 #elif defined(_M_IX86)
 	cpuArch = PROCESSOR_ARCHITECTURE_INTEL;
@@ -209,6 +210,7 @@ static WORD GetProcessorArchitecture(void)
 	cpuArch = PROCESSOR_ARCHITECTURE_E2K;
 #endif
 	return cpuArch;
+#endif
 }
 
 static DWORD GetNumberOfProcessors(void)
