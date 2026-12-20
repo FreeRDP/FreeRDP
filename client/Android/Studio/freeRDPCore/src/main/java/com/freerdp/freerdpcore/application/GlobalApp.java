@@ -138,6 +138,12 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 	{
 		super.onCreate();
 
+		// Remove plaintext bookmark drafts left by previous versions (including local .bak files).
+		if (!deleteSharedPreferences("TEMP"))
+			Log.w(TAG, "Could not remove legacy bookmark editor preferences");
+		if (!createDeviceProtectedStorageContext().deleteSharedPreferences("TEMP"))
+			Log.w(TAG, "Could not remove legacy device-protected bookmark editor preferences");
+
 		/* Initialize preferences. */
 		ApplicationSettingsActivity.get(this);
 		AppCompatDelegate.setDefaultNightMode(ApplicationSettingsActivity.getNightMode(this));

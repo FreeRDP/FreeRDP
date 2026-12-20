@@ -12,7 +12,6 @@
 package com.freerdp.freerdpcore.presentation;
 
 import android.app.Application;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
@@ -25,6 +24,7 @@ import androidx.lifecycle.MutableLiveData;
 import com.freerdp.freerdpcore.data.AppDatabase;
 import com.freerdp.freerdpcore.data.HistoryDatabase;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
+import com.freerdp.freerdpcore.domain.BookmarkEditStore;
 import com.freerdp.freerdpcore.domain.ConnectionReference;
 import com.freerdp.freerdpcore.services.ManualBookmarkGateway;
 import com.freerdp.freerdpcore.services.QuickConnectHistoryGateway;
@@ -44,7 +44,11 @@ public class BookmarkViewModel extends AndroidViewModel
 	private final MutableLiveData<Boolean> saveCompleteEvent = new MutableLiveData<>();
 	private final MutableLiveData<Boolean> importFailedEvent = new MutableLiveData<>();
 
-	private boolean settingsChanged = false;
+	private final BookmarkEditStore editStore = new BookmarkEditStore();
+	private boolean loadStarted;
+	private boolean saveStarted;
+	// Guarded by editStore so a discarded editor cannot be populated by a late load.
+	private boolean cleared;
 	private boolean newBookmark = false;
 
 	// Single-thread executor handles Room DB and File parsing off the UI thread
@@ -82,14 +86,14 @@ public class BookmarkViewModel extends AndroidViewModel
 		return bookmarkLiveData.getValue();
 	}
 
-	public boolean isSettingsChanged()
+	public BookmarkEditStore getEditStore()
 	{
-		return settingsChanged;
+		return editStore;
 	}
 
-	public void setSettingsChanged(boolean changed)
+	public boolean isSettingsChanged()
 	{
-		settingsChanged = changed;
+		return editStore.isChanged();
 	}
 
 	public boolean isNewBookmark()
@@ -106,10 +110,11 @@ public class BookmarkViewModel extends AndroidViewModel
 	// Async Operations
 	// -------------------------------------------------------------------------
 
-	public void loadBookmark(Bundle bundle, SharedPreferences prefs)
+	public void loadBookmark(Bundle bundle)
 	{
-		if (bookmarkLiveData.getValue() != null)
+		if (loadStarted)
 			return;
+		loadStarted = true;
 
 		executor.execute(() -> {
 			BookmarkBase bookmark = null;
@@ -164,26 +169,35 @@ public class BookmarkViewModel extends AndroidViewModel
 				bookmark = new BookmarkBase();
 			}
 
-			this.newBookmark = isNew;
-			this.settingsChanged = false;
-
-			// Clear TEMP SharedPreferences and write fresh data BEFORE posting to UI
-			prefs.edit().clear().apply();
-			bookmark.writeToSharedPreferences(prefs);
-
-			// Notify Activity that loading is complete on the Main Thread
-			bookmarkLiveData.postValue(bookmark);
+			synchronized (editStore)
+			{
+				if (cleared)
+					return;
+				this.newBookmark = isNew;
+				// Initialize only in RAM, before attaching any preference fragment.
+				bookmark.writeToEditStore(editStore);
+				bookmarkLiveData.postValue(bookmark);
+			}
 		});
 	}
 
-	public void saveBookmark(SharedPreferences prefs)
+	public void saveBookmark()
 	{
 		BookmarkBase bookmark = getBookmark();
-		if (bookmark == null)
+		if (bookmark == null || saveStarted)
 			return;
+		saveStarted = true;
+		BookmarkEditStore snapshot = editStore.snapshot();
 
 		executor.execute(() -> {
-			bookmark.readFromSharedPreferences(prefs);
+			try
+			{
+				bookmark.readFromEditStore(snapshot);
+			}
+			finally
+			{
+				snapshot.clear();
+			}
 
 			if (bookmark.getType() == BookmarkBase.TYPE_MANUAL)
 			{
@@ -206,7 +220,12 @@ public class BookmarkViewModel extends AndroidViewModel
 
 	@Override protected void onCleared()
 	{
+		synchronized (editStore)
+		{
+			cleared = true;
+			editStore.clear();
+		}
 		super.onCleared();
-		executor.shutdown(); // Clean up threads when ViewModel dies
+		executor.shutdown(); // Let an already-requested save finish using its RAM snapshot.
 	}
 }
