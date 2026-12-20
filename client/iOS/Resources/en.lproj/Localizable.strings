@@ -82,6 +82,13 @@
 /* Desktop composition performance setting */
 "Desktop Composition" = "Desktop Composition";
 
+/* Disconnect Button
+   Session toolbar button */
+"Disconnect" = "Disconnect";
+
+/* Disconnect confirmation title */
+"Disconnect from this session?" = "Disconnect from this session?";
+
 /* Sound selection: do not play sound */
 "Do not play" = "Do not play";
 
@@ -138,6 +145,9 @@
 /* Verify certificate view issuer label */
 "Issuer:" = "Issuer:";
 
+/* Session toolbar button */
+"Keyboard" = "Keyboard";
+
 /* 'Label': Bookmark label */
 "Label" = "Label";
 
@@ -147,6 +157,9 @@
 
 /* TSX Connect logout button */
 "Logout" = "Logout";
+
+/* Session toolbar button */
+"Menu" = "Menu";
 
 /* Menu Animations performance setting */
 "Menu Animation" = "Menu Animation";

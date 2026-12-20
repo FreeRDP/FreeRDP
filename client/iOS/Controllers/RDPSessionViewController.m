@@ -10,16 +10,13 @@
 
 #import <QuartzCore/QuartzCore.h>
 #import <GameController/GameController.h>
-#import <objc/runtime.h>
 #import "RDPSessionViewController.h"
 #import "RDPSessionToolbar.h"
-#import "RDPOverlayStyle.h"
 #import "RDPKeyboard.h"
 #import "Utils.h"
 #import "Toast+UIView.h"
 #import "ConnectionParams.h"
 
-#define TOOLBAR_HEIGHT 44
 #define KEYBOARD_CURSOR_MARGIN 44.0
 
 @interface RDPSessionViewController (Private)
@@ -111,21 +108,11 @@
 	// load default view and set background color and resizing mask
 	[super loadView];
 
-	// let pointer input pass through the session toolbar to the remote session
-	object_setClass(_session_toolbar, [RDPSessionToolbar class]);
-	[(RDPSessionToolbar *)_session_toolbar setPassthroughView:_session_scrollview];
-	if (RDPSupportLiquidGlass() == NO)
-	{
-		// before ios 26, the gray background has been displayed in toolbar
-		UIToolbarAppearance *appearance = [[[UIToolbarAppearance alloc] init] autorelease];
-
-		// set transparent background
-		[appearance configureWithTransparentBackground];
-		[_session_toolbar setStandardAppearance:appearance];
-		[_session_toolbar setCompactAppearance:appearance];
-		[_session_toolbar setScrollEdgeAppearance:appearance];
-		[_session_toolbar setCompactScrollEdgeAppearance:appearance];
-	}
+	// session toolbar (hidden); pointer input passes through it to the remote session
+	_session_toolbar = [[RDPSessionToolbar alloc] initWithTarget:self];
+	[_session_toolbar setPassthroughView:_session_scrollview];
+	[_session_toolbar setAlpha:0.0];
+	[[self view] addSubview:_session_toolbar];
 
 	// init keyboard toolbar
 	_keyboard_toolbar = [[RDPKeyboardToolbarView alloc] initWithTarget:self];
@@ -148,10 +135,6 @@
 
 	// init gesture recognizers
 	[self initGestureRecognizers];
-
-	// hide session toolbar
-	[_session_toolbar
-	    setFrame:CGRectMake(0.0, -TOOLBAR_HEIGHT, [[self view] bounds].size.width, TOOLBAR_HEIGHT)];
 }
 
 // Implement viewDidLoad to do additional setup after loading the view, typically from a nib.
@@ -180,6 +163,7 @@
 
 	CGRect viewportFrame = [self sessionViewportFrame];
 	[_session_scrollview setFrame:viewportFrame];
+	[_session_toolbar updatePositionAnimated:NO];
 
 	CGSize viewportSize = [_session_scrollview bounds].size;
 	if (!CGSizeEqualToSize(viewportSize, _last_session_viewport_size))
@@ -319,6 +303,7 @@
 
 	[_advanced_keyboard_view release];
 	[_keyboard_toolbar release];
+	[_session_toolbar release];
 	[_sent_text release];
 	[_session release];
 	[super dealloc];
@@ -908,7 +893,22 @@
 
 - (IBAction)disconnectSession:(id)sender
 {
-	[_session disconnect];
+	(void)sender;
+	UIAlertController *alert = [UIAlertController
+	    alertControllerWithTitle:NSLocalizedString(@"Disconnect from this session?",
+	                                               @"Disconnect confirmation title")
+	                     message:nil
+	              preferredStyle:UIAlertControllerStyleAlert];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Cancel Button")
+	                                          style:UIAlertActionStyleCancel
+	                                        handler:nil]];
+	[alert addAction:[UIAlertAction
+	                     actionWithTitle:NSLocalizedString(@"Disconnect", @"Disconnect Button")
+	                               style:UIAlertActionStyleDestructive
+	                             handler:^(UIAlertAction *action) {
+		                             [_session disconnect];
+	                             }]];
+	[self presentViewController:alert animated:YES completion:nil];
 }
 
 - (IBAction)cancelButtonPressed:(id)sender
@@ -948,6 +948,9 @@
 	CGRect coveredArea = CGRectIntersection([_session_scrollview frame], keyboardFrame);
 
 	[self setKeyboardOverlap:CGRectGetHeight(coveredArea)];
+	CGFloat obscured = CGRectGetMaxY([[self view] bounds]) - CGRectGetMinY(keyboardFrame);
+	[_session_toolbar setObscuredHeight:MAX(obscured, 0.0) animated:YES];
+	[_session_toolbar setKeyboardActive:[self isKeyboardActive]];
 }
 
 - (void)keyboardWillHide:(NSNotification *)notification
@@ -955,6 +958,7 @@
 	(void)notification;
 	[self centerSessionViewInViewport];
 	[self setKeyboardOverlap:0.0];
+	[_session_toolbar setObscuredHeight:0.0 animated:YES];
 }
 
 - (void)keyboardDidHide:(NSNotification *)notification
@@ -962,6 +966,8 @@
 	// release adanced keyboard view
 	if (![self isKeyboardActive])
 		[self destroyAdvancedKeyboard];
+
+	[_session_toolbar setKeyboardActive:[self isKeyboardActive]];
 
 	// resume capturing the hardware keyboard once the on-screen keyboard is gone
 	if (![self isKeyboardActive] && [_session_view hardwareKeyboardActive])
@@ -1430,39 +1436,12 @@
 	if (_session_toolbar_visible == show)
 		return;
 
-	// Offset by the safe-area insets so the toolbar/buttons are not hidden behind
-	// the status bar / notch / Dynamic Island on modern devices (and side notch
-	// in landscape).
-	UIEdgeInsets safe = [[self view] safeAreaInsets];
-	// devices without a notch (e.g. iPad) have no top inset once the status bar is hidden,
-	// so keep at least the system margin to the top edge
-	safe.top = MAX(safe.top, [self systemMinimumLayoutMargins].leading);
-	CGFloat toolbarWidth = [[self view] bounds].size.width - safe.left - safe.right;
-
-	if (show)
-	{
-		[UIView animateWithDuration:0.4
-		                      delay:0.0
-		                    options:UIViewAnimationOptionCurveLinear
-		                 animations:^{
-			                 [_session_toolbar setFrame:CGRectMake(safe.left, safe.top,
-			                                                       toolbarWidth, TOOLBAR_HEIGHT)];
-		                 }
-		                 completion:nil];
-		_session_toolbar_visible = YES;
-	}
-	else
-	{
-		[UIView animateWithDuration:0.4
-		                      delay:0.0
-		                    options:UIViewAnimationOptionCurveLinear
-		                 animations:^{
-			                 [_session_toolbar setFrame:CGRectMake(safe.left, -TOOLBAR_HEIGHT,
-			                                                       toolbarWidth, TOOLBAR_HEIGHT)];
-		                 }
-		                 completion:nil];
-		_session_toolbar_visible = NO;
-	}
+	// a transparent toolbar takes no touches
+	_session_toolbar_visible = show;
+	[UIView animateWithDuration:0.25
+	                 animations:^{
+		                 [_session_toolbar setAlpha:show ? 1.0 : 0.0];
+	                 }];
 }
 
 - (void)initGestureRecognizers
