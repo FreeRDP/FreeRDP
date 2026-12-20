@@ -730,7 +730,9 @@ UINT cliprdr_file_context_notify_new_client_format_list(CliprdrFileContext* file
 
 static CliprdrLocalStream* cliprdr_local_stream_new(CliprdrFileContext* context, UINT32 streamID,
                                                     const char* data, size_t size);
+#if defined(WITH_FUSE)
 static void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread);
+#endif
 static BOOL local_stream_discard(const void* key, void* value, void* arg);
 
 WINPR_ATTR_FORMAT_ARG(6, 7)
@@ -2782,12 +2784,12 @@ void* cliprdr_file_context_get_context(CliprdrFileContext* file)
 	return file->clipboard;
 }
 
+#if defined(WITH_FUSE)
 void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread)
 {
 	if (!file)
 		return;
 
-#if defined(WITH_FUSE)
 	WINPR_ASSERT(file->fuse_stop_sync);
 
 	WLog_Print(file->log, WLOG_DEBUG, "Setting FUSE exit flag");
@@ -2799,16 +2801,14 @@ void cliprdr_file_session_terminate(CliprdrFileContext* file, BOOL stop_thread)
 		WLog_Print(file->log, WLOG_DEBUG, "Setting FUSE stop event");
 		(void)SetEvent(file->fuse_stop_sync);
 	}
-#endif
 	/* 	not elegant but works for umounting FUSE
 	    fuse_chan must receive an oper buf to unblock fuse_session_receive_buf function.
 	*/
-#if defined(WITH_FUSE)
 	WLog_Print(file->log, WLOG_DEBUG, "Forcing FUSE to check exit flag");
-#endif
 	if (winpr_PathFileExists(file->path))
 		WLog_Print(file->log, WLOG_WARN, "winpr_PathFileExists(%s) failed", file->path);
 }
+#endif
 
 void cliprdr_file_context_free(CliprdrFileContext* file)
 {
