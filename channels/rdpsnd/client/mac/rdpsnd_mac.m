@@ -339,24 +339,28 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
 {
 	@autoreleasepool
 	{
+		WINPR_ASSERT(device);
+		WINPR_ASSERT(data || (size == 0));
+
 		rdpsndMacPlugin *mac = (rdpsndMacPlugin *)device;
-		AVAudioPCMBuffer *buffer;
-		AVAudioFormat *format;
-		float *const *db;
-		size_t step;
-		AVAudioFrameCount count;
-		UINT64 start = GetTickCount64();
+		const UINT64 start = GetTickCount64();
 
 		if (!mac->isOpen)
 			return 0;
 
-		step = 2 * mac->format.nChannels;
+		if (mac->format.nChannels == 0)
+			return 0;
 
-		count = size / step;
-		format = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
-		                                          sampleRate:mac->format.nSamplesPerSec
-		                                            channels:mac->format.nChannels
-		                                         interleaved:NO];
+		const size_t step = 2ull * mac->format.nChannels;
+		if (size > UINT32_MAX / step)
+			return 0;
+
+		const AVAudioFrameCount count = WINPR_ASSERTING_INT_CAST(AVAudioFrameCount, size / step);
+		AVAudioFormat *format =
+		    [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+		                                     sampleRate:mac->format.nSamplesPerSec
+		                                       channels:mac->format.nChannels
+		                                    interleaved:NO];
 
 		if (!format)
 		{
@@ -364,7 +368,8 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
 			return 0;
 		}
 
-		buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:count];
+		AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format
+		                                                         frameCapacity:count];
 		[format release];
 
 		if (!buffer)
@@ -374,7 +379,7 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
 		}
 
 		buffer.frameLength = buffer.frameCapacity;
-		db = buffer.floatChannelData;
+		float *const *db = buffer.floatChannelData;
 
 		for (size_t pos = 0; pos < count; pos++)
 		{
@@ -412,7 +417,7 @@ static UINT rdpsnd_mac_play(rdpsndDevicePlugin *device, const BYTE *data, size_t
 
 		[buffer release];
 
-		return mac->diff > UINT_MAX ? UINT_MAX : mac->diff;
+		return mac->diff > UINT_MAX ? UINT_MAX : WINPR_ASSERTING_INT_CAST(UINT, mac->diff);
 	}
 }
 
