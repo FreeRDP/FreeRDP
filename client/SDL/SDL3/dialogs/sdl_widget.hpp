@@ -48,7 +48,7 @@ typedef SSIZE_T ssize_t;
 class SdlWidget
 {
   public:
-	SdlWidget(std::shared_ptr<SDL_Renderer>& renderer, const SDL_FRect& rect);
+	SdlWidget(std::shared_ptr<SDL_Renderer>& renderer, const SDL_FRect& rect, int font_ptSize = 64);
 #if defined(WITH_SDL_IMAGE_DIALOGS)
 	SdlWidget(std::shared_ptr<SDL_Renderer>& renderer, const SDL_FRect& rect, SDL_IOStream* ops);
 #endif
@@ -65,6 +65,13 @@ class SdlWidget
 
 	[[nodiscard]] bool wrap() const;
 	[[nodiscard]] bool set_wrap(bool wrap = true, size_t width = 0);
+
+	/* Measure wrapped text with the bundled font at the given size, without a
+	 * renderer or window. out_width/out_height receive the size of the
+	 * wrapped text surface in pixels. */
+	[[nodiscard]] static bool measure_wrapped_text(const std::string& text, size_t width,
+	                                               int font_ptSize, int& out_width,
+	                                               int& out_height);
 	[[nodiscard]] const SDL_FRect& rect() const;
 
 	[[nodiscard]] bool update();
