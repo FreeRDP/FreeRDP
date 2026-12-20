@@ -26,6 +26,7 @@
 #include <openssl/bio.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509v3.h>
 
 #include "../crypto/tls.h"
 #include "../core/utils.h"
@@ -114,11 +115,75 @@ static int get_line_context(rdpContext* context, BIO* bio, char* buffer, size_t 
 }
 
 #if !defined(WITHOUT_FREERDP_3x_DEPRECATED)
+/* Split the authority of a URL (host, host:port or [IPv6]:port) into
+ * host:         the bare host name or address, used for SNI and the certificate check
+ * connect_host: the host as BIO_set_conn_hostname() expects it (an IPv6 address in brackets)
+ * port:         the port, 443 if the authority does not name one */
+WINPR_ATTR_NODISCARD
+static BOOL split_authority(const char* authority, char** host, char** connect_host, char** port)
+{
+	const char* begin = authority;
+	const char* end = nullptr;
+	const char* sep = nullptr;
+
+	WINPR_ASSERT(authority);
+	WINPR_ASSERT(host);
+	WINPR_ASSERT(connect_host);
+	WINPR_ASSERT(port);
+
+	*host = nullptr;
+	*connect_host = nullptr;
+	*port = nullptr;
+
+	if (*begin == '[')
+	{
+		begin++;
+		end = strchr(begin, ']');
+		if (!end || ((end[1] != ':') && (end[1] != '\0')))
+			return FALSE;
+		if (end[1] == ':')
+			sep = &end[1];
+	}
+	else
+	{
+		sep = strchr(begin, ':');
+		end = sep ? sep : &begin[strlen(begin)];
+	}
+
+	const char* portstr = (sep && (sep[1] != '\0')) ? &sep[1] : "443";
+	const size_t portlen = strlen(portstr);
+	if ((end == begin) || (portlen > 5) || (strspn(portstr, "0123456789") != portlen))
+		return FALSE;
+
+	const unsigned long portnum = strtoul(portstr, nullptr, 10);
+	if ((portnum == 0) || (portnum > UINT16_MAX))
+		return FALSE;
+
+	*host = strndup(begin, WINPR_ASSERTING_INT_CAST(size_t, end - begin));
+	*connect_host = strndup(authority, sep ? WINPR_ASSERTING_INT_CAST(size_t, sep - authority)
+	                                       : strlen(authority));
+	*port = _strdup(portstr);
+	if (!*host || !*connect_host || !*port)
+	{
+		free(*host);
+		free(*connect_host);
+		free(*port);
+		*host = nullptr;
+		*connect_host = nullptr;
+		*port = nullptr;
+		return FALSE;
+	}
+	return TRUE;
+}
+
 BOOL freerdp_http_request(const char* url, const char* body, long* status_code, BYTE** response,
                           size_t* response_length)
 {
 	BOOL ret = FALSE;
 	char* hostname = nullptr;
+	char* host = nullptr;
+	char* connect_host = nullptr;
+	char* port = nullptr;
 	const char* path = nullptr;
 	char* headers = nullptr;
 	size_t size = 0;
@@ -151,7 +216,13 @@ BOOL freerdp_http_request(const char* url, const char* body, long* status_code, 
 		hostname = strndup(&url[8], len);
 	}
 	if (!hostname)
-		return FALSE;
+		goto out;
+
+	if (!split_authority(hostname, &host, &connect_host, &port))
+	{
+		WLog_Print(log, WLOG_ERROR, "invalid host or port in url provided");
+		goto out;
+	}
 
 	{
 		size_t blen = 0;
@@ -159,18 +230,12 @@ BOOL freerdp_http_request(const char* url, const char* body, long* status_code, 
 		{
 			blen = strlen(body);
 			if (winpr_asprintf(&headers, &size, post_header_fmt, path, hostname, blen) < 0)
-			{
-				free(hostname);
-				return FALSE;
-			}
+				goto out;
 		}
 		else
 		{
 			if (winpr_asprintf(&headers, &size, get_header_fmt, path, hostname) < 0)
-			{
-				free(hostname);
-				return FALSE;
-			}
+				goto out;
 		}
 
 		ssl_ctx = SSL_CTX_new(TLS_client_method());
@@ -198,13 +263,13 @@ BOOL freerdp_http_request(const char* url, const char* body, long* status_code, 
 			goto out;
 		}
 
-		if (BIO_set_conn_port(bio, "https") <= 0)
+		if (BIO_set_conn_port(bio, port) <= 0)
 		{
 			log_errors(log, "could not set port");
 			goto out;
 		}
 
-		if (!BIO_set_conn_hostname(bio, hostname))
+		if (!BIO_set_conn_hostname(bio, connect_host))
 		{
 			log_errors(log, "could not set hostname");
 			goto out;
@@ -217,9 +282,38 @@ BOOL freerdp_http_request(const char* url, const char* body, long* status_code, 
 			goto out;
 		}
 
-		if (!SSL_set_tlsext_host_name(ssl, hostname))
 		{
-			log_errors(log, "could not set sni hostname");
+			X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+			if (!param)
+			{
+				log_errors(log, "could not get ssl verify parameters");
+				goto out;
+			}
+
+			/* An address is checked against the certificate's IP address entries and is not
+			 * sent as SNI (RFC 6066), a host name is checked against its DNS names. */
+			if (X509_VERIFY_PARAM_set1_ip_asc(param, host) != 1)
+			{
+				X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+				if (X509_VERIFY_PARAM_set1_host(param, host, 0) != 1)
+				{
+					log_errors(log, "could not set the host name to verify");
+					goto out;
+				}
+
+				if (!SSL_set_tlsext_host_name(ssl, host))
+				{
+					log_errors(log, "could not set sni hostname");
+					goto out;
+				}
+			}
+		}
+
+		/* Connect and verify the certificate before anything is sent. */
+		ERR_clear_error();
+		if (BIO_do_handshake(bio) <= 0)
+		{
+			log_errors(log, "could not establish a verified tls connection");
 			goto out;
 		}
 
@@ -348,6 +442,9 @@ out:
 		*response_length = 0;
 	}
 	free(hostname);
+	free(host);
+	free(connect_host);
+	free(port);
 	free(headers);
 	BIO_free_all(bio);
 	SSL_CTX_free(ssl_ctx);
