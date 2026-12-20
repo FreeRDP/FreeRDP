@@ -319,11 +319,11 @@ bool SDLConnectionDialog::createWindow()
 	constexpr int text_font_ptSize = 22;
 
 #if defined(WITH_SDL_IMAGE_DIALOGS)
-	const float text_x = static_cast<float>(widget_width) / 4.0f;
-	const float text_w = static_cast<float>(widget_width) * 3.0f / 4.0f;
+	const auto text_x = static_cast<float>(widget_width) / 4.0f;
+	const auto text_w = static_cast<float>(widget_width) * 3.0f / 4.0f;
 #else
-	const float text_x = static_cast<float>(hpadding);
-	const float text_w = static_cast<float>(widget_width) - 2.0f * static_cast<float>(hpadding);
+	const auto text_x = static_cast<float>(hpadding);
+	const auto text_w = static_cast<float>(widget_width) - 2.0f * static_cast<float>(hpadding);
 #endif
 	/* SdlWidget adds its own 10px padding on both sides of wrapped text. */
 	const size_t wrap_width = static_cast<size_t>(text_w) - 20;
@@ -347,8 +347,7 @@ bool SDLConnectionDialog::createWindow()
 	const size_t vertical_chrome = widget_height + 3 * static_cast<size_t>(vpadding);
 	const size_t max_text_height =
 	    max_total_height > vertical_chrome ? max_total_height - vertical_chrome : text_height;
-	if (text_height > max_text_height)
-		text_height = max_text_height;
+	text_height = std::min(text_height, max_text_height);
 	/* Keep even a one-line message from collapsing to a sliver. */
 	const size_t min_text_height = 60;
 	if (text_height < min_text_height && max_text_height >= min_text_height)
