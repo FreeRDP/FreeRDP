@@ -1553,14 +1553,13 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 	WINPR_ASSERT(h264);
 	H264_CONTEXT_LIBAVCODEC* sys =
 	    (H264_CONTEXT_LIBAVCODEC*)calloc(1, sizeof(H264_CONTEXT_LIBAVCODEC));
+	h264->pSystemData = (void*)sys;
 
 	if (!sys)
 		goto EXCEPTION;
 
 	if (!load_config(sys, h264->hwAccel > 0, h264->log))
 		goto EXCEPTION;
-
-	h264->pSystemData = (void*)sys;
 
 	const enum AVCodecID codecId =
 	    (h264->hevc || h264->hevc444) ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
