@@ -21,6 +21,9 @@
 	NSMutableArray *_key_buttons;
 	UIView *_divider;
 	UIButton *_toggle_button;
+	UIButton *_backspace_button;
+	NSTimer *_repeat_timer;
+	id _target; // not retained
 }
 
 - (id)initWithTarget:(id)target;
