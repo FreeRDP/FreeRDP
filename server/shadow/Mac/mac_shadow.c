@@ -1073,7 +1073,7 @@ static CGDisplayModeRef mac_shadow_mode_for(CGDirectDisplayID display, UINT32 wi
 	CGDisplayModeRef best = nullptr;
 	for (CFIndex x = 0; x < CFArrayGetCount(modes); x++)
 	{
-		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, x);
+		const CGDisplayModeRef mode = (const CGDisplayModeRef)CFArrayGetValueAtIndex(modes, x);
 		if (!CGDisplayModeIsUsableForDesktopGUI(mode))
 			continue;
 		if (mac_shadow_mode_better(mode, best, width, height, refresh))
