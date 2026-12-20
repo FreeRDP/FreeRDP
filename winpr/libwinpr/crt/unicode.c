@@ -29,6 +29,7 @@
 #include <winpr/error.h>
 #include <winpr/print.h>
 #include <winpr/endian.h>
+#include <winpr/string.h>
 
 #ifndef _WIN32
 
