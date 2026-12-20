@@ -1536,7 +1536,7 @@ static void peer_channel_queue_free_message(void* obj)
 	const wtsChannelMessage* messageCtx = msg->context;
 	if (channel && messageCtx)
 	{
-		const LONG cost = -1l * wts_queue_receive_cost(messageCtx->length);
+		const LONG cost = -1 * wts_queue_receive_cost(messageCtx->length);
 		const LONG old = InterlockedExchangeAdd(&channel->queuedBytes, cost);
 		(void)old;
 	}
