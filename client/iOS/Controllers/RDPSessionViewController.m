@@ -875,6 +875,12 @@
 	[[RDPKeyboard getSharedRDPKeyboard] sendTabKeyStroke];
 }
 
+- (IBAction)pressBackspaceKey:(id)sender
+{
+	[self commitTextInput];
+	[[RDPKeyboard getSharedRDPKeyboard] sendBackspaceKeyStroke];
+}
+
 #pragma mark -
 #pragma mark event handlers
 
