@@ -60,6 +60,17 @@ static const BYTE wf_rop2_table[] = {
 	R2_WHITE,       /* 1 */
 };
 
+#define gdi_rop3_code_checked(value) \
+	gdi_rop3_code_checked_int((value), __FILE__, __func__, __LINE__)
+WINPR_ATTR_NODISCARD
+static inline DWORD gdi_rop3_code_checked_int(UINT32 code, WINPR_ATTR_UNUSED const char* file,
+                                              WINPR_ATTR_UNUSED const char* fkt,
+                                              WINPR_ATTR_UNUSED size_t line)
+{
+	WINPR_ASSERT_AT(code <= UINT8_MAX, file, fkt, line);
+	return gdi_rop3_code((UINT8)code);
+}
+
 static BOOL wf_decode_color(wfContext* wfc, const UINT32 srcColor, COLORREF* color, UINT32* format)
 {
 	rdpGdi* gdi;
@@ -498,7 +509,7 @@ static BOOL wf_gdi_dstblt(rdpContext* context, const DSTBLT_ORDER* dstblt)
 		return FALSE;
 
 	if (!BitBlt(wfc->drawing->hdc, dstblt->nLeftRect, dstblt->nTopRect, dstblt->nWidth,
-	            dstblt->nHeight, nullptr, 0, 0, gdi_rop3_code(dstblt->bRop)))
+	            dstblt->nHeight, nullptr, 0, 0, gdi_rop3_code_checked(dstblt->bRop)))
 		return FALSE;
 
 	wf_invalidate_region(wfc, dstblt->nLeftRect, dstblt->nTopRect, dstblt->nWidth, dstblt->nHeight);
@@ -533,7 +544,7 @@ static BOOL wf_gdi_patblt(rdpContext* context, PATBLT_ORDER* patblt)
 	org_textcolor = SetTextColor(wfc->drawing->hdc, fgcolor);
 	org_brush = (HBRUSH)SelectObject(wfc->drawing->hdc, brush);
 	rc = PatBlt(wfc->drawing->hdc, patblt->nLeftRect, patblt->nTopRect, patblt->nWidth,
-	            patblt->nHeight, gdi_rop3_code(patblt->bRop));
+	            patblt->nHeight, gdi_rop3_code_checked(patblt->bRop));
 	SelectObject(wfc->drawing->hdc, org_brush);
 	DeleteObject(brush);
 	SetBkMode(wfc->drawing->hdc, org_bkmode);
@@ -556,7 +567,7 @@ static BOOL wf_gdi_scrblt(rdpContext* context, const SCRBLT_ORDER* scrblt)
 
 	if (!BitBlt(wfc->drawing->hdc, scrblt->nLeftRect, scrblt->nTopRect, scrblt->nWidth,
 	            scrblt->nHeight, wfc->primary->hdc, scrblt->nXSrc, scrblt->nYSrc,
-	            gdi_rop3_code(scrblt->bRop)))
+	            gdi_rop3_code_checked(scrblt->bRop)))
 		return FALSE;
 
 	wf_invalidate_region(wfc, scrblt->nLeftRect, scrblt->nTopRect, scrblt->nWidth, scrblt->nHeight);
@@ -733,7 +744,7 @@ static BOOL wf_gdi_memblt(rdpContext* context, MEMBLT_ORDER* memblt)
 
 	if (!BitBlt(wfc->drawing->hdc, memblt->nLeftRect, memblt->nTopRect, memblt->nWidth,
 	            memblt->nHeight, bitmap->hdc, memblt->nXSrc, memblt->nYSrc,
-	            gdi_rop3_code(memblt->bRop)))
+	            gdi_rop3_code_checked(memblt->bRop)))
 		return FALSE;
 
 	if (wfc->drawing == wfc->primary)
@@ -797,7 +808,7 @@ static BOOL wf_gdi_mem3blt(rdpContext* context, MEM3BLT_ORDER* mem3blt)
 	orgBrush = SelectObject(hdc, brush);
 
 	if (!BitBlt(hdc, mem3blt->nLeftRect, mem3blt->nTopRect, mem3blt->nWidth, mem3blt->nHeight,
-	            bitmap->hdc, mem3blt->nXSrc, mem3blt->nYSrc, gdi_rop3_code(mem3blt->bRop)))
+	            bitmap->hdc, mem3blt->nXSrc, mem3blt->nYSrc, gdi_rop3_code_checked(mem3blt->bRop)))
 		goto fail;
 
 	if (wfc->drawing == wfc->primary)
