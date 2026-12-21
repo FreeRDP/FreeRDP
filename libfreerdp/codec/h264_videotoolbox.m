@@ -201,8 +201,8 @@ static BOOL videotoolbox_is_high_profile(UINT32 profile)
 
 /* Parse the SPS fields up to log2_max_frame_num_minus4 (H.264 7.3.2.1.1). */
 WINPR_ATTR_NODISCARD
-static BOOL videotoolbox_parse_sps_tail(H264_VT_BITS *bits, UINT32 profile,
-                                        UINT32 *log2MaxFrameNum, BOOL *separateColourPlane)
+static BOOL videotoolbox_parse_sps_tail(H264_VT_BITS *bits, UINT32 profile, UINT32 *log2MaxFrameNum,
+                                        BOOL *separateColourPlane)
 {
 	WINPR_ASSERT(bits);
 	WINPR_ASSERT(log2MaxFrameNum);
@@ -773,8 +773,8 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 					if (sps->separateColourPlane &&
 					    !videotoolbox_read_bits(&bits, 2, &sliceFrameNum))
 						sliceFnOk = FALSE;
-					if (sliceFnOk && !videotoolbox_read_bits(&bits, sps->log2MaxFrameNum,
-					                                         &sliceFrameNum))
+					if (sliceFnOk &&
+					    !videotoolbox_read_bits(&bits, sps->log2MaxFrameNum, &sliceFrameNum))
 						sliceFnOk = FALSE;
 				}
 			}
