@@ -39,6 +39,35 @@ static inline __m256i mm256_set_epu32(uint32_t i0, uint32_t i1, uint32_t i2, uin
 	                        (int32_t)i5, (int32_t)i6, (int32_t)i7);
 }
 
+WINPR_ATTR_NODISCARD
+static inline __m256i mm256_setr_epu8(uint8_t val1, uint8_t val2, uint8_t val3, uint8_t val4,
+                                      uint8_t val5, uint8_t val6, uint8_t val7, uint8_t val8,
+                                      uint8_t val9, uint8_t val10, uint8_t val11, uint8_t val12,
+                                      uint8_t val13, uint8_t val14, uint8_t val15, uint8_t val16,
+                                      uint8_t val17, uint8_t val18, uint8_t val19, uint8_t val20,
+                                      uint8_t val21, uint8_t val22, uint8_t val23, uint8_t val24,
+                                      uint8_t val25, uint8_t val26, uint8_t val27, uint8_t val28,
+                                      uint8_t val29, uint8_t val30, uint8_t val31, uint8_t val32)
+{
+	return _mm256_setr_epi8(
+	    WINPR_CXX_COMPAT_CAST(int8_t, val1), WINPR_CXX_COMPAT_CAST(int8_t, val2),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val3), WINPR_CXX_COMPAT_CAST(int8_t, val4),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val5), WINPR_CXX_COMPAT_CAST(int8_t, val6),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val7), WINPR_CXX_COMPAT_CAST(int8_t, val8),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val9), WINPR_CXX_COMPAT_CAST(int8_t, val10),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val11), WINPR_CXX_COMPAT_CAST(int8_t, val12),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val13), WINPR_CXX_COMPAT_CAST(int8_t, val14),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val15), WINPR_CXX_COMPAT_CAST(int8_t, val16),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val17), WINPR_CXX_COMPAT_CAST(int8_t, val18),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val19), WINPR_CXX_COMPAT_CAST(int8_t, val20),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val21), WINPR_CXX_COMPAT_CAST(int8_t, val22),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val23), WINPR_CXX_COMPAT_CAST(int8_t, val24),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val25), WINPR_CXX_COMPAT_CAST(int8_t, val26),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val27), WINPR_CXX_COMPAT_CAST(int8_t, val28),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val29), WINPR_CXX_COMPAT_CAST(int8_t, val30),
+	    WINPR_CXX_COMPAT_CAST(int8_t, val31), WINPR_CXX_COMPAT_CAST(int8_t, val32));
+}
+
 static inline pstatus_t avx2_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstData, UINT32 nDstStep,
                                                      UINT32 nXDst, UINT32 nYDst, UINT32 nWidth,
                                                      UINT32 nHeight,
@@ -124,11 +153,10 @@ static inline pstatus_t avx2_image_copy_bgrx32_bgrx32(BYTE* WINPR_RESTRICT pDstD
 	const int64_t srcByte = 4;
 	const int64_t dstByte = 4;
 
-	const __m256i mask = _mm256_setr_epi8(
-	    (char)0xFF, (char)0xFF, (char)0xFF, 0x00, (char)0xFF, (char)0xFF, (char)0xFF, 0x00,
-	    (char)0xFF, (char)0xFF, (char)0xFF, 0x00, (char)0xFF, (char)0xFF, (char)0xFF, 0x00,
-	    (char)0xFF, (char)0xFF, (char)0xFF, 0x00, (char)0xFF, (char)0xFF, (char)0xFF, 0x00,
-	    (char)0xFF, (char)0xFF, (char)0xFF, 0x00, (char)0xFF, (char)0xFF, (char)0xFF, 0x00);
+	const __m256i mask =
+	    mm256_setr_epu8(0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00,
+	                    0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00,
+	                    0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00);
 	const UINT32 rem = nWidth % 8;
 	const int64_t width = nWidth - rem;
 	for (int64_t y = 0; y < nHeight; y++)

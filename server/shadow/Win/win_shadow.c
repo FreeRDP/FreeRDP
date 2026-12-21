@@ -409,10 +409,11 @@ static BOOL win_shadow_input_mouse_event(rdpShadowSubsystem* subsystem, rdpShado
 			mi->dwFlags = MOUSEEVENTF_WHEEL;
 		else
 			mi->dwFlags = MOUSEEVENTF_HWHEEL;
-		mi->mouseData = flags & WheelRotationMask;
-
+		/* [MS-RDPBCGR] the rotation is a 9 bit two's complement value */
+		INT32 rotation = flags & WheelRotationMask;
 		if (flags & PTR_FLAGS_WHEEL_NEGATIVE)
-			mi->mouseData *= -1;
+			rotation -= 0x200;
+		mi->mouseData = (DWORD)rotation;
 
 		win_shadow_send_input("mouse", &event);
 	}
@@ -509,7 +510,10 @@ static int win_shadow_invalidate_region(winShadowSubsystem* subsystem, int x, in
 {
 	rdpShadowServer* server = subsystem->base.server;
 	rdpShadowSurface* surface = server->surface;
-	RECTANGLE_16 invalidRect = { .left = x, .top = y, .right = x + width, .bottom = y + height };
+	const RECTANGLE_16 invalidRect = { .left = WINPR_ASSERTING_INT_CAST(UINT16, x),
+		                               .top = WINPR_ASSERTING_INT_CAST(UINT16, y),
+		                               .right = WINPR_ASSERTING_INT_CAST(UINT16, x + width),
+		                               .bottom = WINPR_ASSERTING_INT_CAST(UINT16, y + height) };
 	EnterCriticalSection(&(surface->lock));
 	region16_union_rect(&(surface->invalidRegion), &(surface->invalidRegion), &invalidRect);
 	LeaveCriticalSection(&(surface->lock));
@@ -538,8 +542,8 @@ static int win_shadow_surface_copy(winShadowSubsystem* subsystem)
 
 	surfaceRect.left = surface->x;
 	surfaceRect.top = surface->y;
-	surfaceRect.right = surface->x + surface->width;
-	surfaceRect.bottom = surface->y + surface->height;
+	surfaceRect.right = WINPR_ASSERTING_INT_CAST(UINT16, surface->x + surface->width);
+	surfaceRect.bottom = WINPR_ASSERTING_INT_CAST(UINT16, surface->y + surface->height);
 	region16_intersect_rect(&(surface->invalidRegion), &(surface->invalidRegion), &surfaceRect);
 
 	if (region16_is_empty(&(surface->invalidRegion)))
@@ -1102,7 +1106,17 @@ static int win_shadow_subsystem_init(rdpShadowSubsystem* arg)
 	 * physical pixels. Claim per-monitor awareness so all of them agree,
 	 * falling back to system-wide awareness on older Windows. */
 #if defined(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) &&
+	/* SetProcessDpiAwarenessContext is Windows 10 1703+ only and not declared when building
+	 * for older targets: resolve it at runtime so the binary still loads there. */
+	typedef BOOL(WINAPI * fkt_SetProcessDpiAwarenessContext)(DPI_AWARENESS_CONTEXT);
+	fkt_SetProcessDpiAwarenessContext setDpiAwarenessContext = nullptr;
+	HMODULE user32 = GetModuleHandleA("user32.dll");
+	if (user32)
+		setDpiAwarenessContext =
+		    WINPR_FUNC_PTR_CAST(GetProcAddress(user32, "SetProcessDpiAwarenessContext"),
+		                        fkt_SetProcessDpiAwarenessContext);
+	if ((!setDpiAwarenessContext ||
+	     !setDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) &&
 	    !SetProcessDPIAware())
 		WLog_WARN(TAG, "DPI awareness setup failed: 0x%08lX", GetLastError());
 #else

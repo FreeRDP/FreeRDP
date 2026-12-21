@@ -6664,7 +6664,11 @@ int freerdp_client_settings_parse_command_line_arguments_with_flags(
 				return -1;
 			if (!value_to_uint(val, &result, 0, INT_MAX))
 				return -1;
+#if defined(_WIN32)
+			fp = _fdopen((int)result, "r");
+#else
 			fp = fdopen((int)result, "r");
+#endif
 			success = args_from_fp(fp, &aargc, &aargv, file, oargv[0]);
 		}
 		else if (strncmp(file, "env:", 4) == 0)

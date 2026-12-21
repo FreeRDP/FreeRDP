@@ -56,9 +56,19 @@ extern "C"
 }
 #endif
 
+#if defined(_MSC_VER) && !defined(__clang__)
+/* asserting compile time constants (sizeof, ...) is fine, do not report C4127 */
+#define WINPR_INT_ASSERT_MSVC_PUSH __pragma(warning(push)) __pragma(warning(disable : 4127))
+#define WINPR_INT_ASSERT_MSVC_POP __pragma(warning(pop))
+#else
+#define WINPR_INT_ASSERT_MSVC_PUSH
+#define WINPR_INT_ASSERT_MSVC_POP
+#endif
+
 #define WINPR_ASSERT_AT(cond, file, fkt, line)                                                     \
 	do                                                                                             \
 	{                                                                                              \
+		WINPR_INT_ASSERT_MSVC_PUSH                                                                 \
 		WINPR_PRAGMA_DIAG_PUSH                                                                     \
 		WINPR_PRAGMA_DIAG_TAUTOLOGICAL_CONSTANT_OUT_OF_RANGE_COMPARE                               \
 		WINPR_PRAGMA_DIAG_TAUTOLOGICAL_VALUE_RANGE_COMPARE                                         \
@@ -72,6 +82,7 @@ extern "C"
 		WINPR_DO_COVERITY_PRAGMA(                                                                  \
 		    coverity compliance end_block 'CONSTANT_EXPRESSION_RESULT' 'NO_EFFECT')                \
 		WINPR_PRAGMA_DIAG_POP                                                                      \
+		WINPR_INT_ASSERT_MSVC_POP                                                                  \
 	} while (0)
 #define WINPR_ASSERT(cond) WINPR_ASSERT_AT((cond), __FILE__, __func__, __LINE__)
 

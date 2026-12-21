@@ -526,7 +526,7 @@ static BOOL tsg_ndr_read_string(wLog* log, wStream* s, WCHAR** str, UINT32* pLen
 WINPR_ATTR_NODISCARD
 static BOOL tsg_ndr_read_packet_header(wLog* log, wStream* s, TSG_PACKET_HEADER* header)
 {
-	const UINT32 ComponentId = TS_GATEWAY_TRANSPORT;
+	const UINT16 ComponentId = TS_GATEWAY_TRANSPORT;
 
 	WINPR_ASSERT(header);
 	if (!Stream_CheckAndLogRequiredLengthOfSizeWLog(log, s, 2, sizeof(UINT16)))

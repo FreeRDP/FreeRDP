@@ -597,11 +597,12 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 	 * before a modifier. */
 	const SDL_Keymod mods = ev.mod;
 
+	const auto hotkeyScancode = static_cast<uint32_t>(ev.scancode);
 	if (_hotkeysEnabled && (mods & _hotkeyModmask) == _hotkeyModmask)
 	{
 		if (ev.type == SDL_EVENT_KEY_DOWN)
 		{
-			if (ev.scancode == _hotkeyFullscreen)
+			if (hotkeyScancode == _hotkeyFullscreen)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, toggling fullscreen state",
 				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyFullscreen));
@@ -609,7 +610,7 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 					return false;
 				return _sdl->toggleFullscreen();
 			}
-			if (ev.scancode == _hotkeyResizable)
+			if (hotkeyScancode == _hotkeyResizable)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, toggling resizeable state",
 				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyResizable));
@@ -618,7 +619,7 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 				return _sdl->toggleResizeable();
 			}
 
-			if (ev.scancode == _hotkeyGrab)
+			if (hotkeyScancode == _hotkeyGrab)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, toggling grab state",
 				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyGrab));
@@ -626,7 +627,7 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 					return false;
 				return keyboard_grab(ev.windowID, !_sdl->grabKeyboard());
 			}
-			if (ev.scancode == _hotkeyDisconnect)
+			if (hotkeyScancode == _hotkeyDisconnect)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, disconnecting RDP session",
 				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyDisconnect));
@@ -635,7 +636,7 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 				std::ignore = _sdl->abortConnect();
 				return true;
 			}
-			if (ev.scancode == _hotkeyInfo)
+			if (hotkeyScancode == _hotkeyInfo)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, toggling the overlay",
 				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyInfo));
@@ -643,7 +644,7 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 					return false;
 				return _sdl->toggleOverlay();
 			}
-			if (ev.scancode == _hotkeyMinimize)
+			if (hotkeyScancode == _hotkeyMinimize)
 			{
 				WLog_Print(_sdl->getWLog(), WLOG_INFO, "%s+<%s> pressed, minimizing client",
 				           masktostr(_hotkeyModmask).c_str(), sdl_scancode_name(_hotkeyMinimize));

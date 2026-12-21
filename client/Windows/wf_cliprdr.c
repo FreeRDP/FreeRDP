@@ -539,7 +539,7 @@ static ULONG STDMETHODCALLTYPE CliprdrDataObject_AddRef(IDataObject* This)
 	CliprdrDataObject* instance = (CliprdrDataObject*)This;
 
 	if (!instance)
-		return E_INVALIDARG;
+		return 0;
 
 	return InterlockedIncrement(&instance->m_lRefCount);
 }
@@ -550,7 +550,7 @@ static ULONG STDMETHODCALLTYPE CliprdrDataObject_Release(IDataObject* This)
 	CliprdrDataObject* instance = (CliprdrDataObject*)This;
 
 	if (!instance)
-		return E_INVALIDARG;
+		return 0;
 
 	count = InterlockedDecrement(&instance->m_lRefCount);
 
@@ -1190,11 +1190,11 @@ static UINT cliprdr_send_tempdir(wfClipboard* clipboard)
 	CLIPRDR_TEMP_DIRECTORY tempDirectory;
 
 	if (!clipboard)
-		return -1;
+		return ERROR_INVALID_PARAMETER;
 
 	if (GetEnvironmentVariableA("TEMP", tempDirectory.szTempDir, sizeof(tempDirectory.szTempDir)) ==
 	    0)
-		return -1;
+		return ERROR_INTERNAL_ERROR;
 
 	return clipboard->context->TempDirectory(clipboard->context, &tempDirectory);
 }
@@ -2497,7 +2497,7 @@ wf_cliprdr_server_file_contents_response(CliprdrClientContext* context,
 		return ERROR_INTERNAL_ERROR;
 
 	if (fileContentsResponse->common.msgFlags != CB_RESPONSE_OK)
-		return E_FAIL;
+		return ERROR_INTERNAL_ERROR;
 
 	wfClipboard* clipboard = (wfClipboard*)context->custom;
 

@@ -112,12 +112,12 @@ LRESULT CALLBACK wf_ll_kbd_proc(int nCode, WPARAM wParam, LPARAM lParam)
 	if (g_parent_hWnd && g_main_hWnd)
 	{
 		wfc = (wfContext*)GetWindowLongPtr(g_main_hWnd, GWLP_USERDATA);
-		GUITHREADINFO gui_thread_info;
+		GUITHREADINFO gui_thread_info = WINPR_C_ARRAY_INIT;
 		gui_thread_info.cbSize = sizeof(GUITHREADINFO);
 		HWND fg_win_hwnd = GetForegroundWindow();
 		DWORD fg_win_thread_id = GetWindowThreadProcessId(fg_win_hwnd, &ext_proc_id);
-		BOOL result = GetGUIThreadInfo(fg_win_thread_id, &gui_thread_info);
-		if (gui_thread_info.hwndFocus != wfc->hWndParent)
+		const BOOL result = GetGUIThreadInfo(fg_win_thread_id, &gui_thread_info);
+		if (!result || (gui_thread_info.hwndFocus != wfc->hWndParent))
 		{
 			g_focus_hWnd = nullptr;
 			return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -370,8 +370,10 @@ static void wf_send_resize(wfContext* wfc)
 				targetWidth = windowRect.right - windowRect.left;
 				targetHeight = windowRect.bottom - windowRect.top;
 			}
-			if (freerdp_settings_get_uint32(settings, FreeRDP_SmartSizingWidth) != targetWidth ||
-			    freerdp_settings_get_uint32(settings, FreeRDP_SmartSizingHeight) != targetHeight)
+			if ((1ll * freerdp_settings_get_uint32(settings, FreeRDP_SmartSizingWidth) !=
+			     targetWidth) ||
+			    (1ll * freerdp_settings_get_uint32(settings, FreeRDP_SmartSizingHeight) !=
+			     targetHeight))
 			{
 				DISPLAY_CONTROL_MONITOR_LAYOUT layout = WINPR_C_ARRAY_INIT;
 
@@ -416,7 +418,6 @@ LRESULT CALLBACK wf_event_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam
 
 	if (wfc != nullptr)
 	{
-		rdpInput* input = wfc->common.context.input;
 		rdpSettings* settings = wfc->common.context.settings;
 
 		if (!g_parent_hWnd && wfc->hWndParent)

@@ -994,20 +994,25 @@ BOOL winpr_str_has_newlines(const char* str)
 
 	do
 	{
-		char c = *str++;
+		const unsigned char c = (unsigned char)*str++;
 
 		switch (c)
 		{
 			case '\r':
 			case '\n':
-			case 0x0b:       /* VT vertical tab */
-			case 0x0c:       /* FF form feed */
-			case (char)0x85: /* NEL next line */
+			case 0x0b: /* VT vertical tab */
+			case 0x0c: /* FF form feed */
+			case 0x85: /* NEL next line */
 				return TRUE;
-			case (char)0xE2:
+			case 0xE2:
 			{
-				if ((str[0] == (char)0x80) && ((str[1] == (char)0xA8) || (str[1] == (char)0xA9)))
-					return TRUE;
+				const unsigned char c1 = (unsigned char)str[0];
+				if (c1 == 0x80)
+				{
+					const unsigned char c2 = (unsigned char)str[1];
+					if ((c2 == 0xA8) || (c2 == 0xA9))
+						return TRUE;
+				}
 			}
 			break;
 

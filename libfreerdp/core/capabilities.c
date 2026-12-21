@@ -1189,7 +1189,7 @@ static BOOL rdp_write_pointer_capability_set(wLog* log, wStream* s, const rdpSet
 		return FALSE;
 
 	WINPR_ASSERT(settings);
-	const UINT32 colorPointerFlag =
+	const UINT16 colorPointerFlag =
 	    1; /* [MS-RDPBCGR] 2.2.7.1.5 Pointer Capability Set (TS_POINTER_CAPABILITYSET)
 	        * colorPointerFlag is ignored and always assumed to be TRUE */
 	Stream_Write_UINT16(s, colorPointerFlag); /* colorPointerFlag (2 bytes) */
