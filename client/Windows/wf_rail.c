@@ -320,8 +320,10 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 xPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
+			const UINT16 yPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
 			const UINT16 inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON1;
 
 			if (input)
@@ -334,8 +336,10 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 xPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
+			const UINT16 yPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
 			const UINT16 inputFlags = PTR_FLAGS_BUTTON1;
 
 			if (input)
@@ -348,8 +352,10 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 xPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
+			const UINT16 yPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
 			const UINT16 inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON2;
 
 			if (input)
@@ -362,8 +368,10 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 xPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
+			const UINT16 yPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
 			const UINT16 inputFlags = PTR_FLAGS_BUTTON2;
 
 			if (input)
@@ -376,8 +384,10 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 xPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
+			const UINT16 yPos =
+			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
 			const UINT16 inputFlags = PTR_FLAGS_MOVE;
 
 			if (input)
