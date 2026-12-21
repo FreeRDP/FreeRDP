@@ -10,7 +10,6 @@
             <connections>
                 <outlet property="_dummy_textfield" destination="12" id="22"/>
                 <outlet property="_session_scrollview" destination="11" id="23"/>
-                <outlet property="_session_toolbar" destination="3" id="27"/>
                 <outlet property="_session_view" destination="13" id="26"/>
                 <outlet property="view" destination="1" id="21"/>
             </connections>
@@ -46,31 +45,12 @@
                         <outlet property="delegate" destination="-1" id="28"/>
                     </connections>
                 </scrollView>
-                <toolbar opaque="NO" clearsContextBeforeDrawing="NO" contentMode="scaleToFill" barStyle="blackTranslucent" id="3">
-                    <rect key="frame" x="0.0" y="-66" width="320" height="44"/>
-                    <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
-                    <items>
-                        <barButtonItem image="keyboard" catalog="system" style="plain" id="4">
-                            <connections>
-                                <action selector="toggleKeyboard:" destination="-1" id="33"/>
-                            </connections>
-                        </barButtonItem>
-                        <barButtonItem style="plain" systemItem="flexibleSpace" id="9"/>
-                        <barButtonItem image="nosign" catalog="system" style="plain" id="10">
-                            <connections>
-                                <action selector="disconnectSession:" destination="-1" id="31"/>
-                            </connections>
-                        </barButtonItem>
-                    </items>
-                </toolbar>
             </subviews>
             <color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
             <freeformSimulatedSizeMetrics key="simulatedDestinationMetrics"/>
         </view>
     </objects>
     <resources>
-        <image name="keyboard" catalog="system" width="128" height="128"/>
-        <image name="nosign" catalog="system" width="128" height="128"/>
         <systemColor name="labelColor">
             <color red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
         </systemColor>

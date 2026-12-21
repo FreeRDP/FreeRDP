@@ -244,6 +244,15 @@ static void freeArguments(int argc, char **argv)
 			break;
 	}
 
+	// sound (TSXAudioPlaybackOptions match AUDIO_MODE_*)
+	const int audio_mode = [_params intForKey:@"audio_mode"];
+	if (!addArgument(&argc, &argv, "/audio-mode:%d", audio_mode))
+		goto out_free;
+
+	if (audio_mode == TSXAudioPlaybackLocal)
+		if (!addArgument(&argc, &argv, "/sound"))
+			goto out_free;
+
 	// ts gateway settings
 	if ([_params boolForKey:@"enable_tsg_settings"])
 	{

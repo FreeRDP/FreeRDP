@@ -142,14 +142,12 @@
 	[super viewDidLayoutSubviews];
 
 	const CGRect bounds = [[self view] bounds];
-	const UIEdgeInsets safe = [[self view] safeAreaInsets];
-	const CGFloat x = safe.left;
-	const CGFloat w = bounds.size.width - safe.left - safe.right;
+	const CGFloat top = [[self view] safeAreaInsets].top;
+	const CGFloat w = bounds.size.width;
 	CGFloat searchH = CGRectGetHeight([_searchBar frame]);
 
-	[_searchBar setFrame:CGRectMake(x, safe.top, w, searchH)];
-	[_tableView
-	    setFrame:CGRectMake(x, safe.top + searchH, w, bounds.size.height - safe.top - searchH)];
+	[_searchBar setFrame:CGRectMake(0, top, w, searchH)];
+	[_tableView setFrame:CGRectMake(0, top + searchH, w, bounds.size.height - top - searchH)];
 }
 
 - (void)viewWillDisappear:(BOOL)animated

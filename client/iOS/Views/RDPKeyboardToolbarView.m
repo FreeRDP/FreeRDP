@@ -71,6 +71,7 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
                  target:(id)target
                  action:(SEL)action;
 - (void)updateFadeMask;
+- (void)stopRepeat;
 @end
 
 @implementation RDPKeyboardToolbarView
@@ -81,6 +82,11 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	if (self)
 	{
 		[self setAutoresizingMask:UIViewAutoresizingFlexibleWidth];
+#if defined(__IPHONE_27_1) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1)
+		if (@available(iOS 27.1, *))
+			[self registerForTraitChanges:[UITraitCollection systemTraitsAffectingVerticalBarEdge]
+			                   withAction:@selector(setNeedsLayout)];
+#endif
 
 		_bar = [[UIView alloc] initWithFrame:CGRectZero];
 		[self addSubview:_bar];
@@ -167,12 +173,28 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 		                   action:@selector(playInputClick:)
 		         forControlEvents:UIControlEventTouchUpInside];
 		[_bar addSubview:_toggle_button];
+
+		// backspace repeats while held, like the advanced keyboard's
+		_target = target;
+		_backspace_button = [RDPCreateKeyButton(nil, [UIImage systemImageNamed:@"delete.left"
+		                                                     withConfiguration:config]) retain];
+		[_backspace_button setAccessibilityLabel:NSLocalizedString(@"Backspace", @"Backspace key")];
+		[_backspace_button addTarget:self
+		                      action:@selector(backspaceDown:)
+		            forControlEvents:UIControlEventTouchDown];
+		[_backspace_button addTarget:self
+		                      action:@selector(backspaceUp:)
+		            forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+		                             UIControlEventTouchCancel];
+		[_bar addSubview:_backspace_button];
 	}
 	return self;
 }
 
 - (void)dealloc
 {
+	[self stopRepeat];
+	[_backspace_button release];
 	[_bar release];
 	[_background release];
 	[_keys_container release];
@@ -196,23 +218,56 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	[self setNeedsLayout];
 }
 
+// on ios 27.1+ (iphone duo), the keyboard extends beyond the safe area, so the toolbar does too.
+- (UIEdgeInsets)sideInsets
+{
+	UIEdgeInsets safe = [self safeAreaInsets];
+#if defined(__IPHONE_27_1) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1)
+	if (@available(iOS 27.1, *))
+	{
+		const UIVerticalBarEdge edge = [[self traitCollection] verticalBarEdge];
+		const BOOL rtl = [self effectiveUserInterfaceLayoutDirection] ==
+		                 UIUserInterfaceLayoutDirectionRightToLeft;
+		if (edge != UIVerticalBarEdgeUnspecified)
+		{
+			// leading is the left edge in ltr, the right edge in rtl
+			if ((edge == UIVerticalBarEdgeLeading) != rtl)
+				safe.left = 0.0;
+			else
+				safe.right = 0.0;
+		}
+	}
+#endif
+	return safe;
+}
+
 - (void)layoutSubviews
 {
 	[super layoutSubviews];
 
-	UIEdgeInsets safe = [self safeAreaInsets];
-	CGFloat barWidth = [self bounds].size.width - safe.left - safe.right - 2 * kBarSideMargin;
-	[_bar setFrame:CGRectMake(safe.left + kBarSideMargin, (kViewHeight - kBarHeight) * 0.5,
-	                          barWidth, kBarHeight)];
+	const CGFloat keyWidth = RDPGetKeyboardToolbarMetrics()->keyWidth;
+	const NSUInteger count = [_key_buttons count];
+
+	// hug the keys and center the bar when there is room, otherwise fill and scroll
+	const UIEdgeInsets side = [self sideInsets];
+	const CGFloat available =
+	    MAX([self bounds].size.width - side.left - side.right - 2 * kBarSideMargin, 0.0);
+	// scrolling keys, divider, backspace and toggle
+	const CGFloat content =
+	    2 * kKeyInset + count * (keyWidth + kKeySpacing) + 2 * kDividerGap + 2 * keyWidth;
+	const CGFloat barWidth = MIN(available, content);
+	[_bar setFrame:CGRectMake(side.left + kBarSideMargin + (available - barWidth) * 0.5,
+	                          (kViewHeight - kBarHeight) * 0.5, barWidth, kBarHeight)];
 	[_background setFrame:[_bar bounds]];
 	RDPUpdateGlassCapsuleCorners(_background);
 
-	const CGFloat keyWidth = RDPGetKeyboardToolbarMetrics()->keyWidth;
 	const CGFloat keyY = (kBarHeight - kKeyHeight) * 0.5;
 	const CGFloat toggleX = barWidth - kKeyInset - keyWidth;
-	const CGFloat dividerX = toggleX - kDividerGap;
+	const CGFloat backspaceX = toggleX - kKeySpacing - keyWidth;
+	const CGFloat dividerX = backspaceX - kDividerGap;
 
 	[_toggle_button setFrame:CGRectMake(toggleX, keyY, keyWidth, kKeyHeight)];
+	[_backspace_button setFrame:CGRectMake(backspaceX, keyY, keyWidth, kKeyHeight)];
 	[_divider setFrame:CGRectMake(dividerX - 0.5, (kBarHeight - kDividerHeight) * 0.5, 1.0,
 	                              kDividerHeight)];
 
@@ -221,17 +276,11 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	[_keys_container setFrame:CGRectMake(kKeyInset, 0.0, keysWidth, kBarHeight)];
 	[_keys_scrollview setFrame:[_keys_container bounds]];
 
-	const NSUInteger count = [_key_buttons count];
-	const CGFloat spacingTotal = kKeySpacing * (count - 1);
-	CGFloat width = keyWidth;
-	if (keysWidth > count * keyWidth + spacingTotal)
-		width = MIN((keysWidth - spacingTotal) / count, keyWidth * 1.35);
-
 	CGFloat x = 0.0;
 	for (UIButton *btn in _key_buttons)
 	{
-		[btn setFrame:CGRectMake(x, keyY, width, kKeyHeight)];
-		x += width + kKeySpacing;
+		[btn setFrame:CGRectMake(x, keyY, keyWidth, kKeyHeight)];
+		x += keyWidth + kKeySpacing;
 	}
 	[_keys_scrollview setContentSize:CGSizeMake(MAX(x - kKeySpacing, 0.0), kBarHeight)];
 
@@ -250,6 +299,40 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 - (void)setExtendedKeyboardActive:(BOOL)active
 {
 	[_toggle_button setSelected:active];
+}
+
+- (void)willMoveToWindow:(UIWindow *)newWindow
+{
+	if (newWindow == nil)
+		[self stopRepeat];
+	[super willMoveToWindow:newWindow];
+}
+
+- (void)backspaceDown:(UIButton *)sender
+{
+	[self stopRepeat];
+	[self playInputClick:sender];
+	[self repeatTimerFired:nil];
+
+	_repeat_timer = [[NSTimer timerWithTimeInterval:RDPKeyRepeatInterval
+	                                         target:self
+	                                       selector:@selector(repeatTimerFired:)
+	                                       userInfo:nil
+	                                        repeats:YES] retain];
+	[_repeat_timer setFireDate:[NSDate dateWithTimeIntervalSinceNow:RDPKeyRepeatDelay]];
+	[[NSRunLoop currentRunLoop] addTimer:_repeat_timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)backspaceUp:(UIButton *)sender
+{
+	(void)sender;
+	[self stopRepeat];
+}
+
+- (void)repeatTimerFired:(NSTimer *)timer
+{
+	(void)timer;
+	[_backspace_button sendAction:@selector(pressBackspaceKey:) to:_target forEvent:nil];
 }
 
 - (BOOL)enableInputClicksWhenVisible
@@ -289,6 +372,13 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	    forControlEvents:UIControlEventTouchUpInside];
 	[_keys_scrollview addSubview:btn];
 	[_key_buttons addObject:btn];
+}
+
+- (void)stopRepeat
+{
+	[_repeat_timer invalidate];
+	[_repeat_timer release];
+	_repeat_timer = nil;
 }
 
 // if the button overflows, display a fade out.
