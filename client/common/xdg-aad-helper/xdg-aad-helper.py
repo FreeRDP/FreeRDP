@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """ XDG "native browser" AAD auth helper.
 
-
+Opens the sign-in page with xdg-open, i.e. in the desktop's default browser. If the environment
+variable FREERDP_AAD_BROWSER is set and not empty, the program it names is run with the URL as
+its only argument instead: one program, a name looked up on PATH or a path, run directly, not
+through a shell and not split into words (a browser that needs options is named through a
+wrapper script). If that program cannot be started, the navigate request fails; the sign-in is
+never handed to the default browser instead.
 """
 import json
 import os
@@ -17,6 +22,8 @@ import uuid
 DEFAULT_TIMEOUT_MS = 180000
 BROKER_SCHEME = "ms-appx-web://"
 DESKTOP_FILE_NAME = "freerdp-aad-handler.desktop"
+BROWSER_ENV = "FREERDP_AAD_BROWSER"
+BROWSER_URL_SCHEME = "https"
 
 
 def locate_handler_path() -> str | None:
@@ -91,6 +98,19 @@ def ensure_handler_installed() -> None:
     except OSError as exc:
         print(f"[xdg-aad-helper] warning: could not register as the default handler for "
               f"x-scheme-handler/ms-appx-web: {exc}", file=sys.stderr)
+
+
+def start_browser(browser: str, url: str) -> str | None:
+    """Starts the browser that shows the sign-in page: the program named by FREERDP_AAD_BROWSER,
+    or xdg-open when that is not set. Returns None once it started, or the navigate request's
+    error message if it could not be started."""
+    program = browser or "xdg-open"
+    try:
+        subprocess.Popen([program, url])
+    except OSError as exc:
+        print(f"[xdgopen-aad-helper] could not start {program!r}: {exc}", file=sys.stderr)
+        return f"browser_not_started: {program}: {exc.strerror or exc}"
+    return None
 
 
 def import_handle(arg_value: str) -> int:
@@ -221,10 +241,19 @@ class Session:
                   "opens the system browser and cannot override its User-Agent; ignoring "
                   "user_agent", file=sys.stderr)
 
+        browser = os.environ.get(BROWSER_ENV, "")
+
+        error = None
         if not redirect_uri.lower().startswith(BROKER_SCHEME):
+            error = "unsupported_redirect_scheme"
+        elif browser and urllib.parse.urlparse(url).scheme.lower() != BROWSER_URL_SCHEME:
+            # the URL is the browser's only argument: hand it only an https address, never
+            # anything else (e.g. one starting with "-", which the browser would take as an option)
+            error = "unsupported_url_scheme"
+        if error:
             with self.lock:
                 self.current = None
-            self.channel.send(make_error(msg_id, 1, "unsupported_redirect_scheme"))
+            self.channel.send(make_error(msg_id, 1, error))
             return
 
         effective_url, state.had_original_state = rewrite_state(url, state.freerdp_id)
@@ -238,16 +267,16 @@ class Session:
 
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         redirect_url = None
-        error = None
         try:
             server.bind(sock_path)
             os.chmod(sock_path, 0o600)
             server.listen(1)
             server.settimeout(0.5)
 
-            print(f"[xdgopen-aad-helper] navigate: opening browser for {effective_url!r} "
-                  f"(title={title!r}), waiting on {sock_path}", file=sys.stderr)
-            subprocess.Popen(["xdg-open", effective_url])
+            print(f"[xdgopen-aad-helper] navigate: opening {browser or 'the default browser'} "
+                  f"for {effective_url!r} (title={title!r}), waiting on {sock_path}",
+                  file=sys.stderr)
+            error = start_browser(browser, effective_url)
 
             deadline = time.monotonic() + timeout_ms / 1000.0
             while redirect_url is None and error is None:
