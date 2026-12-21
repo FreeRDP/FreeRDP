@@ -88,10 +88,8 @@ static const UINT32 MPPC_MATCH_TABLE[256] = {
 int mppc_decompress(MPPC_CONTEXT* mppc, const BYTE* pSrcData, UINT32 SrcSize,
                     const BYTE** ppDstData, UINT32* pDstSize, UINT32 flags)
 {
-	BYTE Literal = 0;
 	UINT32 CopyOffset = 0;
 	UINT32 LengthOfMatch = 0;
-	UINT32 accumulator = 0;
 	BYTE* HistoryPtr = nullptr;
 	BYTE* HistoryBuffer = nullptr;
 	BYTE* HistoryBufferEnd = nullptr;
@@ -140,7 +138,7 @@ int mppc_decompress(MPPC_CONTEXT* mppc, const BYTE* pSrcData, UINT32 SrcSize,
 
 	while ((bs->length - bs->position) >= 8)
 	{
-		accumulator = bs->accumulator;
+		UINT32 accumulator = bs->accumulator;
 
 		/**
 		 * Literal Encoding
@@ -158,7 +156,7 @@ int mppc_decompress(MPPC_CONTEXT* mppc, const BYTE* pSrcData, UINT32 SrcSize,
 			 * Literal, less than 0x80
 			 * bit 0 followed by the lower 7 bits of the literal
 			 */
-			Literal = ((accumulator & 0x7F000000) >> 24);
+			const BYTE Literal = ((accumulator & 0x7F000000) >> 24);
 			*(HistoryPtr) = Literal;
 			HistoryPtr++;
 			BitStream_Shift(bs, 8);
@@ -170,7 +168,7 @@ int mppc_decompress(MPPC_CONTEXT* mppc, const BYTE* pSrcData, UINT32 SrcSize,
 			 * Literal, greater than 0x7F
 			 * bits 10 followed by the lower 7 bits of the literal
 			 */
-			Literal = ((accumulator & 0x3F800000) >> 23) + 0x80;
+			const BYTE Literal = ((accumulator & 0x3F800000) >> 23) + 0x80;
 			*(HistoryPtr) = Literal;
 			HistoryPtr++;
 			BitStream_Shift(bs, 9);
