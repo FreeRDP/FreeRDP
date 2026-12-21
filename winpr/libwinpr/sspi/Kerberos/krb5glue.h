@@ -84,6 +84,11 @@ krb5_error_code krb5glue_verify_checksum_iov(krb5_context ctx, krb5glue_key key,
 #define krb5glue_get_prompt_type(ctx, prompts, index) prompts[index].type
 
 #define krb5glue_creds_getkey(creds) creds.session
+
+/* Heimdal spells the MIT KRB5KDC_ERR_* codes as KRB5_KDC_ERR_* */
+#if !defined(KRB5KDC_ERR_WRONG_REALM) && defined(KRB5_KDC_ERR_WRONG_REALM)
+#define KRB5KDC_ERR_WRONG_REALM KRB5_KDC_ERR_WRONG_REALM
+#endif
 #else
 #error "Missing implementation for KRB5 provider"
 #endif
