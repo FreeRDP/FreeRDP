@@ -53,6 +53,7 @@ static inline pstatus_t sse_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstDat
 	const UINT32 rem2 = nWidth % 4;
 	if (rem2 != 0)
 		width -= rem2;
+	width -= MIN(4, width);
 
 	for (int64_t y = 0; y < nHeight; y++)
 	{
