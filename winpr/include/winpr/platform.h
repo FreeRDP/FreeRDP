@@ -758,7 +758,9 @@ WINPR_PRAGMA_DIAG_POP
 
 #define WINPR_ALIGN64 DECLSPEC_ALIGN(8)
 
-#if defined(__cplusplus) && (__cplusplus >= 201703L)
+/* MSVC reports __cplusplus as 199711L unless /Zc:__cplusplus is used, _MSVC_LANG is accurate */
+#if defined(__cplusplus) && \
+    ((__cplusplus >= 201703L) || (defined(_MSVC_LANG) && (_MSVC_LANG >= 201703L)))
 #define WINPR_ATTR_UNUSED [[maybe_unused]] /** @since version 3.12.0 */
 #elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
 #define WINPR_ATTR_UNUSED [[maybe_unused]] /** @since version 3.12.0 */

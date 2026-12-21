@@ -374,10 +374,10 @@ static UINT32 nsc_rle_encode(const BYTE* WINPR_RESTRICT in, BYTE* WINPR_RESTRICT
 			*out++ = *in;
 			*out++ = *in;
 			*out++ = 0xFF;
-			*out++ = (runlength & 0x000000FF);
-			*out++ = (runlength & 0x0000FF00) >> 8;
-			*out++ = (runlength & 0x00FF0000) >> 16;
-			*out++ = (runlength & 0xFF000000) >> 24;
+			*out++ = (runlength & 0x000000FF) & 0xff;
+			*out++ = ((runlength & 0x0000FF00) >> 8) & 0xff;
+			*out++ = ((runlength & 0x00FF0000) >> 16) & 0xff;
+			*out++ = ((runlength & 0xFF000000) >> 24) & 0xff;
 			runlength = 1;
 			planeSize += 7;
 		}

@@ -302,7 +302,13 @@ static const scancode_entry_t map[] = {
 
 [[nodiscard]] static UINT32 sdl_get_kbd_modmask(SDL_Keymod mod)
 {
-	static const std::array<std::pair<SDL_Keymod, uint32_t>, 8> masks = {
+	struct ModMask
+	{
+		SDL_Keymod sdl;
+		uint32_t rdp;
+	};
+
+	static const std::array<ModMask, 8> masks = {
 		{ { SDL_KMOD_LSHIFT, FREERDP_CLIENT_KBD_MOD_LSHIFT },
 		  { SDL_KMOD_RSHIFT, FREERDP_CLIENT_KBD_MOD_RSHIFT },
 		  { SDL_KMOD_LALT, FREERDP_CLIENT_KBD_MOD_LMENU },

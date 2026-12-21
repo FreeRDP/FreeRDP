@@ -281,14 +281,7 @@ static void PrintRailIconInfo(const WINDOW_ORDER_INFO* orderInfo, const ICON_INF
 
 LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-	HDC hDC;
-	int x, y;
-	int width;
-	int height;
-	UINT32 xPos;
-	UINT32 yPos;
-	PAINTSTRUCT ps;
-	UINT32 inputFlags;
+	PAINTSTRUCT ps = WINPR_C_ARRAY_INIT;
 	wfContext* wfc = nullptr;
 	rdpInput* input = nullptr;
 	rdpContext* context = nullptr;
@@ -311,11 +304,11 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!wfc)
 				return 0;
 
-			hDC = BeginPaint(hWnd, &ps);
-			x = ps.rcPaint.left;
-			y = ps.rcPaint.top;
-			width = ps.rcPaint.right - ps.rcPaint.left + 1;
-			height = ps.rcPaint.bottom - ps.rcPaint.top + 1;
+			HDC hDC = BeginPaint(hWnd, &ps);
+			const int x = ps.rcPaint.left;
+			const int y = ps.rcPaint.top;
+			const int width = ps.rcPaint.right - ps.rcPaint.left + 1;
+			const int height = ps.rcPaint.bottom - ps.rcPaint.top + 1;
 			BitBlt(hDC, x, y, width, height, wfc->primary->hdc, railWindow->x + x,
 			       railWindow->y + y, SRCCOPY);
 			EndPaint(hWnd, &ps);
@@ -327,9 +320,9 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			yPos = GET_Y_LPARAM(lParam) + railWindow->y;
-			inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON1;
+			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
+			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON1;
 
 			if (input)
 				input->MouseEvent(input, inputFlags, xPos, yPos);
@@ -341,9 +334,9 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			yPos = GET_Y_LPARAM(lParam) + railWindow->y;
-			inputFlags = PTR_FLAGS_BUTTON1;
+			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
+			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 inputFlags = PTR_FLAGS_BUTTON1;
 
 			if (input)
 				input->MouseEvent(input, inputFlags, xPos, yPos);
@@ -355,9 +348,9 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			yPos = GET_Y_LPARAM(lParam) + railWindow->y;
-			inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON2;
+			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
+			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON2;
 
 			if (input)
 				input->MouseEvent(input, inputFlags, xPos, yPos);
@@ -369,9 +362,9 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			yPos = GET_Y_LPARAM(lParam) + railWindow->y;
-			inputFlags = PTR_FLAGS_BUTTON2;
+			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
+			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 inputFlags = PTR_FLAGS_BUTTON2;
 
 			if (input)
 				input->MouseEvent(input, inputFlags, xPos, yPos);
@@ -383,9 +376,9 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			xPos = GET_X_LPARAM(lParam) + railWindow->x;
-			yPos = GET_Y_LPARAM(lParam) + railWindow->y;
-			inputFlags = PTR_FLAGS_MOVE;
+			const UINT16 xPos = GET_X_LPARAM(lParam) + railWindow->x;
+			const UINT16 yPos = GET_Y_LPARAM(lParam) + railWindow->y;
+			const UINT16 inputFlags = PTR_FLAGS_MOVE;
 
 			if (input)
 				input->MouseEvent(input, inputFlags, xPos, yPos);

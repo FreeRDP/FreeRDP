@@ -228,7 +228,7 @@ static BOOL mac_shadow_input_synchronize_event(rdpShadowSubsystem* subsystem,
 	if (flags & KBD_SYNC_CAPS_LOCK)
 		mac->modifiers |= kCGEventFlagMaskAlphaShift;
 	else
-		mac->modifiers &= ~kCGEventFlagMaskAlphaShift;
+		mac->modifiers &= ~((CGEventFlags)kCGEventFlagMaskAlphaShift);
 
 	WLog_DBG(TAG, "synchronize 0x%08" PRIx32 ": caps lock %s", flags,
 	         (flags & KBD_SYNC_CAPS_LOCK) ? "on" : "off");
@@ -586,8 +586,9 @@ static void mac_shadow_on_frame(void* context, CVPixelBufferRef frame, const CGR
 	macShadowSubsystem* mac = (macShadowSubsystem*)context;
 	WINPR_ASSERT(mac);
 
-	const CGRect frameRect = CGRectMake(0.0, 0.0, 1.0 * CVPixelBufferGetWidth(frame),
-	                                    1.0 * CVPixelBufferGetHeight(frame));
+	const size_t frameWidth = CVPixelBufferGetWidth(frame);
+	const size_t frameHeight = CVPixelBufferGetHeight(frame);
+	const CGRect frameRect = CGRectMake(0.0, 0.0, (CGFloat)frameWidth, (CGFloat)frameHeight);
 
 	EnterCriticalSection(&mac->frameLock);
 
