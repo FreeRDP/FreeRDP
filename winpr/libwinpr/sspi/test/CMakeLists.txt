@@ -19,6 +19,7 @@ set(${MODULE_PREFIX}_TESTS
     TestSspiNTLM.c
     TestSspiPasswordHash.c
     TestCredentialZeroing.c
+    TestNegotiateLoopback.c
 )
 
 # Includes Kerberos/kerberos.c directly to reach the static SSPI entry points.
