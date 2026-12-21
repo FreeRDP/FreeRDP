@@ -391,7 +391,12 @@ static void krb5_free_principal_contents(krb5_context ctx, krb5_principal princi
 {
 	WINPR_ASSERT(principal);
 	krb5_free_data_contents(ctx, &principal->realm);
-	krb5_free_data(ctx, principal->data);
+	if (principal->data)
+	{
+		for (krb5_int32 i = 0; i < principal->length; i++)
+			krb5_free_data_contents(ctx, &principal->data[i]);
+		free(principal->data);
+	}
 }
 
 WINPR_ATTR_NODISCARD
