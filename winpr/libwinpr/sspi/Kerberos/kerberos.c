@@ -253,7 +253,10 @@ static krb5_error_code krb5_prompter(krb5_context context, void* data,
 
 			memcpy(reply->data, data, len);
 			if (len < reply->length)
-				reply->data[len] = '\0';
+			{
+				char* tmp = reply->data;
+				tmp[len] = '\0'; /* krb5_data.data is void* in Heimdal */
+			}
 			reply->length = (UINT32)len;
 		}
 	}
@@ -486,11 +489,23 @@ static SECURITY_STATUS SEC_ENTRY kerberos_AcquireCredentialsHandleA(
 
 		CharUpperA(udomain);
 
+		/* A domain that already is the configured default realm needs no mapping. Heimdal's
+		 * krb5_get_host_realm() treats a name without a domain_realm entry as a host name and
+		 * returns its parent domain, e.g. LOCAL for TEST.LOCAL, where MIT returns nothing. */
+		char* configured_realm = nullptr;
+		const BOOL is_default_realm = (krb5_get_default_realm(ctx, &configured_realm) == 0) &&
+		                              configured_realm && (strcmp(configured_realm, udomain) == 0);
+		krb5_free_default_realm(ctx, configured_realm);
+
 		/* the realm of a DNS-style domain, from the domain_realm mapping of krb5.conf */
 		const char* realm = udomain;
 		char** host_realms = nullptr;
-		if (strchr(udomain, '.') && (krb5_get_host_realm(ctx, domain, &host_realms) == 0) &&
-		    host_realms && host_realms[0] && (strnlen(host_realms[0], 1) > 0))
+		if (is_default_realm)
+		{
+			/* use the domain as the realm */
+		}
+		else if (strchr(udomain, '.') && (krb5_get_host_realm(ctx, domain, &host_realms) == 0) &&
+		         host_realms && host_realms[0] && (strnlen(host_realms[0], 1) > 0))
 			realm = host_realms[0];
 		else
 		{

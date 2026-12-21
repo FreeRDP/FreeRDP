@@ -15,8 +15,10 @@
  *   WINPR_TEST_KRB5_KEYTAB    keytab holding the service key
  *   WINPR_TEST_KRB5_TARGET    service principal, e.g. TERMSRV/localhost
  *
- * KRB5_CONFIG must point at a krb5.conf for that realm. Without these variables the
- * Kerberos cases are skipped and only the direct NTLM case runs.
+ * KRB5_CONFIG must point at a krb5.conf for that realm. USER, DOMAIN, PASSWORD and TARGET
+ * are all required, KEYTAB is optional (the default keytab is used without it). If any
+ * required variable is missing, or WinPR was built without Kerberos, the Kerberos cases are
+ * skipped and only the direct NTLM case runs.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -448,6 +450,21 @@ static BOOL write_sam_file(LoopbackEnv* env)
 	return TRUE;
 }
 
+/* Returns buffer if the variable is set to a non-empty value that fits, nullptr otherwise.
+ * GetEnvironmentVariable returns the required size (not 0) when the buffer is too small,
+ * so a nonzero return alone does not mean the buffer was filled. */
+WINPR_ATTR_NODISCARD
+static char* get_env(const char* name, char* buffer, DWORD size)
+{
+	const DWORD rc = GetEnvironmentVariableX(name, buffer, size);
+	if ((rc == 0) || (rc >= size) || (buffer[0] == '\0'))
+	{
+		buffer[0] = '\0';
+		return nullptr;
+	}
+	return buffer;
+}
+
 int TestNegotiateLoopback(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -480,38 +497,25 @@ int TestNegotiateLoopback(int argc, char* argv[])
 	char keytab[512] = WINPR_C_ARRAY_INIT;
 	char target[512] = WINPR_C_ARRAY_INIT;
 
-	BOOL haveRealm = TRUE;
-	env.user = "TestUser";
-	if (GetEnvironmentVariableX("WINPR_TEST_KRB5_USER", user, sizeof(user)) != 0)
-	{
-		haveRealm = FALSE;
-		env.user = user;
-	}
+	char* envUser = get_env("WINPR_TEST_KRB5_USER", user, sizeof(user));
+	char* envDomain = get_env("WINPR_TEST_KRB5_DOMAIN", domain, sizeof(domain));
+	char* envPassword = get_env("WINPR_TEST_KRB5_PASSWORD", pwd, sizeof(pwd));
+	char* envTarget = get_env("WINPR_TEST_KRB5_TARGET", target, sizeof(target));
 
-	env.domain = "TESTDOMAIN";
-	if (GetEnvironmentVariableX("WINPR_TEST_KRB5_DOMAIN", domain, sizeof(domain)) != 0)
-	{
-		haveRealm = FALSE;
-		env.domain = domain;
-	}
+	/* The Kerberos cases need the whole realm description, a partial one is not enough */
+	const BOOL haveRealm = envUser && envDomain && envPassword && envTarget;
 
-	env.password = "TestPassword1!";
-	if (GetEnvironmentVariableX("WINPR_TEST_KRB5_PASSWORD", pwd, sizeof(pwd)) != 0)
-	{
-		haveRealm = FALSE;
-		env.password = pwd;
-	}
-	if (GetEnvironmentVariableX("WINPR_TEST_KRB5_KEYTAB", keytab, sizeof(keytab)) != 0)
-	{
-		env.keytab = keytab;
-	}
+	env.user = envUser ? envUser : "TestUser";
+	env.domain = envDomain ? envDomain : "TESTDOMAIN";
+	env.password = envPassword ? envPassword : "TestPassword1!";
+	env.target = envTarget ? envTarget : "TERMSRV/localhost";
+	env.keytab = get_env("WINPR_TEST_KRB5_KEYTAB", keytab, sizeof(keytab));
 
-	env.target = "TERMSRV/localhost";
-	if (GetEnvironmentVariableX("WINPR_TEST_KRB5_TARGET", target, sizeof(target)) != 0)
-	{
-		haveRealm = FALSE;
-		env.target = target;
-	}
+#if defined(TEST_SSPI_WITH_KRB5)
+	const BOOL haveKerberos = TRUE;
+#else
+	const BOOL haveKerberos = FALSE;
+#endif
 
 	if (!write_sam_file(&env))
 		return -1;
@@ -523,6 +527,11 @@ int TestNegotiateLoopback(int argc, char* argv[])
 	int failed = 0;
 	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
 	{
+		if (cases[i].kerberos && !haveKerberos)
+		{
+			(void)printf("== %s: skipped, WinPR was built without Kerberos\n", cases[i].name);
+			continue;
+		}
 		if (cases[i].kerberos && !haveRealm)
 		{
 			(void)printf("== %s: skipped, no Kerberos test realm configured\n", cases[i].name);
