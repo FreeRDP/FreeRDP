@@ -79,8 +79,10 @@ BOOL mac_cursor_get(macCursorImage *image, double scale, UINT32 maxSize)
 
 		image->width = (UINT32)w;
 		image->height = (UINT32)h;
-		image->xHot = (UINT32)fmin(fmax(hot.x * scale, 0.0), width - 1.0);
-		image->yHot = (UINT32)fmin(fmax(hot.y * scale, 0.0), height - 1.0);
+		const double xHot = fmin(fmax(hot.x * scale, 0.0), width - 1.0);
+		const double yHot = fmin(fmax(hot.y * scale, 0.0), height - 1.0);
+		image->xHot = (UINT32)xHot;
+		image->yHot = (UINT32)yHot;
 		image->pixels = pixels;
 	}
 	return TRUE;
