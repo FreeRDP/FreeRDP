@@ -82,7 +82,7 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 	if (self)
 	{
 		[self setAutoresizingMask:UIViewAutoresizingFlexibleWidth];
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+#if defined(__IPHONE_27_1) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1)
 		if (@available(iOS 27.1, *))
 			[self registerForTraitChanges:[UITraitCollection systemTraitsAffectingVerticalBarEdge]
 			                   withAction:@selector(setNeedsLayout)];
@@ -222,7 +222,7 @@ static const RDPKeyboardToolbarMetrics *RDPGetKeyboardToolbarMetrics(void)
 - (UIEdgeInsets)sideInsets
 {
 	UIEdgeInsets safe = [self safeAreaInsets];
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+#if defined(__IPHONE_27_1) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1)
 	if (@available(iOS 27.1, *))
 	{
 		const UIVerticalBarEdge edge = [[self traitCollection] verticalBarEdge];

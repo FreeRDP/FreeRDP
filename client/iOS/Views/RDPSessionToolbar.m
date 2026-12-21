@@ -136,7 +136,7 @@ static const NSTimeInterval kAnimationDuration = 0.25;
 	UIView *parent = [self superview];
 	const CGFloat inset = kMargin + (kButtonSize + 2 * kPadding) * 0.5;
 	UIEdgeInsets safe = [parent safeAreaInsets];
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+#if defined(__IPHONE_27_1) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1)
 	if (@available(iOS 27.1, *))
 		safe.left = safe.right = 0.0;
 #endif
@@ -149,7 +149,7 @@ static const NSTimeInterval kAnimationDuration = 0.25;
 - (NSArray<NSValue *> *)occludedRegions
 {
 	NSMutableArray<NSValue *> *rects = [NSMutableArray array];
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+#if defined(__IPHONE_27_1) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1)
 	if (@available(iOS 27.1, *))
 	{
 		for (UIViewReservedRegion *region in [[self superview]
