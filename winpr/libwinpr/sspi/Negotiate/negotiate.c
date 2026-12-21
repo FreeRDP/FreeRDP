@@ -641,6 +641,31 @@ static BOOL negotiate_read_neg_token(PSecBuffer input, NegToken* token)
 	return TRUE;
 }
 
+/* SPNEGO may only report completion once the selected mechanism has completed and,
+ * if a mechListMIC is required, the peer's MIC has been verified. The peer's negState
+ * alone never decides this. Every SEC_E_OK return in the SPNEGO paths goes through here. */
+WINPR_ATTR_NODISCARD
+static SECURITY_STATUS negotiate_completion_status(const NEGOTIATE_CONTEXT* context)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->mech);
+
+	if (!context->mechComplete)
+	{
+		WLog_ERR(TAG, "SPNEGO completion before the %s mechanism completed",
+		         negotiate_mech_name(context->mech->oid));
+		return SEC_E_INVALID_TOKEN;
+	}
+
+	if (context->mic && !context->micVerified)
+	{
+		WLog_ERR(TAG, "SPNEGO completion without the required mechListMIC");
+		return SEC_E_INVALID_TOKEN;
+	}
+
+	return SEC_E_OK;
+}
+
 static SECURITY_STATUS negotiate_mic_exchange(NEGOTIATE_CONTEXT* context, NegToken* input_token,
                                               NegToken* output_token, PSecBuffer output_buffer)
 {
@@ -668,6 +693,7 @@ static SECURITY_STATUS negotiate_mic_exchange(NEGOTIATE_CONTEXT* context, NegTok
 		if (status != SEC_E_OK)
 			return status;
 
+		context->micVerified = TRUE;
 		output_token->negState = ACCEPT_COMPLETED;
 	}
 
@@ -845,6 +871,8 @@ static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
 		sspi_SecureHandleSetPackageId(phNewContext, SSPI_PACKAGE_NEGOTIATE);
 		sspi_SecureHandleSetLowerPointer(phNewContext, context);
 
+		context->mechComplete = (sub_status == SEC_E_OK);
+
 		if (!context->spnego)
 		{
 			status = sub_status;
@@ -881,6 +909,10 @@ static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
 		if (!negotiate_read_neg_token(input_buffer, &input_token))
 			return SEC_E_INVALID_TOKEN;
 
+		/* A reject ends the exchange in every state, not only on the first response */
+		if (input_token.negState == REJECT)
+			return SEC_E_LOGON_DENIED;
+
 		/* On first response check if the server doesn't like out preferred mech */
 		if (context->state < NEGOTIATE_STATE_NEGORESP && input_token.supportedMech.len &&
 		    !sspi_gss_oid_compare(&input_token.supportedMech, context->mech->oid))
@@ -900,6 +932,8 @@ static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
 
 			context->mech = mech;
 			context->mic = TRUE;
+			context->mechComplete = FALSE;
+			context->micVerified = FALSE;
 		}
 
 		/* Check neg_state (required on first response) */
@@ -949,6 +983,9 @@ static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
 
 			if (IsSecurityStatusError(status))
 				return status;
+
+			if (status == SEC_E_OK)
+				context->mechComplete = TRUE;
 		}
 
 		if (status == SEC_E_OK)
@@ -964,6 +1001,10 @@ static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
 		{
 			if (context->mic || input_token.negState != ACCEPT_COMPLETED)
 				return SEC_E_INVALID_TOKEN;
+
+			status = negotiate_completion_status(context);
+			if (status != SEC_E_OK)
+				return status;
 
 			if (output_buffer)
 				output_buffer->cbBuffer = 0;
@@ -981,13 +1022,29 @@ static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
 
 	if (input_token.negState == ACCEPT_COMPLETED)
 	{
+		/* The acceptor cannot have completed while we still hold a mech token for it */
+		if (output_token.mechToken.cbBuffer > 0)
+		{
+			WLog_ERR(TAG, "Acceptor completed before consuming the final initiator token");
+			status = SEC_E_INVALID_TOKEN;
+			goto cleanup;
+		}
+
+		status = negotiate_completion_status(context);
+		if (status != SEC_E_OK)
+			goto cleanup;
+
 		if (output_buffer)
 			output_buffer->cbBuffer = 0;
-		return SEC_E_OK;
+		goto cleanup;
 	}
 
 	if (output_token.negState == ACCEPT_COMPLETED)
-		status = SEC_E_OK;
+	{
+		status = negotiate_completion_status(context);
+		if (status != SEC_E_OK)
+			goto cleanup;
+	}
 	else
 		status = SEC_I_CONTINUE_NEEDED;
 
@@ -1232,6 +1289,8 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcceptSecurityContext(
 		else
 			context->state = NEGOTIATE_STATE_NEGORESP;
 
+		context->mechComplete = (status == SEC_E_OK);
+
 		output_token.supportedMech = oid;
 		WLog_DBG(TAG, "Accepted mechanism: %s", negotiate_mech_name(&output_token.supportedMech));
 	}
@@ -1276,7 +1335,10 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcceptSecurityContext(
 				return status;
 
 			if (status == SEC_E_OK)
+			{
 				context->state = NEGOTIATE_STATE_FINAL;
+				context->mechComplete = TRUE;
+			}
 		}
 		else if (context->state == NEGOTIATE_STATE_NEGORESP)
 			return SEC_E_INVALID_TOKEN;
@@ -1300,13 +1362,21 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcceptSecurityContext(
 
 	if (input_token.negState == ACCEPT_COMPLETED)
 	{
+		status = negotiate_completion_status(context);
+		if (status != SEC_E_OK)
+			return status;
+
 		if (output_buffer)
 			output_buffer->cbBuffer = 0;
 		return SEC_E_OK;
 	}
 
 	if (output_token.negState == ACCEPT_COMPLETED)
-		status = SEC_E_OK;
+	{
+		status = negotiate_completion_status(context);
+		if (status != SEC_E_OK)
+			return status;
+	}
 	else
 		status = SEC_I_CONTINUE_NEEDED;
 

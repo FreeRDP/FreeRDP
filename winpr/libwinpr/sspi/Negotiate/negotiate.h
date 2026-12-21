@@ -45,6 +45,8 @@ typedef struct
 	const Mech* mech;
 	BOOL mic;
 	BOOL spnego;
+	BOOL mechComplete; /* the selected mechanism returned SEC_E_OK */
+	BOOL micVerified;  /* the peer's mechListMIC was verified */
 } NEGOTIATE_CONTEXT;
 
 WINPR_ATTR_NODISCARD static inline NEGOTIATE_CONTEXT NEGOTIATE_CONTEXT_init(void)
@@ -54,7 +56,9 @@ WINPR_ATTR_NODISCARD static inline NEGOTIATE_CONTEXT NEGOTIATE_CONTEXT_init(void
 		                              .mechTypes = WINPR_C_ARRAY_INIT,
 		                              .mech = nullptr,
 		                              .mic = FALSE,
-		                              .spnego = FALSE };
+		                              .spnego = FALSE,
+		                              .mechComplete = FALSE,
+		                              .micVerified = FALSE };
 	return empty;
 }
 
