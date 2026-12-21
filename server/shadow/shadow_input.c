@@ -129,6 +129,103 @@ BOOL shadow_input_release_keys(rdpShadowClient* client)
 	return rc;
 }
 
+#define BUTTON_COUNT 5
+#define BUTTON_NONE BUTTON_COUNT
+
+/* the button of a mouse event (0 left, 1 right, 2 middle), BUTTON_NONE for a move or a wheel */
+WINPR_ATTR_NODISCARD
+static size_t shadow_input_button_index(UINT16 flags)
+{
+	if (flags & (PTR_FLAGS_WHEEL | PTR_FLAGS_HWHEEL))
+		return BUTTON_NONE;
+	if (flags & PTR_FLAGS_BUTTON1)
+		return 0;
+	if (flags & PTR_FLAGS_BUTTON2)
+		return 1;
+	if (flags & PTR_FLAGS_BUTTON3)
+		return 2;
+	return BUTTON_NONE;
+}
+
+/* the button of an extended mouse event (3 and 4), BUTTON_NONE without one */
+WINPR_ATTR_NODISCARD
+static size_t shadow_input_xbutton_index(UINT16 flags)
+{
+	if (flags & PTR_XFLAGS_BUTTON1)
+		return 3;
+	if (flags & PTR_XFLAGS_BUTTON2)
+		return 4;
+	return BUTTON_NONE;
+}
+
+/* Marks the button as pressed or released by this client, as shadow_input_key_mark does keys. */
+static void shadow_input_button_mark(rdpShadowClient* client, size_t index, BOOL down)
+{
+	WINPR_ASSERT(client);
+	rdpShadowServer* server = client->server;
+	WINPR_ASSERT(server);
+
+	if (index >= BUTTON_COUNT)
+		return;
+	const BYTE bit = (BYTE)(1u << index);
+
+	EnterCriticalSection(&server->lock);
+	if (down && ((client->buttonsDown & bit) == 0))
+	{
+		client->buttonsDown |= bit;
+		server->buttonsHeld[index]++;
+	}
+	else if (!down && ((client->buttonsDown & bit) != 0))
+	{
+		client->buttonsDown &= (BYTE)~bit;
+		WINPR_ASSERT(server->buttonsHeld[index] > 0);
+		server->buttonsHeld[index]--;
+	}
+	LeaveCriticalSection(&server->lock);
+}
+
+BOOL shadow_input_release_buttons(rdpShadowClient* client)
+{
+	WINPR_ASSERT(client);
+	rdpShadowServer* server = client->server;
+	WINPR_ASSERT(server);
+	rdpShadowSubsystem* subsystem = server->subsystem;
+	WINPR_ASSERT(subsystem);
+
+	static const UINT16 buttonFlags[BUTTON_COUNT] = { PTR_FLAGS_BUTTON1, PTR_FLAGS_BUTTON2,
+		                                              PTR_FLAGS_BUTTON3, PTR_XFLAGS_BUTTON1,
+		                                              PTR_XFLAGS_BUTTON2 };
+	BOOL rc = TRUE;
+	for (size_t index = 0; index < BUTTON_COUNT; index++)
+	{
+		const BYTE bit = (BYTE)(1u << index);
+
+		EnterCriticalSection(&server->lock);
+		const BOOL mine = (client->buttonsDown & bit) != 0;
+		shadow_input_button_mark(client, index, FALSE);
+		/* another client sharing the desktop still holds it: it stays down for that one */
+		const BOOL held = server->buttonsHeld[index] > 0;
+		LeaveCriticalSection(&server->lock);
+		if (!mine || held)
+			continue;
+
+		/* a button-up at the client's last place: the flags without PTR_FLAGS_DOWN */
+		const UINT16 flags = buttonFlags[index];
+		WLog_DBG(TAG, "releasing mouse button %" PRIuz " the client left down", index);
+		const BOOL released = (index < 3)
+		                          ? IFCALLRESULT(TRUE, subsystem->MouseEvent, subsystem, client,
+		                                         flags, client->pointerX, client->pointerY)
+		                          : IFCALLRESULT(TRUE, subsystem->ExtendedMouseEvent, subsystem,
+		                                         client, flags, client->pointerX, client->pointerY);
+		if (!released)
+		{
+			WLog_WARN(TAG, "releasing mouse button %" PRIuz " failed", index);
+			rc = FALSE;
+		}
+	}
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL shadow_input_synchronize_event(rdpInput* input, UINT32 flags)
 {
@@ -223,7 +320,11 @@ static BOOL shadow_input_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UI
 	if (!client->mayInteract)
 		return TRUE;
 
-	return IFCALLRESULT(TRUE, subsystem->MouseEvent, subsystem, client, flags, x, y);
+	const BOOL rc = IFCALLRESULT(TRUE, subsystem->MouseEvent, subsystem, client, flags, x, y);
+	if (rc)
+		shadow_input_button_mark(client, shadow_input_button_index(flags),
+		                         (flags & PTR_FLAGS_DOWN) != 0);
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD
@@ -249,7 +350,16 @@ static BOOL shadow_input_rel_mouse_event(rdpInput* input, UINT16 flags, INT16 xD
 	if (!client->mayInteract)
 		return TRUE;
 
-	return IFCALLRESULT(TRUE, subsystem->RelMouseEvent, subsystem, client, flags, xDelta, yDelta);
+	const BOOL rc =
+	    IFCALLRESULT(TRUE, subsystem->RelMouseEvent, subsystem, client, flags, xDelta, yDelta);
+	if (rc)
+	{
+		/* a relative event has both kinds of buttons, and one bit for down */
+		const BOOL down = (flags & PTR_FLAGS_DOWN) != 0;
+		shadow_input_button_mark(client, shadow_input_button_index(flags), down);
+		shadow_input_button_mark(client, shadow_input_xbutton_index(flags), down);
+	}
+	return rc;
 }
 
 WINPR_ATTR_NODISCARD
@@ -276,7 +386,12 @@ static BOOL shadow_input_extended_mouse_event(rdpInput* input, UINT16 flags, UIN
 	if (!client->mayInteract)
 		return TRUE;
 
-	return IFCALLRESULT(TRUE, subsystem->ExtendedMouseEvent, subsystem, client, flags, x, y);
+	const BOOL rc =
+	    IFCALLRESULT(TRUE, subsystem->ExtendedMouseEvent, subsystem, client, flags, x, y);
+	if (rc)
+		shadow_input_button_mark(client, shadow_input_xbutton_index(flags),
+		                         (flags & PTR_XFLAGS_DOWN) != 0);
+	return rc;
 }
 
 void shadow_input_register_callbacks(rdpInput* input)
