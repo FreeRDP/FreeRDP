@@ -34,6 +34,8 @@ typedef struct
 	BYTE *data;
 	size_t size;
 	UINT32 spsId;
+	UINT32 log2MaxFrameNum; /* SPS only: 4..16, 0 if unknown */
+	BOOL separateColourPlane;
 } H264_VT_PARAMETER_SET;
 
 typedef struct
@@ -48,6 +50,14 @@ typedef struct
 	OSType pixelFormat;
 	H264_VT_PARAMETER_SET sps[32];
 	H264_VT_PARAMETER_SET pps[256];
+	/* Work around encoders emitting duplicate frame_num on reference pictures
+	 * (grd VAAPI repeats frame_num=0 every 257 frames). Once a duplicate reference
+	 * frame_num is seen, renumber subsequent pictures of the GOP in submission order,
+	 * resetting on the next IDR. */
+	BOOL haveRefFrameNum;
+	BOOL renumberActive;
+	UINT32 prevRefFrameNum;
+	UINT32 nextFrameNum;
 } H264_CONTEXT_VIDEOTOOLBOX;
 
 typedef struct
@@ -135,6 +145,260 @@ static BOOL videotoolbox_read_ue(H264_VT_BITS *bits, UINT32 *value)
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL videotoolbox_read_bits(H264_VT_BITS *bits, UINT32 count, UINT32 *value)
+{
+	WINPR_ASSERT(bits);
+	WINPR_ASSERT(value);
+	UINT32 result = 0;
+	if (count > 32)
+		return FALSE;
+	for (UINT32 x = 0; x < count; x++)
+	{
+		UINT32 bit = 0;
+		if (!videotoolbox_read_bit(bits, &bit))
+			return FALSE;
+		result = (result << 1) | bit;
+	}
+	*value = result;
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL videotoolbox_read_se(H264_VT_BITS *bits, INT32 *value)
+{
+	WINPR_ASSERT(bits);
+	WINPR_ASSERT(value);
+	UINT32 u = 0;
+	if (!videotoolbox_read_ue(bits, &u))
+		return FALSE;
+	*value = (u & 1u) ? (INT32)((u + 1u) / 2u) : -(INT32)(u / 2u);
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL videotoolbox_is_high_profile(UINT32 profile)
+{
+	switch (profile)
+	{
+		case 100:
+		case 110:
+		case 122:
+		case 244:
+		case 44:
+		case 83:
+		case 86:
+		case 118:
+		case 128:
+		case 138:
+		case 139:
+		case 134:
+		case 135:
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
+/* Parse the SPS fields up to log2_max_frame_num_minus4 (H.264 7.3.2.1.1). */
+WINPR_ATTR_NODISCARD
+static BOOL videotoolbox_parse_sps_tail(H264_VT_BITS *bits, UINT32 profile,
+                                        UINT32 *log2MaxFrameNum, BOOL *separateColourPlane)
+{
+	WINPR_ASSERT(bits);
+	WINPR_ASSERT(log2MaxFrameNum);
+	WINPR_ASSERT(separateColourPlane);
+	UINT32 chromaFormatIdc = 1;
+	UINT32 value = 0;
+	*separateColourPlane = FALSE;
+	if (videotoolbox_is_high_profile(profile))
+	{
+		if (!videotoolbox_read_ue(bits, &chromaFormatIdc) || (chromaFormatIdc > 3))
+			return FALSE;
+		if (chromaFormatIdc == 3)
+		{
+			if (!videotoolbox_read_bit(bits, &value))
+				return FALSE;
+			*separateColourPlane = (value != 0);
+		}
+		if (!videotoolbox_read_ue(bits, &value) || !videotoolbox_read_ue(bits, &value) ||
+		    !videotoolbox_read_bit(bits, &value) || !videotoolbox_read_bit(bits, &value))
+			return FALSE;
+		const BOOL scalingPresent = (value != 0);
+		if (scalingPresent)
+		{
+			const UINT32 count = (chromaFormatIdc != 3) ? 8 : 12;
+			for (UINT32 i = 0; i < count; i++)
+			{
+				if (!videotoolbox_read_bit(bits, &value))
+					return FALSE;
+				if (!value)
+					continue;
+				const UINT32 size = (i < 6) ? 16 : 64;
+				INT32 lastScale = 8;
+				INT32 nextScale = 8;
+				for (UINT32 j = 0; j < size; j++)
+				{
+					if (nextScale != 0)
+					{
+						INT32 deltaScale = 0;
+						if (!videotoolbox_read_se(bits, &deltaScale))
+							return FALSE;
+						nextScale = (lastScale + deltaScale + 256) % 256;
+					}
+					if (nextScale != 0)
+						lastScale = nextScale;
+				}
+			}
+		}
+	}
+	if (!videotoolbox_read_ue(bits, &value) || (value > 12))
+		return FALSE;
+	*log2MaxFrameNum = value + 4;
+	return TRUE;
+}
+
+/* RBSP/EBSP helpers for rewriting frame_num in slice headers. */
+static size_t videotoolbox_unescape_nal(const BYTE *nal, size_t length, BYTE *rbsp)
+{
+	WINPR_ASSERT(nal);
+	WINPR_ASSERT(rbsp);
+	size_t out = 0;
+	UINT32 zeros = 0;
+	for (size_t x = 1; x < length; x++)
+	{
+		const BYTE byte = nal[x];
+		if ((zeros == 2) && (byte == 3))
+		{
+			zeros = 0;
+			continue;
+		}
+		rbsp[out++] = byte;
+		zeros = (byte == 0) ? MIN(zeros + 1, 2) : 0;
+	}
+	return out;
+}
+
+static size_t videotoolbox_escape_nal(BYTE header, const BYTE *rbsp, size_t length, BYTE *ebsp)
+{
+	WINPR_ASSERT(rbsp);
+	WINPR_ASSERT(ebsp);
+	size_t out = 0;
+	ebsp[out++] = header;
+	UINT32 zeros = 0;
+	for (size_t x = 0; x < length; x++)
+	{
+		const BYTE byte = rbsp[x];
+		if ((zeros >= 2) && (byte <= 3))
+		{
+			ebsp[out++] = 3;
+			zeros = 0;
+		}
+		ebsp[out++] = byte;
+		zeros = (byte == 0) ? zeros + 1 : 0;
+	}
+	return out;
+}
+
+static BOOL videotoolbox_ue_at(const BYTE *rbsp, size_t bitLen, size_t *pos, UINT32 *value)
+{
+	WINPR_ASSERT(rbsp);
+	WINPR_ASSERT(pos);
+	WINPR_ASSERT(value);
+	size_t p = *pos;
+	UINT32 zeros = 0;
+	while (p < bitLen)
+	{
+		const BYTE bit = (rbsp[p >> 3] >> (7 - (p & 7))) & 1;
+		p++;
+		if (bit)
+			break;
+		if (++zeros > 31)
+			return FALSE;
+	}
+	UINT32 result = 1;
+	for (UINT32 x = 0; x < zeros; x++)
+	{
+		if (p >= bitLen)
+			return FALSE;
+		const BYTE bit = (rbsp[p >> 3] >> (7 - (p & 7))) & 1;
+		p++;
+		result = (result << 1) | bit;
+	}
+	*value = result - 1;
+	*pos = p;
+	return TRUE;
+}
+
+/* Rewrite frame_num in one VCL slice NAL (no start code). Returns a malloc'd
+ * escaped NAL in *out (caller frees), or FALSE. */
+WINPR_ATTR_NODISCARD
+static BOOL videotoolbox_patch_slice_frame_num(const H264_CONTEXT *h264, const BYTE *nal,
+                                               size_t length, UINT32 ppsId, UINT32 newFrameNum,
+                                               BYTE **out, size_t *outLen)
+{
+	WINPR_ASSERT(h264);
+	WINPR_ASSERT(nal);
+	WINPR_ASSERT(out);
+	WINPR_ASSERT(outLen);
+	if (length < 2)
+		return FALSE;
+	const H264_CONTEXT_VIDEOTOOLBOX *sys = (const H264_CONTEXT_VIDEOTOOLBOX *)h264->pSystemData;
+	if (!sys || (ppsId >= ARRAYSIZE(sys->pps)))
+		return FALSE;
+	const UINT32 spsId = sys->pps[ppsId].spsId;
+	if (spsId >= ARRAYSIZE(sys->sps))
+		return FALSE;
+	const UINT32 log2 = sys->sps[spsId].log2MaxFrameNum;
+	if ((log2 < 4) || (log2 > 16))
+		return FALSE;
+
+	BYTE *rbsp = malloc(length);
+	if (!rbsp)
+		return FALSE;
+	const size_t rbspLen = videotoolbox_unescape_nal(nal, length, rbsp);
+	const size_t bitLen = rbspLen * 8;
+	size_t pos = 0;
+	UINT32 value = 0;
+	BOOL ok = videotoolbox_ue_at(rbsp, bitLen, &pos, &value) && /* first_mb_in_slice */
+	          videotoolbox_ue_at(rbsp, bitLen, &pos, &value) && /* slice_type */
+	          videotoolbox_ue_at(rbsp, bitLen, &pos, &value);   /* pps_id */
+	if (ok && sys->sps[spsId].separateColourPlane)
+	{
+		if (pos + 2 > bitLen)
+			ok = FALSE;
+		else
+			pos += 2; /* colour_plane_id */
+	}
+	if (!ok || (pos + log2 > bitLen) || (newFrameNum >= (1u << log2)))
+	{
+		free(rbsp);
+		return FALSE;
+	}
+	for (UINT32 x = 0; x < log2; x++)
+	{
+		const BYTE bit = (newFrameNum >> (log2 - 1 - x)) & 1;
+		const size_t p = pos + x;
+		const BYTE mask = (BYTE)(1u << (7 - (p & 7)));
+		if (bit)
+			rbsp[p >> 3] |= mask;
+		else
+			rbsp[p >> 3] &= (BYTE)~mask;
+	}
+	const size_t ebspCap = 1 + rbspLen + rbspLen / 2 + 8;
+	BYTE *ebsp = malloc(ebspCap);
+	if (!ebsp)
+	{
+		free(rbsp);
+		return FALSE;
+	}
+	const size_t ebspLen = videotoolbox_escape_nal(nal[0], rbsp, rbspLen, ebsp);
+	free(rbsp);
+	*out = ebsp;
+	*outLen = ebspLen;
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
 static size_t videotoolbox_start_code(const BYTE *data, size_t size, size_t *offset)
 {
 	WINPR_ASSERT(data);
@@ -196,18 +460,25 @@ static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BY
 	H264_VT_BITS bits = { .data = nal + 1, .size = length - 1 };
 	UINT32 id = 0;
 	UINT32 spsId = 0;
+	UINT32 log2MaxFrameNum = 0;
+	BOOL separateColourPlane = FALSE;
 	H264_VT_PARAMETER_SET *parameter = nullptr;
 	if ((nal[0] & 0x1F) == 7)
 	{
 		/* profile_idc, constraint flags and level_idc precede seq_parameter_set_id. */
+		UINT32 profile = 0;
 		for (UINT32 x = 0; x < 24; x++)
 		{
-			if (!videotoolbox_read_bit(&bits, &id))
+			UINT32 bit = 0;
+			if (!videotoolbox_read_bit(&bits, &bit))
 				return FALSE;
+			profile = (profile << 1) | bit;
 		}
 		if (!videotoolbox_read_ue(&bits, &id) || (id >= ARRAYSIZE(sys->sps)))
 			return FALSE;
 		parameter = &sys->sps[id];
+		(void)videotoolbox_parse_sps_tail(&bits, (profile >> 16) & 0xFF, &log2MaxFrameNum,
+		                                  &separateColourPlane);
 	}
 	else
 	{
@@ -226,6 +497,11 @@ static BOOL videotoolbox_save_parameter(H264_CONTEXT_VIDEOTOOLBOX *sys, const BY
 	parameter->data = copy;
 	parameter->size = length;
 	parameter->spsId = spsId;
+	if ((nal[0] & 0x1F) == 7)
+	{
+		parameter->log2MaxFrameNum = log2MaxFrameNum;
+		parameter->separateColourPlane = separateColourPlane;
+	}
 	sys->parametersChanged = TRUE;
 	return TRUE;
 }
@@ -268,6 +544,10 @@ static void videotoolbox_destroy_session(H264_CONTEXT *h264)
 	}
 	sys->needsIdr = TRUE;
 	h264->hwAccel = FALSE;
+	sys->haveRefFrameNum = FALSE;
+	sys->renumberActive = FALSE;
+	sys->prevRefFrameNum = 0;
+	sys->nextFrameNum = 0;
 }
 
 static void videotoolbox_output(WINPR_ATTR_UNUSED void *context, void *sourceFrame, OSStatus status,
@@ -446,6 +726,13 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 	size_t offset = 0;
 	UINT32 ppsId = UINT32_MAX;
 	BOOL idr = FALSE;
+	UINT32 origFrameNum = 0;
+	UINT32 firstRefIdc = 0;
+	BOOL haveVcl = FALSE;
+	BOOL parsedFrameNum = FALSE;
+	BOOL rewriteFrameNum = FALSE;
+	UINT32 newFrameNum = 0;
+	BYTE *patchedSample = nullptr;
 	videotoolbox_release_image(h264);
 	if (size == 0)
 		return 0;
@@ -474,6 +761,33 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 				goto fail;
 			ppsId = slicePps;
 			idr = (type == 5);
+			UINT32 sliceFrameNum = 0;
+			BOOL sliceFnOk = FALSE;
+			const H264_VT_PARAMETER_SET *pps = &sys->pps[slicePps];
+			if (pps->spsId < ARRAYSIZE(sys->sps))
+			{
+				const H264_VT_PARAMETER_SET *sps = &sys->sps[pps->spsId];
+				if ((sps->log2MaxFrameNum >= 4) && (sps->log2MaxFrameNum <= 16))
+				{
+					sliceFnOk = TRUE;
+					if (sps->separateColourPlane &&
+					    !videotoolbox_read_bits(&bits, 2, &sliceFrameNum))
+						sliceFnOk = FALSE;
+					if (sliceFnOk && !videotoolbox_read_bits(&bits, sps->log2MaxFrameNum,
+					                                         &sliceFrameNum))
+						sliceFnOk = FALSE;
+				}
+			}
+			if (!haveVcl)
+			{
+				haveVcl = TRUE;
+				firstRefIdc = nal[0] >> 5;
+				parsedFrameNum = sliceFnOk;
+				if (sliceFnOk)
+					origFrameNum = sliceFrameNum;
+			}
+			else if (parsedFrameNum && (!sliceFnOk || (sliceFrameNum != origFrameNum)))
+				parsedFrameNum = FALSE;
 		}
 		else if ((type == 9) || (type == 10) || (type == 11) || (type == 12))
 			continue;
@@ -493,6 +807,108 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 		WLog_Print(h264->log, WLOG_WARN, "VideoToolbox H.264 decoder requires an IDR picture");
 		goto fail;
 	}
+	/* Some encoders (grd VAAPI) emit two consecutive reference pictures with the same
+	 * frame_num. VideoToolbox decodes such a picture wrongly while FFmpeg tolerates it:
+	 * once a duplicate reference frame_num is seen, give every following picture of the
+	 * GOP a fresh monotonic frame_num until the next IDR. */
+	if (parsedFrameNum && (ppsId < ARRAYSIZE(sys->pps)))
+	{
+		const H264_VT_PARAMETER_SET *pps = &sys->pps[ppsId];
+		if (pps->spsId < ARRAYSIZE(sys->sps))
+		{
+			const H264_VT_PARAMETER_SET *sps = &sys->sps[pps->spsId];
+			if ((sps->log2MaxFrameNum >= 4) && (sps->log2MaxFrameNum <= 16))
+			{
+				const UINT32 maxFrameNum = 1u << sps->log2MaxFrameNum;
+				if (idr)
+				{
+					sys->haveRefFrameNum = TRUE;
+					sys->prevRefFrameNum = origFrameNum % maxFrameNum;
+					sys->renumberActive = FALSE;
+					sys->nextFrameNum = origFrameNum % maxFrameNum;
+				}
+				else
+				{
+					const BOOL isRef = (firstRefIdc != 0);
+					if (sys->renumberActive)
+					{
+						sys->nextFrameNum = (sys->nextFrameNum + 1) % maxFrameNum;
+						rewriteFrameNum = TRUE;
+						newFrameNum = sys->nextFrameNum;
+						if (isRef)
+						{
+							sys->prevRefFrameNum = newFrameNum;
+							sys->haveRefFrameNum = TRUE;
+						}
+					}
+					else if (isRef && sys->haveRefFrameNum &&
+					         (origFrameNum == sys->prevRefFrameNum))
+					{
+						sys->renumberActive = TRUE;
+						sys->nextFrameNum = (sys->prevRefFrameNum + 1) % maxFrameNum;
+						rewriteFrameNum = TRUE;
+						newFrameNum = sys->nextFrameNum;
+						sys->prevRefFrameNum = newFrameNum;
+						WLog_Print(h264->log, WLOG_WARN,
+						           "VideoToolbox H.264: duplicate frame_num %" PRIu32
+						           ", renumbering to %" PRIu32,
+						           origFrameNum, newFrameNum);
+					}
+					else
+					{
+						if (isRef)
+						{
+							sys->prevRefFrameNum = origFrameNum;
+							sys->haveRefFrameNum = TRUE;
+						}
+						sys->nextFrameNum = origFrameNum;
+					}
+				}
+			}
+		}
+	}
+	if (rewriteFrameNum)
+	{
+		const size_t cap = (size_t)sampleSize * 2 + 1024;
+		patchedSample = malloc(cap);
+		if (!patchedSample)
+			goto fail;
+		offset = 0;
+		size_t pwritten = 0;
+		while (offset < size)
+		{
+			const BYTE *nal = nullptr;
+			size_t length = 0;
+			if (!videotoolbox_next_nal(data, size, &offset, &nal, &length))
+				goto fail;
+			const BYTE type = nal[0] & 0x1F;
+			if ((type != 1) && (type != 5) && (type != 6))
+				continue;
+			const BYTE *outNal = nal;
+			size_t outLen = length;
+			BYTE *patched = nullptr;
+			if ((type == 1) || (type == 5))
+			{
+				if (!videotoolbox_patch_slice_frame_num(h264, nal, length, ppsId, newFrameNum,
+				                                        &patched, &outLen))
+					goto fail;
+				outNal = patched;
+			}
+			if ((outLen > UINT32_MAX) || (pwritten > cap - 4 - outLen))
+			{
+				free(patched);
+				goto fail;
+			}
+			patchedSample[pwritten++] = (BYTE)((outLen >> 24) & 0xFF);
+			patchedSample[pwritten++] = (BYTE)((outLen >> 16) & 0xFF);
+			patchedSample[pwritten++] = (BYTE)((outLen >> 8) & 0xFF);
+			patchedSample[pwritten++] = (BYTE)(outLen & 0xFF);
+			memcpy(&patchedSample[pwritten], outNal, outLen);
+			pwritten += outLen;
+			free(patched);
+		}
+		sampleSize = pwritten;
+	}
 	OSStatus status = CMBlockBufferCreateWithMemoryBlock(
 	    kCFAllocatorDefault, nullptr, sampleSize, kCFAllocatorDefault, nullptr, 0, sampleSize,
 	    kCMBlockBufferAssureMemoryNowFlag, &block);
@@ -502,25 +918,34 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 	status = CMBlockBufferGetDataPointer(block, 0, nullptr, nullptr, &bytes);
 	if ((status != noErr) || !bytes)
 		goto fail;
-	offset = 0;
-	size_t written = 0;
-	while (offset < size)
+	if (rewriteFrameNum)
 	{
-		const BYTE *nal = nullptr;
-		size_t length = 0;
-		if (!videotoolbox_next_nal(data, size, &offset, &nal, &length))
-			goto fail;
-		const BYTE type = nal[0] & 0x1F;
-		if ((type != 1) && (type != 5) && (type != 6))
-			continue;
-		bytes[written++] = (char)((length >> 24) & 0xFF);
-		bytes[written++] = (char)((length >> 16) & 0xFF);
-		bytes[written++] = (char)((length >> 8) & 0xFF);
-		bytes[written++] = (char)(length & 0xFF);
-		memcpy(&bytes[written], nal, length);
-		written += length;
+		memcpy(bytes, patchedSample, sampleSize);
+		free(patchedSample);
+		patchedSample = nullptr;
 	}
-	WINPR_ASSERT(written == sampleSize);
+	else
+	{
+		offset = 0;
+		size_t written = 0;
+		while (offset < size)
+		{
+			const BYTE *nal = nullptr;
+			size_t length = 0;
+			if (!videotoolbox_next_nal(data, size, &offset, &nal, &length))
+				goto fail;
+			const BYTE type = nal[0] & 0x1F;
+			if ((type != 1) && (type != 5) && (type != 6))
+				continue;
+			bytes[written++] = (char)((length >> 24) & 0xFF);
+			bytes[written++] = (char)((length >> 16) & 0xFF);
+			bytes[written++] = (char)((length >> 8) & 0xFF);
+			bytes[written++] = (char)(length & 0xFF);
+			memcpy(&bytes[written], nal, length);
+			written += length;
+		}
+		WINPR_ASSERT(written == sampleSize);
+	}
 	status = CMSampleBufferCreateReady(kCFAllocatorDefault, block, sys->format, 1, 0, nullptr, 1,
 	                                   &sampleSize, &sample);
 	if (status != noErr)
@@ -548,6 +973,7 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 	sys->needsIdr = FALSE;
 	result = 1;
 fail:
+	free(patchedSample);
 	if (output.image)
 		CVPixelBufferRelease(output.image);
 	if (sample)
