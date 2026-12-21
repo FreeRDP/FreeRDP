@@ -881,7 +881,9 @@ static int xcrush_decompress_l1(XCRUSH_CONTEXT* WINPR_RESTRICT xcrush,
 
 			if (OutputLength > 0)
 			{
-				if ((&HistoryPtr[OutputLength] >= HistoryBufferEnd) || (Literals >= pSrcEnd) ||
+				/* HistoryBufferEnd points one past the last valid byte, so a copy that
+				 * ends exactly at HistoryBufferEnd is still in bounds. */
+				if ((&HistoryPtr[OutputLength] > HistoryBufferEnd) || (Literals >= pSrcEnd) ||
 				    (&Literals[OutputLength] > pSrcEnd))
 					return -1009;
 
@@ -896,8 +898,8 @@ static int xcrush_decompress_l1(XCRUSH_CONTEXT* WINPR_RESTRICT xcrush,
 
 			OutputPtr = &xcrush->HistoryBuffer[MatchHistoryOffset];
 
-			if ((&HistoryPtr[MatchLength] >= HistoryBufferEnd) ||
-			    (&OutputPtr[MatchLength] >= HistoryBufferEnd))
+			if ((&HistoryPtr[MatchLength] > HistoryBufferEnd) ||
+			    (&OutputPtr[MatchLength] > HistoryBufferEnd))
 				return -1011;
 
 			xcrush_copy_bytes(HistoryPtr, OutputPtr, MatchLength);
@@ -910,7 +912,7 @@ static int xcrush_decompress_l1(XCRUSH_CONTEXT* WINPR_RESTRICT xcrush,
 	{
 		OutputLength = WINPR_ASSERTING_INT_CAST(size_t, pSrcEnd - Literals);
 
-		if ((&HistoryPtr[OutputLength] >= HistoryBufferEnd) || (&Literals[OutputLength] > pSrcEnd))
+		if ((&HistoryPtr[OutputLength] > HistoryBufferEnd) || (&Literals[OutputLength] > pSrcEnd))
 			return -1012;
 
 		xcrush_copy_bytes(HistoryPtr, Literals, OutputLength);

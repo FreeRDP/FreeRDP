@@ -1,5 +1,8 @@
 #include <winpr/crt.h>
 #include <winpr/print.h>
+#include <winpr/endian.h>
+
+#include <freerdp/codec/bulk.h>
 
 #include "../xcrush.h"
 
@@ -109,6 +112,245 @@ static const struct test_argument tests[] = {
 	  sizeof(TEST_BELLS_DATA_XCRUSH) - 1 }
 };
 
+/* Must match xcrush->HistoryBufferSize in xcrush.c */
+#define XCRUSH_TEST_HISTORY_SIZE 2000000u
+
+/* Wrap an L1 payload in the 2 byte xcrush header (L2 not compressed) and decompress it. */
+static int xcrush_test_decompress(XCRUSH_CONTEXT* xcrush, BYTE l1Flags, const BYTE* payload,
+                                  size_t payloadSize, const BYTE** ppDst, UINT32* pDstSize)
+{
+	int status = -1;
+	BYTE* buffer = calloc(payloadSize + 2, sizeof(BYTE));
+	if (!buffer)
+		return -1;
+
+	buffer[0] = l1Flags;
+	buffer[1] = 0; /* Level2ComprFlags: no MPPC */
+	if (payloadSize > 0)
+		memcpy(&buffer[2], payload, payloadSize);
+
+	status = xcrush_decompress(xcrush, buffer, (UINT32)(payloadSize + 2), ppDst, pDstSize, 0);
+	free(buffer);
+	return status;
+}
+
+/* Fill the history with 'size' uncompressed bytes starting at offset 0.
+ * Byte i of the history is set to (BYTE)(i * 7 + 3). */
+static BOOL xcrush_test_prefill(XCRUSH_CONTEXT* xcrush, size_t size, int* pStatus)
+{
+	const BYTE* pDst = nullptr;
+	UINT32 DstSize = 0;
+	BYTE* data = calloc(size, sizeof(BYTE));
+	if (!data)
+		return FALSE;
+
+	for (size_t x = 0; x < size; x++)
+		data[x] = (BYTE)(x * 7 + 3);
+
+	*pStatus = xcrush_test_decompress(xcrush, L1_PACKET_AT_FRONT | L1_NO_COMPRESSION, data, size,
+	                                  &pDst, &DstSize);
+	BOOL rc = TRUE;
+	if (*pStatus >= 0)
+		rc = (DstSize == size) && (memcmp(pDst, data, size) == 0);
+	free(data);
+	return rc;
+}
+
+static BYTE xcrush_test_history_byte(size_t offset)
+{
+	return (BYTE)(offset * 7 + 3);
+}
+
+/* L1 compressed payload: one match, optionally preceded by literals. */
+static size_t xcrush_test_build_match(BYTE* out, UINT16 matchLength, UINT16 matchOutputOffset,
+                                      UINT32 matchHistoryOffset, const BYTE* literals,
+                                      size_t literalCount)
+{
+	winpr_Data_Write_UINT16(&out[0], 1); /* MatchCount */
+	winpr_Data_Write_UINT16(&out[2], matchLength);
+	winpr_Data_Write_UINT16(&out[4], matchOutputOffset);
+	winpr_Data_Write_UINT32(&out[6], matchHistoryOffset);
+	if (literalCount > 0)
+		memcpy(&out[10], literals, literalCount);
+	return 10 + literalCount;
+}
+
+/* Uncompressed literals that end exactly at the end of the history buffer (-1012 path). */
+static BOOL test_xcrush_literals_at_history_end(void)
+{
+	BOOL rc = FALSE;
+	int status = -1;
+	XCRUSH_CONTEXT* xcrush = xcrush_context_new(FALSE);
+	if (!xcrush)
+		return FALSE;
+
+	if (!xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE, &status) || (status < 0))
+	{
+		printf("[%s] filling the whole history buffer failed: %d\n", __func__, status);
+		goto fail;
+	}
+
+	/* One byte more than the history holds must still be rejected */
+	(void)xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE + 1, &status);
+	if (status >= 0)
+	{
+		printf("[%s] overflowing the history buffer by one byte was accepted\n", __func__);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	xcrush_context_free(xcrush);
+	return rc;
+}
+
+/* A match whose last byte is the last byte of the history buffer (-1011 path, issue #14720). */
+static BOOL test_xcrush_match_at_history_end(void)
+{
+	BOOL rc = FALSE;
+	int status = -1;
+	const UINT16 len = 16;
+	BYTE payload[16] = WINPR_C_ARRAY_INIT;
+	const BYTE* pDst = nullptr;
+	UINT32 DstSize = 0;
+	XCRUSH_CONTEXT* xcrush = xcrush_context_new(FALSE);
+	if (!xcrush)
+		return FALSE;
+
+	if (!xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE - len, &status) || (status < 0))
+		goto fail;
+
+	/* Copy history[0..len) to history[SIZE-len..SIZE) */
+	size_t size = xcrush_test_build_match(payload, len, 0, 0, nullptr, 0);
+	status = xcrush_test_decompress(xcrush, L1_COMPRESSED, payload, size, &pDst, &DstSize);
+	if ((status < 0) || (DstSize != len))
+	{
+		printf("[%s] match ending at history end rejected: %d\n", __func__, status);
+		goto fail;
+	}
+	for (size_t x = 0; x < len; x++)
+	{
+		if (pDst[x] != xcrush_test_history_byte(x))
+		{
+			printf("[%s] match output mismatch at %" PRIuz "\n", __func__, x);
+			goto fail;
+		}
+	}
+
+	/* Same, but one byte longer: must be rejected */
+	if (!xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE - len, &status) || (status < 0))
+		goto fail;
+	size = xcrush_test_build_match(payload, len + 1, 0, 0, nullptr, 0);
+	status = xcrush_test_decompress(xcrush, L1_COMPRESSED, payload, size, &pDst, &DstSize);
+	if (status >= 0)
+	{
+		printf("[%s] match overflowing the history by one byte was accepted\n", __func__);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	xcrush_context_free(xcrush);
+	return rc;
+}
+
+/* After a wrap, a match may reference source bytes that end at the end of the history buffer. */
+static BOOL test_xcrush_match_source_at_history_end(void)
+{
+	BOOL rc = FALSE;
+	int status = -1;
+	const UINT16 len = 16;
+	const UINT32 src = XCRUSH_TEST_HISTORY_SIZE - len;
+	BYTE payload[16] = WINPR_C_ARRAY_INIT;
+	const BYTE* pDst = nullptr;
+	UINT32 DstSize = 0;
+	XCRUSH_CONTEXT* xcrush = xcrush_context_new(FALSE);
+	if (!xcrush)
+		return FALSE;
+
+	if (!xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE, &status) || (status < 0))
+	{
+		printf("[%s] filling the whole history buffer failed: %d\n", __func__, status);
+		goto fail;
+	}
+
+	/* Wrap to the front and copy the last 'len' bytes of the previous history */
+	size_t size = xcrush_test_build_match(payload, len, 0, src, nullptr, 0);
+	status = xcrush_test_decompress(xcrush, L1_PACKET_AT_FRONT | L1_COMPRESSED, payload, size,
+	                                &pDst, &DstSize);
+	if ((status < 0) || (DstSize != len))
+	{
+		printf("[%s] match with source ending at history end rejected: %d\n", __func__, status);
+		goto fail;
+	}
+	for (size_t x = 0; x < len; x++)
+	{
+		if (pDst[x] != xcrush_test_history_byte(src + x))
+		{
+			printf("[%s] match output mismatch at %" PRIuz "\n", __func__, x);
+			goto fail;
+		}
+	}
+
+	/* Source range one byte past the end must be rejected */
+	size = xcrush_test_build_match(payload, len, 0, src + 1, nullptr, 0);
+	status = xcrush_test_decompress(xcrush, L1_PACKET_AT_FRONT | L1_COMPRESSED, payload, size,
+	                                &pDst, &DstSize);
+	if (status >= 0)
+	{
+		printf("[%s] match source past history end was accepted\n", __func__);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	xcrush_context_free(xcrush);
+	return rc;
+}
+
+/* Literals preceding a match that end exactly at the end of the history (-1009 path). */
+static BOOL test_xcrush_match_literals_at_history_end(void)
+{
+	BOOL rc = FALSE;
+	int status = -1;
+	const UINT16 lit = 8;
+	const BYTE literals[9] = { 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I' };
+	BYTE payload[32] = WINPR_C_ARRAY_INIT;
+	const BYTE* pDst = nullptr;
+	UINT32 DstSize = 0;
+	XCRUSH_CONTEXT* xcrush = xcrush_context_new(FALSE);
+	if (!xcrush)
+		return FALSE;
+
+	if (!xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE - lit, &status) || (status < 0))
+		goto fail;
+
+	/* 'lit' literals fill the history up to the end, followed by an empty match */
+	size_t size = xcrush_test_build_match(payload, 0, lit, 0, literals, lit);
+	status = xcrush_test_decompress(xcrush, L1_COMPRESSED, payload, size, &pDst, &DstSize);
+	if ((status < 0) || (DstSize != lit) || (memcmp(pDst, literals, lit) != 0))
+	{
+		printf("[%s] literals ending at history end rejected: %d\n", __func__, status);
+		goto fail;
+	}
+
+	/* One literal more than fits must be rejected */
+	if (!xcrush_test_prefill(xcrush, XCRUSH_TEST_HISTORY_SIZE - lit, &status) || (status < 0))
+		goto fail;
+	size = xcrush_test_build_match(payload, 0, lit + 1, 0, literals, lit + 1);
+	status = xcrush_test_decompress(xcrush, L1_COMPRESSED, payload, size, &pDst, &DstSize);
+	if (status >= 0)
+	{
+		printf("[%s] literals overflowing the history by one byte were accepted\n", __func__);
+		goto fail;
+	}
+
+	rc = TRUE;
+fail:
+	xcrush_context_free(xcrush);
+	return rc;
+}
+
 int TestFreeRDPCodecXCrush(int argc, char* argv[])
 {
 	int rc = 0;
@@ -123,6 +365,15 @@ int TestFreeRDPCodecXCrush(int argc, char* argv[])
 		if (!test_run(arg->name, arg->src, arg->src_size, arg->expected, arg->expected_size))
 			rc = -1;
 	}
+
+	if (!test_xcrush_literals_at_history_end())
+		rc = -1;
+	if (!test_xcrush_match_at_history_end())
+		rc = -1;
+	if (!test_xcrush_match_source_at_history_end())
+		rc = -1;
+	if (!test_xcrush_match_literals_at_history_end())
+		rc = -1;
 
 	return rc;
 }
