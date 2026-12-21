@@ -151,6 +151,9 @@ static const NegToken empty_neg_token = { NOSTATE,           FALSE,
 	                                      { 0, nullptr },    { 0, 0, nullptr },
 	                                      { 0, 0, nullptr }, { 0, 0, nullptr } };
 
+static void negotiate_ContextFree(NEGOTIATE_CONTEXT* context);
+
+WINPR_ATTR_MALLOC(negotiate_ContextFree, 1)
 static NEGOTIATE_CONTEXT* negotiate_ContextNew(NEGOTIATE_CONTEXT* init_context)
 {
 	NEGOTIATE_CONTEXT* context = nullptr;
@@ -176,7 +179,7 @@ static NEGOTIATE_CONTEXT* negotiate_ContextNew(NEGOTIATE_CONTEXT* init_context)
 	return context;
 }
 
-static void negotiate_ContextFree(NEGOTIATE_CONTEXT* context)
+void negotiate_ContextFree(NEGOTIATE_CONTEXT* context)
 {
 	WINPR_ASSERT(context);
 
@@ -185,6 +188,7 @@ static void negotiate_ContextFree(NEGOTIATE_CONTEXT* context)
 	free(context);
 }
 
+WINPR_ATTR_NODISCARD
 static const char* negotiate_mech_name(const WinPrAsn1_OID* oid)
 {
 	if (sspi_gss_oid_compare(oid, &spnego_OID))
@@ -203,6 +207,7 @@ static const char* negotiate_mech_name(const WinPrAsn1_OID* oid)
 		return "Unknown mechanism";
 }
 
+WINPR_ATTR_NODISCARD
 static const Mech* negotiate_GetMechByOID(const WinPrAsn1_OID* oid)
 {
 	WINPR_ASSERT(oid);
@@ -223,6 +228,7 @@ static const Mech* negotiate_GetMechByOID(const WinPrAsn1_OID* oid)
 	return nullptr;
 }
 
+WINPR_ATTR_NODISCARD
 static PSecHandle negotiate_FindCredential(MechCred* creds, const Mech* mech)
 {
 	WINPR_ASSERT(creds);
@@ -246,6 +252,7 @@ static PSecHandle negotiate_FindCredential(MechCred* creds, const Mech* mech)
 }
 
 #if !defined(WITHOUT_WINPR_3x_DEPRECATED)
+WINPR_ATTR_NODISCARD
 static BOOL negotiate_get_dword(HKEY hKey, const char* subkey, DWORD* pdwValue)
 {
 	DWORD dwValue = 0;
@@ -263,6 +270,7 @@ static BOOL negotiate_get_dword(HKEY hKey, const char* subkey, DWORD* pdwValue)
 }
 #endif
 
+WINPR_ATTR_NODISCARD
 static BOOL negotiate_get_config_from_auth_package_list(void* pAuthData, BOOL* kerberos, BOOL* ntlm,
                                                         BOOL* u2u)
 {
@@ -324,6 +332,7 @@ fail:
 	return rc;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL negotiate_get_config(void* pAuthData, BOOL* kerberos, BOOL* ntlm, BOOL* u2u)
 {
 	WINPR_ASSERT(kerberos);
@@ -395,6 +404,7 @@ static BOOL negotiate_get_config(void* pAuthData, BOOL* kerberos, BOOL* ntlm, BO
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL negotiate_write_neg_token(PSecBuffer output_buffer, NegToken* token)
 {
 	WINPR_ASSERT(output_buffer);
@@ -499,6 +509,7 @@ cleanup:
 	return ret;
 }
 
+WINPR_ATTR_NODISCARD
 static BOOL negotiate_read_neg_token(PSecBuffer input, NegToken* token)
 {
 	WinPrAsn1Decoder dec = WinPrAsn1Decoder_init();
@@ -666,6 +677,7 @@ static SECURITY_STATUS negotiate_completion_status(const NEGOTIATE_CONTEXT* cont
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS negotiate_mic_exchange(NEGOTIATE_CONTEXT* context, NegToken* input_token,
                                               NegToken* output_token, PSecBuffer output_buffer)
 {
@@ -736,6 +748,7 @@ static SECURITY_STATUS negotiate_mic_exchange(NEGOTIATE_CONTEXT* context, NegTok
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextW(
     PCredHandle phCredential, PCtxtHandle phContext, SEC_WCHAR* pszTargetName, ULONG fContextReq,
     ULONG Reserved1, ULONG TargetDataRep, PSecBufferDesc pInput, ULONG Reserved2,
@@ -1056,6 +1069,7 @@ cleanup:
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_InitializeSecurityContextA(
     PCredHandle phCredential, PCtxtHandle phContext, SEC_CHAR* pszTargetName, ULONG fContextReq,
     ULONG Reserved1, ULONG TargetDataRep, PSecBufferDesc pInput, ULONG Reserved2,
@@ -1117,6 +1131,7 @@ static const Mech* guessMech(PSecBuffer input_buffer, BOOL* spNego, WinPrAsn1_OI
 	return negotiate_GetMechByOID(oid);
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_AcceptSecurityContext(
     PCredHandle phCredential, PCtxtHandle phContext, PSecBufferDesc pInput, ULONG fContextReq,
     ULONG TargetDataRep, PCtxtHandle phNewContext, PSecBufferDesc pOutput, PULONG pfContextAttr,
@@ -1386,6 +1401,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcceptSecurityContext(
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_CompleteAuthToken(PCtxtHandle phContext,
                                                              PSecBufferDesc pToken)
 {
@@ -1405,6 +1421,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_CompleteAuthToken(PCtxtHandle phConte
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_DeleteSecurityContext(PCtxtHandle phContext)
 {
 	SECURITY_STATUS status = SEC_E_OK;
@@ -1427,18 +1444,21 @@ static SECURITY_STATUS SEC_ENTRY negotiate_DeleteSecurityContext(PCtxtHandle phC
 	return status;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY
 negotiate_ImpersonateSecurityContext(WINPR_ATTR_UNUSED PCtxtHandle phContext)
 {
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY
 negotiate_RevertSecurityContext(WINPR_ATTR_UNUSED PCtxtHandle phContext)
 {
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_QueryContextAttributesW(PCtxtHandle phContext,
                                                                    ULONG ulAttribute, void* pBuffer)
 {
@@ -1457,6 +1477,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_QueryContextAttributesW(PCtxtHandle p
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_QueryContextAttributesA(PCtxtHandle phContext,
                                                                    ULONG ulAttribute, void* pBuffer)
 {
@@ -1475,6 +1496,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_QueryContextAttributesA(PCtxtHandle p
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_SetContextAttributesW(PCtxtHandle phContext,
                                                                  ULONG ulAttribute, void* pBuffer,
                                                                  ULONG cbBuffer)
@@ -1494,6 +1516,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_SetContextAttributesW(PCtxtHandle phC
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_SetContextAttributesA(PCtxtHandle phContext,
                                                                  ULONG ulAttribute, void* pBuffer,
                                                                  ULONG cbBuffer)
@@ -1513,6 +1536,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_SetContextAttributesA(PCtxtHandle phC
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_SetCredentialsAttributesW(PCredHandle phCredential,
                                                                      ULONG ulAttribute,
                                                                      void* pBuffer, ULONG cbBuffer)
@@ -1545,6 +1569,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_SetCredentialsAttributesW(PCredHandle
 	return (success ? SEC_E_OK : SEC_E_UNSUPPORTED_FUNCTION);
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_SetCredentialsAttributesA(PCredHandle phCredential,
                                                                      ULONG ulAttribute,
                                                                      void* pBuffer, ULONG cbBuffer)
@@ -1619,6 +1644,7 @@ static BOOL checkMechCredValid(void* pAuthData, MechCred* cred)
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_AcquireCredentialsHandleW(
     SEC_WCHAR* pszPrincipal, SEC_WCHAR* pszPackage, ULONG fCredentialUse, void* pvLogonID,
     void* pAuthData, SEC_GET_KEY_FN pGetKeyFn, void* pvGetKeyArgument, PCredHandle phCredential,
@@ -1657,6 +1683,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcquireCredentialsHandleW(
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_AcquireCredentialsHandleA(
     SEC_CHAR* pszPrincipal, SEC_CHAR* pszPackage, ULONG fCredentialUse, void* pvLogonID,
     void* pAuthData, SEC_GET_KEY_FN pGetKeyFn, void* pvGetKeyArgument, PCredHandle phCredential,
@@ -1696,6 +1723,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_AcquireCredentialsHandleA(
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_QueryCredentialsAttributesW(
     WINPR_ATTR_UNUSED PCredHandle phCredential, WINPR_ATTR_UNUSED ULONG ulAttribute,
     WINPR_ATTR_UNUSED void* pBuffer)
@@ -1704,6 +1732,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_QueryCredentialsAttributesW(
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_QueryCredentialsAttributesA(
     WINPR_ATTR_UNUSED PCredHandle phCredential, WINPR_ATTR_UNUSED ULONG ulAttribute,
     WINPR_ATTR_UNUSED void* pBuffer)
@@ -1712,6 +1741,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_QueryCredentialsAttributesA(
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_FreeCredentialsHandle(PCredHandle phCredential)
 {
 	MechCred* creds = sspi_SecureHandleGetLowerPointer(phCredential);
@@ -1736,6 +1766,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_FreeCredentialsHandle(PCredHandle phC
 	return SEC_E_OK;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_EncryptMessage(PCtxtHandle phContext, ULONG fQOP,
                                                           PSecBufferDesc pMessage,
                                                           ULONG MessageSeqNo)
@@ -1758,6 +1789,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_EncryptMessage(PCtxtHandle phContext,
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_DecryptMessage(PCtxtHandle phContext,
                                                           PSecBufferDesc pMessage,
                                                           ULONG MessageSeqNo, ULONG* pfQOP)
@@ -1780,6 +1812,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_DecryptMessage(PCtxtHandle phContext,
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_MakeSignature(PCtxtHandle phContext, ULONG fQOP,
                                                          PSecBufferDesc pMessage,
                                                          ULONG MessageSeqNo)
@@ -1802,6 +1835,7 @@ static SECURITY_STATUS SEC_ENTRY negotiate_MakeSignature(PCtxtHandle phContext, 
 	return SEC_E_UNSUPPORTED_FUNCTION;
 }
 
+WINPR_ATTR_NODISCARD
 static SECURITY_STATUS SEC_ENTRY negotiate_VerifySignature(PCtxtHandle phContext,
                                                            PSecBufferDesc pMessage,
                                                            ULONG MessageSeqNo, ULONG* pfQOP)
