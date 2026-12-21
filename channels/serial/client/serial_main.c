@@ -145,7 +145,7 @@ static UINT serial_process_irp_create(SERIAL_DEVICE* serial, IRP* irp)
 	if (!Stream_SafeSeek(irp->input, PathLength)) /* Path (variable) */
 		return ERROR_INVALID_DATA;
 
-	if (PathLength == 0) /* MS-RDPESP 2.2.2.2 */
+	if (PathLength != 0) /* MS-RDPESP 2.2.2.2 */
 		return ERROR_INVALID_DATA;
 #ifndef _WIN32
 	/* Windows 2012 server sends on a first call :
