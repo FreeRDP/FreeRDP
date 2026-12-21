@@ -953,8 +953,8 @@ static BOOL wf_scale_mouse_pos(wfContext* wfc, INT32 x, INT32 y, UINT16* px, UIN
 		y = y * dh / wh + wfc->yCurrentScroll;
 	}
 
-	*px = MIN(UINT16_MAX, MAX(0, x));
-	*py = MIN(UINT16_MAX, MAX(0, y));
+	*px = (UINT16)MIN(UINT16_MAX, MAX(0, x));
+	*py = (UINT16)MIN(UINT16_MAX, MAX(0, y));
 
 	return TRUE;
 }

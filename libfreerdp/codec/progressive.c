@@ -95,48 +95,37 @@ static inline void progressive_rfx_quant_add(const RFX_COMPONENT_CODEC_QUANT* WI
 }
 
 WINPR_ATTR_NODISCARD
+static inline BOOL progressive_rfx_quant_lsub_val(BYTE* WINPR_RESTRICT q, int val)
+{
+	WINPR_ASSERT(q);
+	if ((val < 0) || (*q < val))
+		return FALSE;
+	*q = WINPR_ASSERTING_INT_CAST(BYTE, *q - val);
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
 static inline BOOL progressive_rfx_quant_lsub(RFX_COMPONENT_CODEC_QUANT* WINPR_RESTRICT q, int val)
 {
-	if (q->HL1 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->HL1, val)) /* HL1 */
 		return FALSE;
-	q->HL1 -= val; /* HL1 */
-
-	if (q->LH1 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->LH1, val)) /* LH1 */
 		return FALSE;
-	q->LH1 -= val; /* LH1 */
-
-	if (q->HH1 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->HH1, val)) /* HH1 */
 		return FALSE;
-	q->HH1 -= val; /* HH1 */
-
-	if (q->HL2 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->HL2, val)) /* HL2 */
 		return FALSE;
-	q->HL2 -= val; /* HL2 */
-
-	if (q->LH2 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->LH2, val)) /* LH2 */
 		return FALSE;
-	q->LH2 -= val; /* LH2 */
-
-	if (q->HH2 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->HH2, val)) /* HH2 */
 		return FALSE;
-	q->HH2 -= val; /* HH2 */
-
-	if (q->HL3 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->HL3, val)) /* HL3 */
 		return FALSE;
-	q->HL3 -= val; /* HL3 */
-
-	if (q->LH3 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->LH3, val)) /* LH3 */
 		return FALSE;
-	q->LH3 -= val; /* LH3 */
-
-	if (q->HH3 < val)
+	if (!progressive_rfx_quant_lsub_val(&q->HH3, val)) /* HH3 */
 		return FALSE;
-	q->HH3 -= val; /* HH3 */
-
-	if (q->LL3 < val)
-		return FALSE;
-	q->LL3 -= val; /* LL3 */
-	return TRUE;
+	return progressive_rfx_quant_lsub_val(&q->LL3, val); /* LL3 */
 }
 
 WINPR_ATTR_NODISCARD

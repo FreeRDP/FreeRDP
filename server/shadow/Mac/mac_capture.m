@@ -112,8 +112,9 @@ static void mac_capture_log_error(const char *what, NSError *error)
 	/* No rectangles at all: take the whole frame */
 	if (used == 0)
 	{
-		rects[0] = CGRectMake(0.0, 0.0, (CGFloat)CVPixelBufferGetWidth(frame),
-		                      (CGFloat)CVPixelBufferGetHeight(frame));
+		const size_t frameWidth = CVPixelBufferGetWidth(frame);
+		const size_t frameHeight = CVPixelBufferGetHeight(frame);
+		rects[0] = CGRectMake(0.0, 0.0, (CGFloat)frameWidth, (CGFloat)frameHeight);
 		used = 1;
 	}
 

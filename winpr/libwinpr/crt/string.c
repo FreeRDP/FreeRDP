@@ -867,8 +867,8 @@ char* StrSep(char** stringp, const char* delim)
 INT64 GetLine(char** lineptr, size_t* size, FILE* stream)
 {
 #if defined(_WIN32)
-	char c;
-	char* n;
+	int c = 0;
+	char* n = nullptr;
 	size_t step = 32;
 	size_t used = 0;
 
@@ -896,7 +896,7 @@ INT64 GetLine(char** lineptr, size_t* size, FILE* stream)
 		c = fgetc(stream);
 
 		if (c != EOF)
-			(*lineptr)[used++] = c;
+			(*lineptr)[used++] = (char)c;
 	} while ((c != '\n') && (c != '\r') && (c != EOF));
 
 	(*lineptr)[used] = '\0';
