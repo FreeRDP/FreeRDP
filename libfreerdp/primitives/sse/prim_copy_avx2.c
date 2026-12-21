@@ -91,6 +91,7 @@ static inline pstatus_t avx2_image_copy_bgr24_bgrx32(BYTE* WINPR_RESTRICT pDstDa
 	const int64_t rem2 = width % 8;
 	if (rem2 != 0)
 		width -= rem2;
+	width -= MIN(8, width);
 
 	for (int64_t y = 0; y < nHeight; y++)
 	{
