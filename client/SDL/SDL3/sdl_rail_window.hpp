@@ -260,6 +260,12 @@ class SdlRailWindow
 		std::unique_lock lock(_gfxLock);
 		_geometryDirty = true;
 	}
+	/* Re-apply the min/max size hints (on Wayland the max cap depends on the display set). */
+	void markMinMaxDirty()
+	{
+		std::unique_lock lock(_gfxLock);
+		_minMaxDirty = true;
+	}
 
 	[[nodiscard]] bool geometryFrozen() const
 	{
