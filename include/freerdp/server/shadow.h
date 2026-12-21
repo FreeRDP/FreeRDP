@@ -190,7 +190,7 @@ extern "C"
 		BYTE keysDown[128];
 		DispServerContext* disp; /** @since version 3.34.0 */
 		BOOL channelsHeld; /** no channel data during a resize reactivation, guarded by vcmLock
-		                    *  @since version 3.35.1 */
+		                    *  @since version 3.36.0 */
 	};
 
 	struct rdp_shadow_server
