@@ -364,7 +364,6 @@ static LRESULT CALLBACK hotplug_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 					{
 						PDEV_BROADCAST_VOLUME lpdbv = (PDEV_BROADCAST_VOLUME)lpdb;
 						DWORD unitmask = lpdbv->dbcv_unitmask;
-						char drive_name_upper, drive_name_lower;
 						ULONG_PTR* keys = nullptr;
 						DEVICE_DRIVE_EXT* device_ext;
 
@@ -372,8 +371,8 @@ static LRESULT CALLBACK hotplug_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 						{
 							if (unitmask & 0x01)
 							{
-								drive_name_upper = 'A' + i;
-								drive_name_lower = 'a' + i;
+								const int drive_name_upper = 'A' + i;
+								const int drive_name_lower = 'a' + i;
 								const size_t count =
 								    ListDictionary_GetKeys(rdpdr->devman->devices, &keys);
 
