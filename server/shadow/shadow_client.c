@@ -43,6 +43,7 @@
 #define TAG CLIENT_TAG("shadow")
 
 #define SHADOW_CLIENT_MAX_INVALID_RECTS 256
+#define SHADOW_CLIENT_THREAD_STACK_SIZE (8ull * 1024ull * 1024ull)
 
 typedef struct
 {
@@ -3972,7 +3973,11 @@ BOOL shadow_client_accepted(freerdp_listener* listener, freerdp_peer* peer)
 
 	/* The client thread owns peer and its context (client) from the moment it exists and
 	 * frees both when the connection ends: do not touch either of them after this call. */
-	HANDLE hThread = CreateThread(nullptr, 0, shadow_client_thread, client, 0, nullptr);
+	/* The client thread runs the GFX encoders, and some of them (libavm's AV2 bitstream packer, for
+	 * one) need more stack than the 512 KiB a secondary thread gets by default on macOS. Ask for
+	 * the 8 MiB a Linux thread usually gets; on Windows it is only reserved, not committed. */
+	HANDLE hThread = CreateThread(nullptr, SHADOW_CLIENT_THREAD_STACK_SIZE, shadow_client_thread,
+	                              client, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
 	if (!hThread)
 	{
 		freerdp_peer_context_free(peer);
