@@ -1289,6 +1289,15 @@ static BOOL testLastDecodeAvc444(UINT32 codec)
 	if (!checkLastDecode(h264, FREERDP_DECODE_FAILED))
 		goto fail;
 
+	/* the same size again after a reset */
+	if (!h264_context_reset(h264, 64, 64))
+		goto fail;
+	if (avc444_decompress(h264, 1, &full, 1, avc444_idr, sizeof(avc444_idr), nullptr, 0, nullptr, 0,
+	                      dst, format, stride, 64, 64, codec) != 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_PICTURE))
+		goto fail;
+
 	rc = TRUE;
 fail:
 	if (!rc)
