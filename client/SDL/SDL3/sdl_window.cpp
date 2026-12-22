@@ -1026,13 +1026,16 @@ rdpMonitor SdlWindow::query(SDL_DisplayID id, bool forceAsPrimary)
 	const auto created = SDL_GetTicks();
 	if (!SDL_SyncWindow(window.get()))
 	{
-		/* SDL gives up on a window operation still pending (the fullscreen transition) */
+		/* SDL gives up on a window operation still pending (the fullscreen transition, slow on
+		 * a busy macOS): the window's size is not final, so measure the display itself, as on
+		 * Wayland and X11. */
 		SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
 		            "display %" PRIu32
 		            ": the window to measure it did not settle (created in %" PRIu64
-		            " ms, waited %" PRIu64 " ms)",
+		            " ms, waited %" PRIu64 " ms), measuring the display",
 		            id, created - start, SDL_GetTicks() - created);
-		return {};
+		sdl::probe::flushEvents();
+		return queryDisplay(id, forceAsPrimary);
 	}
 
 	sdl::probe::flushEvents();
