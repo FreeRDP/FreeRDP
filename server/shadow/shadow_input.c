@@ -184,6 +184,14 @@ static void shadow_input_button_mark(rdpShadowClient* client, size_t index, BOOL
 	LeaveCriticalSection(&server->lock);
 }
 
+WINPR_ATTR_NODISCARD
+static UINT16 clamp(UINT32 val)
+{
+	if (val > UINT16_MAX)
+		return UINT16_MAX;
+	return (UINT16)val;
+}
+
 BOOL shadow_input_release_buttons(rdpShadowClient* client)
 {
 	WINPR_ASSERT(client);
@@ -212,11 +220,11 @@ BOOL shadow_input_release_buttons(rdpShadowClient* client)
 		/* a button-up at the client's last place: the flags without PTR_FLAGS_DOWN */
 		const UINT16 flags = buttonFlags[index];
 		WLog_DBG(TAG, "releasing mouse button %" PRIuz " the client left down", index);
-		const BOOL released = (index < 3)
-		                          ? IFCALLRESULT(TRUE, subsystem->MouseEvent, subsystem, client,
-		                                         flags, client->pointerX, client->pointerY)
-		                          : IFCALLRESULT(TRUE, subsystem->ExtendedMouseEvent, subsystem,
-		                                         client, flags, client->pointerX, client->pointerY);
+		const BOOL released =
+		    (index < 3) ? IFCALLRESULT(TRUE, subsystem->MouseEvent, subsystem, client, flags,
+		                               clamp(client->pointerX), clamp(client->pointerY))
+		                : IFCALLRESULT(TRUE, subsystem->ExtendedMouseEvent, subsystem, client,
+		                               flags, clamp(client->pointerX), clamp(client->pointerY));
 		if (!released)
 		{
 			WLog_WARN(TAG, "releasing mouse button %" PRIuz " failed", index);
