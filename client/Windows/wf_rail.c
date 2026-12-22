@@ -279,6 +279,13 @@ static void PrintRailIconInfo(const WINDOW_ORDER_INFO* orderInfo, const ICON_INF
 	WLog_INFO(TAG, "}");
 }
 
+/* A window may lie partly left of or above the desktop, its position is negative then */
+WINPR_ATTR_NODISCARD
+static UINT16 wf_rail_clamp(int value)
+{
+	return (UINT16)MIN(UINT16_MAX, MAX(0, value));
+}
+
 LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	PAINTSTRUCT ps = WINPR_C_ARRAY_INIT;
@@ -320,10 +327,8 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
-			const UINT16 yPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
+			const UINT16 xPos = wf_rail_clamp(GET_X_LPARAM(lParam) + railWindow->x);
+			const UINT16 yPos = wf_rail_clamp(GET_Y_LPARAM(lParam) + railWindow->y);
 			const UINT16 inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON1;
 
 			if (input)
@@ -336,10 +341,8 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
-			const UINT16 yPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
+			const UINT16 xPos = wf_rail_clamp(GET_X_LPARAM(lParam) + railWindow->x);
+			const UINT16 yPos = wf_rail_clamp(GET_Y_LPARAM(lParam) + railWindow->y);
 			const UINT16 inputFlags = PTR_FLAGS_BUTTON1;
 
 			if (input)
@@ -352,10 +355,8 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
-			const UINT16 yPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
+			const UINT16 xPos = wf_rail_clamp(GET_X_LPARAM(lParam) + railWindow->x);
+			const UINT16 yPos = wf_rail_clamp(GET_Y_LPARAM(lParam) + railWindow->y);
 			const UINT16 inputFlags = PTR_FLAGS_DOWN | PTR_FLAGS_BUTTON2;
 
 			if (input)
@@ -368,10 +369,8 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
-			const UINT16 yPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
+			const UINT16 xPos = wf_rail_clamp(GET_X_LPARAM(lParam) + railWindow->x);
+			const UINT16 yPos = wf_rail_clamp(GET_Y_LPARAM(lParam) + railWindow->y);
 			const UINT16 inputFlags = PTR_FLAGS_BUTTON2;
 
 			if (input)
@@ -384,10 +383,8 @@ LRESULT CALLBACK wf_RailWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (!railWindow || !input)
 				return 0;
 
-			const UINT16 xPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_X_LPARAM(lParam) + railWindow->x));
-			const UINT16 yPos =
-			    WINPR_ASSERTING_INT_CAST(UINT16, (GET_Y_LPARAM(lParam) + railWindow->y));
+			const UINT16 xPos = wf_rail_clamp(GET_X_LPARAM(lParam) + railWindow->x);
+			const UINT16 yPos = wf_rail_clamp(GET_Y_LPARAM(lParam) + railWindow->y);
 			const UINT16 inputFlags = PTR_FLAGS_MOVE;
 
 			if (input)
@@ -941,11 +938,10 @@ void wf_rail_invalidate_region(wfContext* wfc, REGION16* invalidRegion)
 
 		if (railWindow)
 		{
-			windowRect.left = WINPR_ASSERTING_INT_CAST(UINT16, railWindow->x);
-			windowRect.top = WINPR_ASSERTING_INT_CAST(UINT16, railWindow->y);
-			windowRect.right = WINPR_ASSERTING_INT_CAST(UINT16, railWindow->x + railWindow->width);
-			windowRect.bottom =
-			    WINPR_ASSERTING_INT_CAST(UINT16, railWindow->y + railWindow->height);
+			windowRect.left = wf_rail_clamp(railWindow->x);
+			windowRect.top = wf_rail_clamp(railWindow->y);
+			windowRect.right = wf_rail_clamp(railWindow->x + railWindow->width);
+			windowRect.bottom = wf_rail_clamp(railWindow->y + railWindow->height);
 			region16_clear(&windowInvalidRegion);
 			region16_intersect_rect(&windowInvalidRegion, invalidRegion, &windowRect);
 
