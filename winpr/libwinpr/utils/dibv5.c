@@ -413,8 +413,6 @@ static int jpeg_decode_mem(const uint8_t* data, size_t len, dibv5_image* out)
 	ci.src = &src;
 
 	jpeg_read_header(&ci, TRUE);
-	if ((ci.output_width <= 0) || (ci.output_height <= 0) || (ci.output_components <= 0))
-		return DIBV5_OK;
 
 	switch (ci.jpeg_color_space)
 	{
@@ -430,6 +428,13 @@ static int jpeg_decode_mem(const uint8_t* data, size_t len, dibv5_image* out)
 			break;
 	}
 	jpeg_start_decompress(&ci);
+
+	/* only known now: jpeg_read_header() leaves them 0 */
+	if ((ci.output_width <= 0) || (ci.output_height <= 0) || (ci.output_components <= 0))
+	{
+		jpeg_destroy_decompress(&ci);
+		return DIBV5_E_CODEC;
+	}
 
 	{
 		uint8_t* p = nullptr;
