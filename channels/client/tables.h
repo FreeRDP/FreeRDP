@@ -24,6 +24,11 @@
 #include <freerdp/svc.h>
 #include <freerdp/dvc.h>
 #include <freerdp/channels/rdpdr.h>
+#include <freerdp/client/audin.h>
+#include <freerdp/client/rdpsnd.h>
+
+struct s_freerdp_camera_hal_entry_points;
+struct s_freerdp_urbdrc_service_entry_points;
 
 /* The 'entry' function pointers have variable arguments. */
 WINPR_PRAGMA_DIAG_PUSH
@@ -89,11 +94,25 @@ typedef struct
 } STATIC_ENTRY_TABLE;
 
 typedef UINT(VCAPITYPE* static_subsystem_entry_fn_t)(void*);
+typedef UINT(VCAPITYPE* static_subsystem_entry_rdpecam_fn_t)(
+    struct s_freerdp_camera_hal_entry_points*);
+typedef UINT(VCAPITYPE* static_subsystem_entry_urbdrc_fn_t)(
+    struct s_freerdp_urbdrc_service_entry_points*);
+
+typedef union
+{
+	WINPR_ATTR_NODISCARD static_subsystem_entry_fn_t sse;
+	WINPR_ATTR_NODISCARD PFREERDP_AUDIN_DEVICE_ENTRY audin;
+	WINPR_ATTR_NODISCARD PFREERDP_RDPSND_DEVICE_ENTRY rdpsnd;
+	WINPR_ATTR_NODISCARD static_subsystem_entry_rdpecam_fn_t rdpecam;
+	WINPR_ATTR_NODISCARD static_subsystem_entry_urbdrc_fn_t urbdrc;
+} static_subsystem_entry_fn_u;
+
 typedef struct
 {
 	const char* name;
 	const char* type;
-	WINPR_ATTR_NODISCARD static_subsystem_entry_fn_t entry;
+	static_subsystem_entry_fn_u entry;
 } STATIC_SUBSYSTEM_ENTRY;
 
 typedef struct

@@ -71,7 +71,7 @@ typedef struct
 } URBDRC_PLUGIN;
 
 typedef BOOL (*PREGISTERURBDRCSERVICE)(IWTSPlugin* plugin, IUDEVMAN* udevman);
-typedef struct
+typedef struct s_freerdp_urbdrc_service_entry_points
 {
 	IWTSPlugin* plugin;
 	WINPR_ATTR_NODISCARD PREGISTERURBDRCSERVICE pRegisterUDEVMAN;
