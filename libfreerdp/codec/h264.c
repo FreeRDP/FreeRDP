@@ -252,6 +252,10 @@ static int log_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSi
 	WINPR_ASSERT(h264->subsystem);
 	WINPR_ASSERT(h264->subsystem->Decompress);
 
+	/* an AVC444 command may carry an empty stream: no picture. libavcodec refuses it (EINVAL) */
+	if (SrcSize == 0)
+		return 0;
+
 	const int status = h264->subsystem->Decompress(h264, pSrcData, SrcSize);
 	if (status < 0)
 	{

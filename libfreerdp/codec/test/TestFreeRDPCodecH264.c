@@ -1270,6 +1270,18 @@ static BOOL testLastDecodeAvc444(UINT32 codec)
 	if (!checkLastDecode(h264, FREERDP_DECODE_PICTURE))
 		goto fail;
 
+	/* an empty stream: nothing to decode, the other stream of the update is still shown */
+	if (avc444_decompress(h264, 0, &full, 1, avc444_idr, sizeof(avc444_idr), &full, 1, avc444_p, 0,
+	                      dst, format, stride, 64, 64, codec) != 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_PICTURE))
+		goto fail;
+	if (avc444_decompress(h264, 2, &full, 1, avc444_p, 0, nullptr, 0, nullptr, 0, dst, format,
+	                      stride, 64, 64, codec) != 0)
+		goto fail;
+	if (!checkLastDecode(h264, FREERDP_DECODE_NO_PICTURE))
+		goto fail;
+
 	/* an update of both streams, the second one a key frame: what the decoder made of it */
 	if (!h264_context_reset(h264, 64, 64))
 		goto fail;
