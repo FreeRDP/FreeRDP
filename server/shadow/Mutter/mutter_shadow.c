@@ -3477,8 +3477,10 @@ static void mutter_shadow_client_disconnect(rdpShadowSubsystem* subsystem, rdpSh
 	mutterShadowSubsystem* mutter = (mutterShadowSubsystem*)subsystem;
 	WINPR_ASSERT(mutter);
 
-	(void)InterlockedCompareExchangePointer(&mutter->sizeClient, nullptr, client);
-	(void)InterlockedDecrement(&mutter->clients);
+	const void* old = InterlockedCompareExchangePointer(&mutter->sizeClient, nullptr, client);
+	WINPR_UNUSED(old);
+	const LONG clients = InterlockedDecrement(&mutter->clients);
+	WINPR_UNUSED(clients);
 	(void)SetEvent(mutter->clientsEvent);
 }
 
