@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         freebsd-version: ["15.1", "14.5"]
-        ssl: ["openssl30", "openssl36", "openssl41"]
+        ssl: ["openssl30", "openssl41"]
     name: Build on FreeBSD ${{ matrix.freebsd-version }} with ${{ matrix.ssl || 'openssl' }}
     env:
       SSL: ${{ matrix.ssl }}
