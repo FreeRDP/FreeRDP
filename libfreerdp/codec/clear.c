@@ -949,12 +949,12 @@ static BOOL clear_decompress_glyph_data(CLEAR_CONTEXT* WINPR_RESTRICT clear,
                                         UINT32 DstFormat, UINT32 nDstStep, UINT32 nXDst,
                                         UINT32 nYDst, UINT32 nDstWidth, UINT32 nDstHeight,
                                         const gdiPalette* WINPR_RESTRICT palette,
-                                        BYTE** WINPR_RESTRICT ppGlyphData)
+                                        CLEAR_GLYPH_ENTRY** WINPR_RESTRICT ppGlyphEntry)
 {
 	UINT16 glyphIndex = 0;
 
-	if (ppGlyphData)
-		*ppGlyphData = nullptr;
+	if (ppGlyphEntry)
+		*ppGlyphEntry = nullptr;
 
 	if ((glyphFlags & CLEARCODEC_FLAG_GLYPH_HIT) && !(glyphFlags & CLEARCODEC_FLAG_GLYPH_INDEX))
 	{
@@ -1026,13 +1026,14 @@ static BOOL clear_decompress_glyph_data(CLEAR_CONTEXT* WINPR_RESTRICT clear,
 		const size_t hlimit = SIZE_MAX / ((nWidth > 0) ? nWidth : 1);
 		if ((nWidth == 0) || (nHeight == 0) || (hlimit < nHeight))
 		{
-			const char* exceeded = (hlimit < nHeight) ? "within" : "outside";
 			WLog_Print(clear->log, WLOG_ERROR,
 			           "CLEARCODEC_FLAG_GLYPH_INDEX: nWidth=%" PRIu32 ", nHeight=%" PRIu32
-			           ", nWidth * nHeight is %s allowed range",
-			           nWidth, nHeight, exceeded);
+			           ", nWidth * nHeight is outside allowed range",
+			           nWidth, nHeight);
 			return FALSE;
 		}
+
+		glyphEntry->count = 0;
 
 		if (count > glyphEntry->size)
 		{
@@ -1046,8 +1047,7 @@ static BOOL clear_decompress_glyph_data(CLEAR_CONTEXT* WINPR_RESTRICT clear,
 				return FALSE;
 			}
 
-			glyphEntry->count = WINPR_ASSERTING_INT_CAST(UINT32, count);
-			glyphEntry->size = glyphEntry->count;
+			glyphEntry->size = WINPR_ASSERTING_INT_CAST(UINT32, count);
 			glyphEntry->pixels = WINPR_PACKED_ALIGN_CAST(UINT32*, tmp);
 		}
 
@@ -1057,8 +1057,8 @@ static BOOL clear_decompress_glyph_data(CLEAR_CONTEXT* WINPR_RESTRICT clear,
 			return FALSE;
 		}
 
-		if (ppGlyphData)
-			*ppGlyphData = (BYTE*)glyphEntry->pixels;
+		if (ppGlyphEntry)
+			*ppGlyphEntry = glyphEntry;
 
 		return TRUE;
 	}
@@ -1105,7 +1105,7 @@ INT32 clear_decompress(CLEAR_CONTEXT* WINPR_RESTRICT clear, const BYTE* WINPR_RE
 	UINT32 bandsByteCount = 0;
 	UINT32 subcodecByteCount = 0;
 	wStream sbuffer = WINPR_C_ARRAY_INIT;
-	BYTE* glyphData = nullptr;
+	CLEAR_GLYPH_ENTRY* glyphEntry = nullptr;
 
 	if (!pDstData)
 		return -1002;
@@ -1165,7 +1165,7 @@ INT32 clear_decompress(CLEAR_CONTEXT* WINPR_RESTRICT clear, const BYTE* WINPR_RE
 
 	if (!clear_decompress_glyph_data(clear, s, glyphFlags, nWidth, nHeight, pDstData, DstFormat,
 	                                 nDstStep, nXDst, nYDst, nDstWidth, nDstHeight, palette,
-	                                 &glyphData))
+	                                 &glyphEntry))
 	{
 		WLog_Print(clear->log, WLOG_ERROR, "clear_decompress_glyph_data failed!");
 		goto fail;
@@ -1222,8 +1222,10 @@ INT32 clear_decompress(CLEAR_CONTEXT* WINPR_RESTRICT clear, const BYTE* WINPR_RE
 		}
 	}
 
-	if (glyphData)
+	if (glyphEntry)
 	{
+		BYTE* glyphData = (BYTE*)glyphEntry->pixels;
+		const UINT32 nGlyphStep = nWidth * FreeRDPGetBytesPerPixel(clear->format);
 		uint32_t w = MIN(nWidth, nDstWidth);
 		if (nXDst > nDstWidth)
 		{
@@ -1260,7 +1262,7 @@ INT32 clear_decompress(CLEAR_CONTEXT* WINPR_RESTRICT clear, const BYTE* WINPR_RE
 		else if (nYDst + h > nDstHeight)
 		{
 			WLog_Print(clear->log, WLOG_WARN,
-			           "glyphData copy area y + height exceeds destination: x=%" PRIu32
+			           "glyphData copy area y + height exceeds destination: y=%" PRIu32
 			           " + %" PRIu32 " > %" PRIu32,
 			           nYDst, h, nDstHeight);
 			h = nDstHeight - nYDst;
@@ -1274,10 +1276,16 @@ INT32 clear_decompress(CLEAR_CONTEXT* WINPR_RESTRICT clear, const BYTE* WINPR_RE
 			           nHeight, h);
 		}
 
-		if (!freerdp_image_copy_no_overlap(glyphData, clear->format, 0, 0, 0, w, h, pDstData,
-		                                   DstFormat, nDstStep, nXDst, nYDst, palette,
+		if ((w < nWidth) || (h < nHeight))
+			memset(glyphData, 0, 1ull * nGlyphStep * nHeight);
+
+		if ((w > 0) && (h > 0) &&
+		    !freerdp_image_copy_no_overlap(glyphData, clear->format, nGlyphStep, 0, 0, w, h,
+		                                   pDstData, DstFormat, nDstStep, nXDst, nYDst, palette,
 		                                   FREERDP_KEEP_DST_ALPHA))
 			goto fail;
+
+		glyphEntry->count = nWidth * nHeight;
 	}
 
 finish:
