@@ -75,6 +75,11 @@
  *  \since version 3.34.0
  */
 #cmakedefine WITH_RDPEUDP_SERVER
+/** If defined, ICE for UDP to Azure Virtual Desktop hosts uses libjuice.
+ *
+ *  \since version 3.35.0
+ */
+#cmakedefine WITH_LIBJUICE
 
 #cmakedefine WITH_FFMPEG_HWACCEL
 

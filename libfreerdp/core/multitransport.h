@@ -57,6 +57,17 @@ WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL multitransport_client_send_response(rdpMultitransport* multi, UINT32 reqId,
                                                        HRESULT hr);
 
+/** Client: an Initiate Multitransport Request that came on the "conctrl" channel of Azure
+ *  Virtual Desktop, with the host's ICE candidates. The tunnel runs on the pair ICE finds, and
+ *  the response goes back on "conctrl".
+ *  @param remote the host's candidate JSON, or nullptr if it sent none
+ *  @param iceServers the iceServersConfig JSON of the gateway, or nullptr */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL state_run_t multitransport_client_request_ice(rdpMultitransport* multi, UINT32 reqId,
+                                                            UINT16 reqProto, const BYTE* cookie,
+                                                            const char* remote, size_t remoteLength,
+                                                            const char* iceServers);
+
 /** Event that is set while tunnel events wait for multitransport_check(). */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL HANDLE multitransport_get_event_handle(rdpMultitransport* multi);
