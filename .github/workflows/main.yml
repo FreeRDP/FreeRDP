@@ -1,0 +1,55 @@
+nome: Coverity
+
+ligado:
+  Horário:
+- cron: "0 0 * * *"
+  fluxo de trabalho_despacho:
+    ramos: [ mestre, estável* ]
+
+permissões:
+  conteúdo: ler
+
+Empregos:
+  Digitalizar:
+    executa: ubuntu-latest
+    se: ${{ github.repository_owner == 'FreeRDP' }}
+    Passos:
+- usos: ações/checkout@v7
+- nome: Instalar dependências apt
+      correr: |
+atualização do sudo apt-get
+sudo apt-get instalar -y \
+Descripts \
+construção ninja \
+Equivs \
+Ccache \
+Clang
+sudo mk-build-deps --instalar embalagem/deb/freerdp-nightly/controle
+- nome: Baixe a ferramenta de construção Coverity
+      correr: |
+wget -c -N https://scan.coverity.com/download/linux64 --post-data "token=${{ secrets.COVERITY_SCAN_TOKEN }}&project=FreeRDP" -O coverity_tool.tar.gz
+mkdir coverity_tool
+tar xzf coverity_tool.tar.gz --strip 1 -C coverity_tool
+- nome: Construir com a ferramenta de construção Coverity
+      correr: |
+exportar PATH=`pwd`/coverity_tool/bin:$PATH
+exportar CC=/usr/bin/clang
+exportar CXX=/usr/bin/clang++
+cov-configurar --modelo --compilador clang --comptype clangcc
+# na compilação de origem é usado para ajudar a cobertura a determinar o caminho relativo do arquivo
+Cmake \
+-GNinja \
+-C ci/cmake-preloads/config-coverity.txt \
+-DCOVERITY_BUILD=ON \
+-Bcov-construir \
+-S.
+cov-build --dir cov-int cmake --build cov-build
+- nome: Enviar resultado da compilação para o Coverity Scan
+      correr: |
+tar czvf cov.tar.gz cov-int
+curl --form token=${{ secrets.COVERITY_SCAN_TOKEN }} \
+--form e-mail=team+coverity@freerdp.com \
+--arquivo de formulário=@cov.tar.gz \
+--form version="Commit $GITHUB_SHA" \
+--form description="Build enviado via CI" \
+https://scan.coverity.com/builds? projeto=FreeRDP
