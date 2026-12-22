@@ -567,13 +567,12 @@ static BOOL rdpgfx_get_caps(RDPGFX_PLUGIN* gfx, RDPGFX_CAPS_ADVERTISE_PDU* ppdu,
 	if (freerdp_settings_get_bool(settings, FreeRDP_GfxSmallCache))
 		caps10Flags |= RDPGFX_CAPS_FLAG_SMALL_CACHE;
 
-	if (!freerdp_settings_get_bool(settings, FreeRDP_GfxH264) ||
-	    freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444))
-	{
-		if (!freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444) ||
-		    !freerdp_codec_supported(context, FREERDP_CODEC_AVC444, FALSE))
-			caps10Flags |= RDPGFX_CAPS_FLAG_AVC_DISABLED;
-	}
+	const BOOL avc420 = freerdp_settings_get_bool(settings, FreeRDP_GfxH264) &&
+	                    freerdp_codec_supported(context, FREERDP_CODEC_AVC420, FALSE);
+	const BOOL avc444 = freerdp_settings_get_bool(settings, FreeRDP_GfxAVC444) &&
+	                    freerdp_codec_supported(context, FREERDP_CODEC_AVC444, FALSE);
+	if (!avc420 || !avc444)
+		caps10Flags |= RDPGFX_CAPS_FLAG_AVC_DISABLED;
 
 	if (!rdpgfx_is_capability_filtered(gfx, RDPGFX_CAPVERSION_10))
 	{
