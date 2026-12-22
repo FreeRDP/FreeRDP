@@ -347,6 +347,124 @@ fail:
 	return rc;
 }
 
+static BOOL test_ClearGlyphCacheReuse(void)
+{
+	/* 1. Store a 12x12 glyph (144 pixels) into slot 5. */
+	static const BYTE storeLarge[20] = {
+		0x01, 0x00, 0x05, 0x00, /* GLYPH_INDEX, seq=0, glyphIndex=5 */
+		0x04, 0x00, 0x00, 0x00, /* residualByteCount = 4 */
+		0x00, 0x00, 0x00, 0x00, /* bandsByteCount = 0 */
+		0x00, 0x00, 0x00, 0x00, /* subcodecByteCount = 0 */
+		0x11, 0x22, 0x33, 144   /* BGR=(0x11,0x22,0x33), run=144 */
+	};
+	/* 2. Reuse slot 5 with a smaller 4x4 glyph (16 pixels). */
+	static const BYTE storeSmall[20] = {
+		0x01, 0x01, 0x05, 0x00, /* GLYPH_INDEX, seq=1, glyphIndex=5 */
+		0x04, 0x00, 0x00, 0x00, /* residualByteCount = 4 */
+		0x00, 0x00, 0x00, 0x00, /* bandsByteCount = 0 */
+		0x00, 0x00, 0x00, 0x00, /* subcodecByteCount = 0 */
+		0x44, 0x55, 0x66, 16    /* BGR=(0x44,0x55,0x66), run=16 */
+	};
+	static const BYTE hitOversized[4] = { 0x03, 0x02, 0x05, 0x00 };
+	static const BYTE hitSmall[4] = { 0x03, 0x03, 0x05, 0x00 };
+	/* 3. A failed GLYPH_INDEX decode on slot 5 must invalidate the slot. */
+	static const BYTE storeTruncated[20] = {
+		0x01, 0x04, 0x05, 0x00, /* GLYPH_INDEX, seq=4, glyphIndex=5 */
+		0xFF, 0x00, 0x00, 0x00, /* residualByteCount = 255 (truncated) */
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x77, 0x88, 0x99, 16
+	};
+	static const BYTE hitAfterFail[4] = { 0x03, 0x05, 0x05, 0x00 };
+	/* 4. Storing a glyph clipped at the right edge must keep nWidth row stride aligned. */
+	static const BYTE storeClipped[32] = {
+		0x01, 0x06, 0x06, 0x00, /* GLYPH_INDEX, seq=6, glyphIndex=6 */
+		0x10, 0x00, 0x00, 0x00, /* residualByteCount = 16 (4 rows x 4 bytes) */
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x21, 0x22, 8, /* row 0 (8 px) */
+		0x40, 0x41, 0x42, 8,                                                 /* row 1 (8 px) */
+		0x60, 0x61, 0x62, 8,                                                 /* row 2 (8 px) */
+		0x80, 0x81, 0x82, 8                                                  /* row 3 (8 px) */
+	};
+	static const BYTE hitClipped[4] = { 0x03, 0x07, 0x06, 0x00 };
+
+	BOOL rc = FALSE;
+	const UINT32 fmt = PIXEL_FORMAT_BGRX32;
+	const UINT32 dstW = 16;
+	const UINT32 dstH = 16;
+	const UINT32 dstStep = dstW * 4;
+	BYTE* pDst = calloc(1ULL * dstStep, dstH);
+	CLEAR_CONTEXT* clear = clear_context_new(FALSE);
+
+	if (!pDst || !clear)
+		goto fail;
+
+	if (clear_decompress(clear, storeLarge, sizeof(storeLarge), 12, 12, pDst, fmt, dstStep, 0, 0,
+	                     dstW, dstH, nullptr) != 0)
+		goto fail;
+
+	if (clear_decompress(clear, storeSmall, sizeof(storeSmall), 4, 4, pDst, fmt, dstStep, 0, 0,
+	                     dstW, dstH, nullptr) != 0)
+		goto fail;
+
+	/* An oversized GLYPH_HIT (12x12) must fail instead of reading stale pixels from the prior
+	 * entry. */
+	if (clear_decompress(clear, hitOversized, sizeof(hitOversized), 12, 12, pDst, fmt, dstStep, 0,
+	                     0, dstW, dstH, nullptr) == 0)
+	{
+		(void)fprintf(stderr, "clear glyph cache accepted oversized hit after smaller reuse\n");
+		goto fail;
+	}
+
+	/* A matching 4x4 GLYPH_HIT must still succeed and reproduce the smaller glyph. */
+	memset(pDst, 0, 1ULL * dstStep * dstH);
+	if (clear_decompress(clear, hitSmall, sizeof(hitSmall), 4, 4, pDst, fmt, dstStep, 0, 0, dstW,
+	                     dstH, nullptr) != 0)
+		goto fail;
+	if ((pDst[0] != 0x44) || (pDst[1] != 0x55) || (pDst[2] != 0x66))
+		goto fail;
+
+	if (clear_decompress(clear, storeTruncated, sizeof(storeTruncated), 4, 4, pDst, fmt, dstStep, 0,
+	                     0, dstW, dstH, nullptr) == 0)
+		goto fail;
+
+	if (clear_decompress(clear, hitAfterFail, sizeof(hitAfterFail), 4, 4, pDst, fmt, dstStep, 0, 0,
+	                     dstW, dstH, nullptr) == 0)
+	{
+		(void)fprintf(stderr, "clear glyph cache accepted hit after failed replacement\n");
+		goto fail;
+	}
+
+	/* Surface width = 8, nXDst = 4 -> stored width truncated to w = 4 < nWidth = 8. */
+	if (clear_decompress(clear, storeClipped, sizeof(storeClipped), 8, 4, pDst, fmt, 8 * 4, 4, 0, 8,
+	                     4, nullptr) != 0)
+		goto fail;
+
+	memset(pDst, 0xAA, 1ULL * dstStep * dstH);
+	if (clear_decompress(clear, hitClipped, sizeof(hitClipped), 8, 4, pDst, fmt, 8 * 4, 0, 0, 8, 4,
+	                     nullptr) != 0)
+		goto fail;
+	for (UINT32 y = 0; y < 4; y++)
+	{
+		const BYTE* row = &pDst[1ULL * y * 8 * 4];
+		const BYTE expB = WINPR_ASSERTING_INT_CAST(BYTE, 0x20 + y * 0x20);
+		if ((row[0] != expB) || (row[1] != expB + 1) || (row[2] != expB + 2))
+		{
+			(void)fprintf(stderr, "clear clipped glyph row %" PRIu32 " misaligned\n", y);
+			goto fail;
+		}
+		const size_t tail = (size_t)4 * 4;
+		if ((row[tail] != 0) || (row[tail + 1] != 0) || (row[tail + 2] != 0))
+		{
+			(void)fprintf(stderr, "clear clipped glyph row %" PRIu32 " tail not zeroed\n", y);
+			goto fail;
+		}
+	}
+
+	rc = TRUE;
+fail:
+	clear_context_free(clear);
+	free(pDst);
+	return rc;
+}
+
 int TestFreeRDPCodecClear(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -385,6 +503,9 @@ int TestFreeRDPCodecClear(int argc, char* argv[])
 		return -1;
 
 	if (!test_ClearCompressNSCodecRoundtrip(PIXEL_FORMAT_RGB24, 13, 9))
+		return -1;
+
+	if (!test_ClearGlyphCacheReuse())
 		return -1;
 
 	return 0;
