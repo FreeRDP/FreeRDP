@@ -1588,6 +1588,9 @@ static void h264_buffers_free(H264_CONTEXT* h264)
 		h264->pOldYUVData[x] = nullptr;
 		h264->pYUV444Data[x] = nullptr;
 		h264->pOldYUV444Data[x] = nullptr;
+		/* or avc444_ensure_buffer takes them for allocated */
+		h264->iYUV444Size[x] = 0;
+		h264->iYUV444Stride[x] = 0;
 	}
 	winpr_aligned_free(h264->lumaData);
 	h264->lumaData = nullptr;
