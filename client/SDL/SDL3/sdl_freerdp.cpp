@@ -153,8 +153,12 @@ ErrorMsg::ErrorMsg(int rc, Uint32 type, const std::string& msg, const std::strin
 }
 
 static void sdl_term_handler([[maybe_unused]] int signum, [[maybe_unused]] const char* signame,
-                             [[maybe_unused]] void* context)
+                             void* context)
 {
+	/* remembered here, not only queued: an event can be lost before the event loop reads it */
+	auto sdl = get_context(context);
+	if (sdl)
+		sdl->requestStop();
 	std::ignore = sdl_push_quit();
 }
 

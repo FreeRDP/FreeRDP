@@ -71,6 +71,10 @@ class SdlContext
 	void setConnected(bool val);
 	[[nodiscard]] bool isConnected() const;
 	[[nodiscard]] bool abortConnect() const;
+	/* The user asked to stop (a termination signal, a quit, the disconnect hotkey, a window
+	 * closed): async-signal-safe, it only sets a lock-free flag. */
+	void requestStop() const;
+	[[nodiscard]] bool stopRequested() const;
 	void cleanup();
 
 	[[nodiscard]] bool resizeable() const;
@@ -298,6 +302,8 @@ class SdlContext
 	} _lastRelease;
 	int _exitCode = -1;
 	std::atomic<bool> _rdpThreadRunning = false;
+	/* set by requestStop(), from a signal handler too: never cleared */
+	mutable std::atomic<bool> _stopRequested = false;
 	SDL_PixelFormat _sdlPixelFormat = SDL_PIXELFORMAT_UNKNOWN;
 
 	CriticalSection _critical;
