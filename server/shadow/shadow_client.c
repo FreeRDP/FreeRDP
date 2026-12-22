@@ -3609,6 +3609,20 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 		if (status == WAIT_FAILED)
 			goto fail;
 
+		/* Rounds the subsystem dropped because this client did not take them in time (it waits a
+		 * second for each): their damage is gone, so the whole screen goes again. */
+		const UINT32 missed =
+		    UpdateSubscriber ? shadow_multiclient_take_missed(UpdateSubscriber) : 0;
+		if (missed > 0)
+		{
+			WLog_INFO(TAG,
+			          "the client missed %" PRIu32 " update round(s), the whole screen goes again",
+			          missed);
+			shadow_client_mark_invalid(client, 0, nullptr);
+			if (!shadow_client_refresh_request(client))
+				goto fail;
+		}
+
 		if (UpdateEvent && (WaitForSingleObject(UpdateEvent, 0) == WAIT_OBJECT_0))
 		{
 			/* The UpdateEvent means to start sending current frame. It is
