@@ -868,6 +868,22 @@ BOOL rdp_client_reconnect(rdpRdp* rdp)
 	if (!rdp_client_reconnect_via_broker(rdp, &viaBroker))
 		return FALSE;
 
+	/* Soft-Sync only moves channels from TCP to UDP ([MS-RDPEDYC] 3.1.5.3): when the UDP path
+	 * fails, a reconnect that took the tunnel again would end the same way, again and again
+	 * while the path keeps failing. The reconnect stays on TCP, as with /multitransport:tcp-only,
+	 * for the rest of this run; the original settings too, which a reconnect through the broker
+	 * starts again from. */
+	if (tunnelEnded)
+	{
+		WLog_INFO(TAG, "the UDP tunnel ended the connection, reconnecting over TCP only");
+		if (!freerdp_settings_set_bool(rdp->settings, FreeRDP_SupportMultitransportUdp, FALSE))
+			return FALSE;
+		if (rdp->originalSettings &&
+		    !freerdp_settings_set_bool(rdp->originalSettings, FreeRDP_SupportMultitransportUdp,
+		                               FALSE))
+			return FALSE;
+	}
+
 	const UINT32 redirectionCount = rdp->redirectionCount;
 	BOOL status = rdp_client_connect(rdp);
 
