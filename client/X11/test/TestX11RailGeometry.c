@@ -3168,19 +3168,45 @@ static BOOL test_context_lifecycle(xfContext* xfc)
 	CHECK(restored == 0);
 	CHECK(!initialized && !other.xfRail && !other.rail && !rail.custom);
 #endif
-	/* The icon cache is the last resource acquired before publication. Its failure
-	 * releases everything acquired before and binds neither the channel nor updates. */
+	/* The icon cache is the last resource acquired before publication. Rejecting its
+	 * size releases everything acquired before and binds neither the channel nor updates. */
 	rdpSettings* settings = other.common.context.settings;
 	const UINT32 iconCaches = freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCaches);
 	const UINT32 iconEntries =
 	    freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries);
-	CHECK(freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCaches, UINT32_MAX));
-	CHECK(freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries, UINT32_MAX));
-	const int cacheInitialized = xf_rail_init(&other, &rail);
-	CHECK(freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCaches, iconCaches));
-	CHECK(freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries, iconEntries));
-	CHECK(!cacheInitialized && !other.xfRail && !other.rail && !rail.custom);
-	CHECK(!windows.MonitoredDesktop && !rail.ServerLocalMoveSize);
+	const struct
+	{
+		UINT32 caches;
+		UINT32 entries;
+		BOOL valid;
+	} iconSizes[] = { { UINT8_MAX + 1, 1, FALSE },
+		              { 1, UINT16_MAX + 1, FALSE },
+		              { UINT32_MAX, UINT32_MAX, FALSE },
+		              { 1, 1, TRUE } };
+	for (size_t i = 0; i < ARRAYSIZE(iconSizes); i++)
+	{
+		const BOOL configured =
+		    freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCaches,
+		                                iconSizes[i].caches) &&
+		    freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries,
+		                                iconSizes[i].entries);
+		const BOOL created = configured && xf_rail_init(&other, &rail);
+		/* Later scenarios share these settings, restore them before any check. */
+		const BOOL reset =
+		    freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCaches, iconCaches) &&
+		    freerdp_settings_set_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries,
+		                                iconEntries);
+		CHECK(configured && reset);
+		CHECK(created == iconSizes[i].valid);
+		if (iconSizes[i].valid)
+		{
+			CHECK(other.xfRail && other.xfRail->iconCache);
+			CHECK(xf_rail_uninit(&other, &rail));
+		}
+		else
+			CHECK(!windows.MonitoredDesktop && !rail.ServerLocalMoveSize);
+		CHECK(!other.xfRail && !other.rail && !rail.custom);
+	}
 	for (size_t attempt = 0; attempt < 2; attempt++)
 	{
 		CHECK(xf_rail_init(&other, &rail));

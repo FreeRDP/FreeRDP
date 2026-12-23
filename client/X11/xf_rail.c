@@ -1812,7 +1812,18 @@ static xfRailIconCache* RailIconCache_New(wLog* log, rdpSettings* settings)
 	cache->numCaches = freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCaches);
 	cache->numCacheEntries =
 	    freerdp_settings_get_uint32(settings, FreeRDP_RemoteAppNumIconCacheEntries);
-	cache->entries = calloc(1ull * cache->numCaches * cache->numCacheEntries, sizeof(xfRailIcon));
+	/* MS-RDPERP 2.2.1.1.2: the capability carries an 8 bit cache count and a 16 bit
+	 * entry count. Within these limits the entry count and every index fit in 32 bit. */
+	if ((cache->numCaches > UINT8_MAX) || (cache->numCacheEntries > UINT16_MAX))
+	{
+		WLog_Print(log, WLOG_ERROR, "invalid icon cache size %" PRIu32 " x %" PRIu32 " entries",
+		           cache->numCaches, cache->numCacheEntries);
+		free(cache);
+		return nullptr;
+	}
+
+	const size_t count = (size_t)cache->numCaches * cache->numCacheEntries;
+	cache->entries = calloc(count, sizeof(xfRailIcon));
 
 	if (!cache->entries)
 	{
