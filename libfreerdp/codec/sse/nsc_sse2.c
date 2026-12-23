@@ -156,18 +156,7 @@ static BOOL nsc_decode_sse2_int(NSC_CONTEXT* WINPR_RESTRICT context)
 		for (; x < width; x++)
 		{
 			const size_t cx = subsampled ? x / 2 : x;
-			const INT16 y_val = (INT16)yplane[x];
-			const INT16 co_val = (INT16)(INT8)(((INT16)coplane[cx]) << shift);
-			const INT16 cg_val = (INT16)(INT8)(((INT16)cgplane[cx]) << shift);
-			const INT16 r_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + co_val - cg_val);
-			const INT16 g_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + cg_val);
-			const INT16 b_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val - co_val - cg_val);
-			BYTE* out = &dst[4ull * x];
-
-			out[0] = MINMAX(b_val, 0, 0xFF);
-			out[1] = MINMAX(g_val, 0, 0xFF);
-			out[2] = MINMAX(r_val, 0, 0xFF);
-			out[3] = aplane[x];
+			nsc_decode_pixel(&dst[4ull * x], yplane[x], coplane[cx], cgplane[cx], aplane[x], shift);
 		}
 	}
 
