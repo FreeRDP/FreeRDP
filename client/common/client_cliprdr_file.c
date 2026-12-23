@@ -1216,15 +1216,27 @@ static void cliprdr_file_fuse_readdir(fuse_req_t fuse_req, fuse_ino_t fuse_ino, 
 		}
 		else if (i == 1)
 		{
-			if (!write_file_attributes(fuse_file->parent, &attr))
+			if (fuse_file->parent)
 			{
-				HashTable_Unlock(file_context->inode_table);
-				fuse_reply_err(fuse_req, ERANGE);
-				free(buf);
-				return;
+				if (!write_file_attributes(fuse_file->parent, &attr))
+				{
+					HashTable_Unlock(file_context->inode_table);
+					fuse_reply_err(fuse_req, ERANGE);
+					free(buf);
+					return;
+				}
 			}
-			attr.st_ino = fuse_file->parent ? attr.st_ino : FUSE_ROOT_ID;
-			attr.st_mode = fuse_file->parent ? attr.st_mode : 0555;
+			else
+			{
+				/* The mount root has no parent: "." and ".." both refer to the root. */
+				memset(&attr, 0, sizeof(attr));
+				attr.st_ino = FUSE_ROOT_ID;
+				attr.st_mode = S_IFDIR | 0555;
+				attr.st_nlink = 2;
+				attr.st_uid = getuid();
+				attr.st_gid = getgid();
+				attr.st_atime = attr.st_mtime = attr.st_ctime = time(nullptr);
+			}
 			filename = "..";
 		}
 		else
