@@ -318,7 +318,10 @@ static BOOL does_server_support_clipdata_locking(CliprdrFileContext* file_contex
 {
 	WINPR_ASSERT(file_context);
 
-	return (cliprdr_file_context_remote_get_flags(file_context) & CB_CAN_LOCK_CLIPDATA) != 0;
+	/* Locks may only be used if both sides announced the feature, see the client capabilities */
+	const UINT32 flags = cliprdr_file_context_remote_get_flags(file_context) &
+	                     cliprdr_file_context_current_flags(file_context);
+	return (flags & CB_CAN_LOCK_CLIPDATA) != 0;
 }
 
 static UINT32 get_next_free_clip_data_id(CliprdrFileContext* file_context)
@@ -2447,7 +2450,7 @@ static CliprdrFuseFile* clip_data_dir_new(CliprdrFileContext* file_context, BOOL
 
 	UINT64 data_id = clip_data_id;
 	if (!has_clip_data_id)
-		data_id = NO_CLIP_DATA_ID;
+		data_id = NO_CLIP_DATA_ID + clip_data_id;
 
 	CliprdrFuseFile* clip_data_dir = fuse_file_new("/%" PRIu64, data_id);
 	if (!clip_data_dir)
@@ -2745,9 +2748,8 @@ BOOL cliprdr_file_context_update_server_data(WINPR_ATTR_UNUSED CliprdrFileContex
 		goto fail;
 	WINPR_ASSERT(!clip_data_entry->clip_data_dir);
 
-	clip_data_entry->clip_data_dir =
-	    clip_data_dir_new(file_context, does_server_support_clipdata_locking(file_context),
-	                      file_context->current_clip_data_id);
+	clip_data_entry->clip_data_dir = clip_data_dir_new(
+	    file_context, clip_data_entry->has_clip_data_id, clip_data_entry->clip_data_id);
 	if (!clip_data_entry->clip_data_dir)
 		goto fail;
 	if (!update_exposed_path(file_context, clip, clip_data_entry))
