@@ -325,6 +325,10 @@ static BOOL xf_rail_apply_configure_geometry(xfContext* xfc, xfAppWindow* appWin
 	appWindow->y = y;
 	appWindow->width = width;
 	appWindow->height = height;
+	/* The window is where the server has it, a restore was not refused. */
+	if ((x == appWindow->windowOffsetX) && (y == appWindow->windowOffsetY) &&
+	    (width == (INT64)appWindow->windowWidth) && (height == (INT64)appWindow->windowHeight))
+		appWindow->restoreAttempts = 0;
 	appWindow->observedGeometryGeneration++;
 	const BOOL rc = xf_AppWindowResize(xfc, appWindow);
 	if (!rc)
@@ -940,6 +944,41 @@ static BOOL xf_rail_send_window_move(xfContext* xfc, xfAppWindow* appWindow, UIN
 	return TRUE;
 }
 
+/* Undo a local move which cannot be reported to the server. Restores are at least 500 ms
+ * apart, a move in between waits for the next one. Otherwise input would miss its target.
+ *
+ * A WM can refuse the request without any further event. Only these attempts are counted:
+ * the third one from the same bounds is the last, until the bounds change or a second has
+ * passed. A granted restore starts over, see xf_rail_apply_configure_geometry. A WM which
+ * grants the request and then moves the window back looks like a user and is answered at
+ * this rate for as long as it continues. */
+static BOOL xf_rail_restore_server_bounds(xfContext* xfc, xfAppWindow* appWindow)
+{
+	const UINT64 interval = 500ULL * 1000000ULL;
+	const UINT64 now = winpr_GetTickCount64NS();
+	const UINT64 elapsed = now - appWindow->lastUnknownMarginReconcile;
+	const BOOL first = appWindow->lastUnknownMarginReconcile == 0;
+	const xfWindowGeometry* last = &appWindow->restoredGeometry;
+	if (first || (elapsed >= 2 * interval) || (last->x != appWindow->x) ||
+	    (last->y != appWindow->y) || (last->width != appWindow->width) ||
+	    (last->height != appWindow->height))
+		appWindow->restoreAttempts = 0;
+	if (appWindow->restoreAttempts >= 3)
+		return FALSE;
+	if (!first && (elapsed < interval))
+	{
+		const UINT32 delay = WINPR_ASSERTING_INT_CAST(UINT32, (interval - elapsed) / 1000000ULL);
+		xf_rail_schedule_geometry(xfc, appWindow, delay + 1);
+		return FALSE;
+	}
+	appWindow->restoreAttempts++;
+	appWindow->restoredGeometry = (xfWindowGeometry){
+		.x = appWindow->x, .y = appWindow->y, .width = appWindow->width, .height = appWindow->height
+	};
+	appWindow->lastUnknownMarginReconcile = now;
+	return xf_rail_reconcile_window(xfc, appWindow);
+}
+
 /**
  * The position of the X window can become out of sync with the RDP window
  * if the X window is moved locally by the window manager.  In this event
@@ -1062,17 +1101,9 @@ BOOL xf_rail_adjust_position(xfContext* xfc, xfAppWindow* appWindow, BOOL* redra
 			 * bounds, rather than shrink the remote window or leave input at
 			 * a different position from the local picture. */
 			(void)xf_rail_send_window_move(xfc, appWindow, nullptr);
-			/* A broken WM can echo a different position while restoring.
-			 * Reconcile once per burst, never feed that into another X11 loop. */
-			const UINT64 now = winpr_GetTickCount64NS();
-			if ((appWindow->lastUnknownMarginReconcile == 0) ||
-			    (now - appWindow->lastUnknownMarginReconcile >= 500ULL * 1000000ULL))
-			{
-				appWindow->lastUnknownMarginReconcile = now;
-				const BOOL repaint = xf_rail_reconcile_window(xfc, appWindow);
-				if (redraw)
-					*redraw |= repaint;
-			}
+			const BOOL repaint = xf_rail_restore_server_bounds(xfc, appWindow);
+			if (redraw)
+				*redraw |= repaint;
 			return TRUE;
 		}
 		return xf_rail_send_window_move(xfc, appWindow, nullptr);

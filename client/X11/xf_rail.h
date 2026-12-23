@@ -121,6 +121,9 @@ struct xf_app_window
 	BOOL resizeMarginYKnown;
 	BOOL unknownMarginWarning;
 	UINT64 lastUnknownMarginReconcile;
+	/* Local bounds before the last restore, and attempts not granted by the WM since. */
+	xfWindowGeometry restoredGeometry;
+	UINT32 restoreAttempts;
 	BOOL serverGeometryPending;
 	BOOL serverMoveActive;
 	UINT64 serverPositionGeneration;
