@@ -227,8 +227,9 @@ static BOOL test_copy_no_overlap(BOOL verbose, UINT32 srcFormat, UINT32 dstForma
 	return rc;
 }
 
-static BOOL test_copy_32_to_24_off(UINT32 srcFormat, UINT32 dstFormat, UINT32 flags, UINT32 w,
-                                   UINT32 h, UINT32 dxoff, UINT32 dyoff, UINT32 sxoff, UINT32 syoff)
+static BOOL test_copy_reference_off(UINT32 srcFormat, UINT32 dstFormat, UINT32 flags, UINT32 w,
+                                    UINT32 h, UINT32 dxoff, UINT32 dyoff, UINT32 sxoff,
+                                    UINT32 syoff)
 {
 	BOOL rc = FALSE;
 	const BYTE canary = 0xA5;
@@ -241,6 +242,7 @@ static BOOL test_copy_32_to_24_off(UINT32 srcFormat, UINT32 dstFormat, UINT32 fl
 	const size_t ssize = 1ull * sstride * (h + syoff);
 	const size_t dsize = 1ull * dstride * (h + dyoff + dmargin);
 	const BOOL vflip = (flags & FREERDP_FLIP_VERTICAL) != 0;
+	const BOOL keepAlpha = (flags & FREERDP_KEEP_DST_ALPHA) != 0;
 
 	primitives_t* gen = primitives_get_generic();
 	primitives_t* prims = primitives_get();
@@ -264,7 +266,10 @@ static BOOL test_copy_32_to_24_off(UINT32 srcFormat, UINT32 dstFormat, UINT32 fl
 		{
 			const UINT32 color = FreeRDPReadColor(&sline[(x + sxoff) * sbpp], srcFormat);
 			const UINT32 dcolor = FreeRDPConvertColor(color, srcFormat, dstFormat, nullptr);
-			if (!FreeRDPWriteColor(&dline[(x + dxoff) * dbpp], dstFormat, dcolor))
+			BYTE* dpixel = &dline[(x + dxoff) * dbpp];
+			const BOOL written = keepAlpha ? FreeRDPWriteColorIgnoreAlpha(dpixel, dstFormat, dcolor)
+			                               : FreeRDPWriteColor(dpixel, dstFormat, dcolor);
+			if (!written)
 				goto fail;
 		}
 	}
@@ -315,6 +320,34 @@ fail:
 	return rc;
 }
 
+static BOOL test_copy_reference(const UINT32 pairs[][2], size_t pairCount, const UINT32* flags,
+                                size_t flagCount)
+{
+	const UINT32 widths[] = { 1, 7, 8, 15, 17, 63 };
+	const UINT32 h = 5;
+	BOOL rc = TRUE;
+
+	for (size_t p = 0; p < pairCount; p++)
+	{
+		for (size_t f = 0; f < flagCount; f++)
+		{
+			for (size_t i = 0; i < ARRAYSIZE(widths); i++)
+			{
+				for (UINT32 off = 0; off < 3; off++)
+				{
+					/* With a vertical flip the source rows are counted from the bottom of
+					 * the copied rect, so only a zero source y offset stays in bounds */
+					const UINT32 syoff = (flags[f] & FREERDP_FLIP_VERTICAL) ? 0 : off + 1;
+					if (!test_copy_reference_off(pairs[p][0], pairs[p][1], flags[f], widths[i], h,
+					                             off * 3, off + 2, off * 2 + 1, syoff))
+						rc = FALSE;
+				}
+			}
+		}
+	}
+	return rc;
+}
+
 static BOOL test_copy_32_to_24(void)
 {
 	const UINT32 pairs[][2] = {
@@ -324,29 +357,21 @@ static BOOL test_copy_32_to_24(void)
 		{ PIXEL_FORMAT_RGBX32, PIXEL_FORMAT_RGB24 }, { PIXEL_FORMAT_RGBA32, PIXEL_FORMAT_RGB24 },
 	};
 	const UINT32 flags[] = { FREERDP_FLIP_NONE, FREERDP_FLIP_VERTICAL };
-	const UINT32 widths[] = { 1, 7, 8, 15, 17, 63 };
-	const UINT32 h = 5;
-	BOOL rc = TRUE;
 
-	for (size_t p = 0; p < ARRAYSIZE(pairs); p++)
-	{
-		for (size_t f = 0; f < ARRAYSIZE(flags); f++)
-		{
-			for (size_t i = 0; i < ARRAYSIZE(widths); i++)
-			{
-				for (UINT32 off = 0; off < 3; off++)
-				{
-					/* With a vertical flip the source rows are counted from the bottom of
-					 * the copied rect, so only a zero source y offset stays in bounds */
-					const UINT32 syoff = (flags[f] & FREERDP_FLIP_VERTICAL) ? 0 : off + 1;
-					if (!test_copy_32_to_24_off(pairs[p][0], pairs[p][1], flags[f], widths[i], h,
-					                            off * 3, off + 2, off * 2 + 1, syoff))
-						rc = FALSE;
-				}
-			}
-		}
-	}
-	return rc;
+	return test_copy_reference(pairs, ARRAYSIZE(pairs), flags, ARRAYSIZE(flags));
+}
+
+static BOOL test_copy_keep_dst_alpha(void)
+{
+	const UINT32 pairs[][2] = {
+		{ PIXEL_FORMAT_BGR24, PIXEL_FORMAT_BGRA32 },  { PIXEL_FORMAT_BGRX32, PIXEL_FORMAT_BGRA32 },
+		{ PIXEL_FORMAT_BGRA32, PIXEL_FORMAT_BGRA32 }, { PIXEL_FORMAT_RGBX32, PIXEL_FORMAT_RGBA32 },
+		{ PIXEL_FORMAT_RGBA32, PIXEL_FORMAT_RGBA32 },
+	};
+	const UINT32 flags[] = { FREERDP_KEEP_DST_ALPHA,
+		                     FREERDP_KEEP_DST_ALPHA | FREERDP_FLIP_VERTICAL };
+
+	return test_copy_reference(pairs, ARRAYSIZE(pairs), flags, ARRAYSIZE(flags));
 }
 
 int TestPrimitivesCopy(int argc, char* argv[])
@@ -396,6 +421,9 @@ int TestPrimitivesCopy(int argc, char* argv[])
 
 	int rc = 0;
 	if (!test_copy_32_to_24())
+		rc = -1;
+
+	if (!test_copy_keep_dst_alpha())
 		rc = -1;
 
 	for (size_t z = 0; z < ARRAYSIZE(flags); z++)
