@@ -693,7 +693,7 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 		xf_unlock_x11(xfc);
 		return;
 	}
-	size_t index = 0;
+	size_t collected = 0;
 	for (xfAppWindow** p = &xfc->xfRail->geometryPending; *p;)
 	{
 		xfAppWindow* w = *p;
@@ -702,7 +702,7 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 			p = &w->geometryNext;
 			continue;
 		}
-		windows[index++] =
+		windows[collected++] =
 		    (struct geometry_work){ .id = w->windowId, .generation = w->geometryGeneration };
 		*p = w->geometryNext;
 		w->geometryQueued = FALSE;
@@ -1153,7 +1153,8 @@ BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positi
 		WLog_Print(xfc->log, WLOG_DEBUG,
 		           "[rail-geometry] pointer completion owner=0x%08" PRIx64
 		           " state=%d event=%d release=%d,%d",
-		           owner->windowId, owner->local_move.state, type, rootX, rootY);
+		           owner->windowId, WINPR_ASSERTING_INT_CAST(int, owner->local_move.state), type,
+		           rootX, rootY);
 		if (!owner->local_move.completionPending)
 		{
 			owner->local_move.release_x = rootX;
@@ -2281,7 +2282,7 @@ static UINT xf_rail_server_local_move_size(RailClientContext* context,
 		           "[rail-geometry] server move end windowId=0x%08" PRIx64 " position=%" PRId16
 		           ",%" PRId16 " state=%d",
 		           appWindow->windowId, localMoveSize->posX, localMoveSize->posY,
-		           appWindow->local_move.state);
+		           WINPR_ASSERTING_INT_CAST(int, appWindow->local_move.state));
 		const BOOL completedLocally = appWindow->local_move.state == LMS_TERMINATING;
 		BOOL redraw = xf_EndLocalMoveSize(xfc, appWindow);
 		appWindow->serverMoveActive = FALSE;

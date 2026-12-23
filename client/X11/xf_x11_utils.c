@@ -20,6 +20,7 @@
 
 // Do not include! X11 has conflicting defines #include "xf_utils.h"
 const char* request_code_2_str(int code);
+int xf_is_create_pixmap_request(int code);
 
 #include <X11/Xproto.h>
 
