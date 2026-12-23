@@ -31,6 +31,13 @@ static unsigned pixmapAllocations;
 static UINT moveResult = CHANNEL_RC_OK;
 static int rootX = 700;
 static int rootY = 245;
+
+/* Window ids are 32 bit on the wire, the client stores them in 64 bit. */
+static UINT32 wire_id(const xfAppWindow* window)
+{
+	return WINPR_ASSERTING_INT_CAST(UINT32, window->windowId);
+}
+
 static Status querySuccess = 1;
 static Window windowParent = 1;
 static RAIL_WINDOW_MOVE_ORDER lastMove;
@@ -601,7 +608,7 @@ static BOOL test_server_reconciliation(xfContext* xfc, XConfigureEvent* event)
 	 * apply, including the initial title strip and its immediate expansion. A
 	 * server size is not reported back as a client move. */
 	const unsigned movesBefore = moves;
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE };
 	const UINT32 sizes[][2] = { { 395, 375 }, { 381, 368 }, { 122, 32 }, { 409, 382 } };
 	for (size_t i = 0; i < ARRAYSIZE(sizes); i++)
@@ -642,14 +649,14 @@ static BOOL test_server_reconciliation(xfContext* xfc, XConfigureEvent* event)
 	appWindow.height = 400;
 	CHECK(adjust_local_geometry(xfc, &appWindow, nullptr));
 	CHECK(moves == before + 1);
-	const WINDOW_ORDER_INFO unchanged = { .windowId = appWindow.windowId };
+	const WINDOW_ORDER_INFO unchanged = { .windowId = wire_id(&appWindow) };
 	const WINDOW_STATE_ORDER empty = { 0 };
 	CHECK(apply_server_update(&xfc->common.context, &unchanged, &empty));
 	CHECK(appWindow.windowMovePending);
 	CHECK(adjust_local_geometry(xfc, &appWindow, nullptr));
 	CHECK(moves == before + 1);
 
-	const WINDOW_ORDER_INFO adjusted = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO adjusted = { .windowId = wire_id(&appWindow),
 		                                 .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                               WINDOW_ORDER_FIELD_WND_SIZE };
 	const WINDOW_STATE_ORDER normalized = {
@@ -697,9 +704,9 @@ out:
 static BOOL test_native_moves(xfContext* xfc, XConfigureEvent* event)
 {
 	RailClientContext* rail = xfc->rail;
-	const WINDOW_ORDER_INFO unchanged = { .windowId = appWindow.windowId };
+	const WINDOW_ORDER_INFO unchanged = { .windowId = wire_id(&appWindow) };
 	const WINDOW_STATE_ORDER empty = WINPR_C_ARRAY_INIT;
-	const WINDOW_ORDER_INFO adjusted = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO adjusted = { .windowId = wire_id(&appWindow),
 		                                 .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                               WINDOW_ORDER_FIELD_WND_SIZE };
 
@@ -707,7 +714,7 @@ static BOOL test_native_moves(xfContext* xfc, XConfigureEvent* event)
 	const unsigned checkpoint = moves;
 	appWindow.resizeMarginXKnown = appWindow.resizeMarginYKnown = FALSE;
 	appWindow.ownerWindowId = 0x40118;
-	const WINDOW_ORDER_INFO marginX = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO marginX = { .windowId = wire_id(&appWindow),
 		                                .fieldFlags = WINDOW_ORDER_FIELD_RESIZE_MARGIN_X };
 	CHECK(apply_server_update(&xfc->common.context, &marginX, &empty));
 	CHECK(appWindow.resizeMarginXKnown && !appWindow.resizeMarginYKnown);
@@ -872,9 +879,9 @@ out:
 static BOOL test_resize_and_keyboard_completion(xfContext* xfc, XConfigureEvent* event)
 {
 	const unsigned checkpoint = moves;
-	const WINDOW_ORDER_INFO marginY = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO marginY = { .windowId = wire_id(&appWindow),
 		                                .fieldFlags = WINDOW_ORDER_FIELD_RESIZE_MARGIN_Y };
-	const WINDOW_ORDER_INFO unchanged = { .windowId = appWindow.windowId };
+	const WINDOW_ORDER_INFO unchanged = { .windowId = wire_id(&appWindow) };
 	const WINDOW_STATE_ORDER empty = WINPR_C_ARRAY_INIT;
 	const RAIL_LOCALMOVESIZE_ORDER end = { .windowId = (UINT32)appWindow.windowId,
 		                                   .moveSizeType = RAIL_WMSZ_MOVE };
@@ -1015,9 +1022,11 @@ static BOOL test_real_configure_snapshots(xfContext* xfc, XConfigureEvent* event
 	CHECK(releases == beforeDeferredRelease + 1 && moves == movesBeforeRealOnly + 1);
 	CHECK(lastMove.right - lastMove.left == 550);
 	CHECK(complete_server_move(xfc, &end) == CHANNEL_RC_OK);
-	const WINDOW_ORDER_INFO completed = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO completed = { .windowId = wire_id(&appWindow),
 		                                  .fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE };
-	const WINDOW_STATE_ORDER finalSize = { .windowWidth = 550, .windowHeight = appWindow.height };
+	const WINDOW_STATE_ORDER finalSize = { .windowWidth = 550,
+		                                   .windowHeight =
+		                                       WINPR_ASSERTING_INT_CAST(UINT32, appWindow.height) };
 	CHECK(apply_server_update(&xfc->common.context, &completed, &finalSize));
 	/* At a normal event-batch boundary, a focused idle window reports the
 	 * single checked current snapshot; another flush does not resend it. */
@@ -1047,7 +1056,7 @@ out:
 
 static BOOL test_move_end_ordering(xfContext* xfc)
 {
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                           WINDOW_ORDER_FIELD_WND_SIZE };
 	const int directions[] = { NET_WM_MOVERESIZE_MOVE, NET_WM_MOVERESIZE_SIZE_RIGHT,
@@ -1184,7 +1193,7 @@ static BOOL test_fixed_size_hints(xfContext* xfc)
 	CHECK(xf_rail_window_can_resize(&appWindow));
 	CHECK(sizeHints.min_width == 136 && sizeHints.max_width == 1670);
 	CHECK(sizeHints.min_height == 39 && sizeHints.max_height == 932);
-	xf_rail_update_window_style(&appWindow, appWindow.dwStyle & ~WS_SIZEBOX, 0);
+	xf_rail_update_window_style(&appWindow, appWindow.dwStyle & ~(UINT32)WS_SIZEBOX, 0);
 	appWindow.local_move.state = LMS_NOT_ACTIVE;
 	appWindow.localMoveGeometryTime = 0;
 	appWindow.windowMovePending = FALSE;
@@ -1542,7 +1551,7 @@ static BOOL test_resize_style_transitions(xfContext* xfc)
 	xf_rail_update_window_style(&appWindow, stripped | WS_POPUP, 0);
 	CHECK(xf_rail_window_can_resize(&appWindow));
 	/* A complete style update can legitimately remove resize permission. */
-	xf_rail_update_window_style(&appWindow, normal & ~WS_SIZEBOX, 0);
+	xf_rail_update_window_style(&appWindow, normal & ~(UINT32)WS_SIZEBOX, 0);
 	xf_rail_update_window_style(&appWindow, stripped, 0);
 	xf_UpdateWindowSizeHints(xfc, &appWindow);
 	CHECK(!xf_rail_window_can_resize(&appWindow));
@@ -1669,7 +1678,7 @@ static BOOL test_requested_observed_geometry(xfContext* xfc)
 	CHECK(appWindow.pixmapWidth == 900 && !appWindow.configureGeometryPending);
 	/* Temporary and final startup sizes are never filtered by arrival time.
 	 * Delay WM acknowledgement until the final server target is queued. */
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                           WINDOW_ORDER_FIELD_WND_SIZE };
 	WINDOW_STATE_ORDER state = {
@@ -1717,7 +1726,7 @@ static BOOL test_move_end_position(xfContext* xfc)
 	/* A newer Window Information position wins over a delayed end PDU. */
 	appWindow.serverMoveActive = TRUE;
 	appWindow.local_move.positionGeneration = appWindow.serverPositionGeneration;
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET };
 	const WINDOW_STATE_ORDER state = { .windowOffsetX = 60, .windowOffsetY = 80 };
 	CHECK(apply_server_update(&xfc->common.context, &info, &state));
@@ -1755,7 +1764,7 @@ static BOOL test_tiled_position_before_size(xfContext* xfc)
 		                                   .posY = 389 };
 	CHECK(xfc->rail->ServerLocalMoveSize(xfc->rail, &end) == CHANNEL_RC_OK);
 	CHECK(xMoves == beforeRequests && appWindow.width == 927 && appWindow.height == 1168);
-	WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                       .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET };
 	WINDOW_STATE_ORDER state = { .windowOffsetX = 1668, .windowOffsetY = 389 };
 	CHECK(apply_server_update(&xfc->common.context, &info, &state));
@@ -1804,7 +1813,7 @@ static BOOL test_same_size_tile(xfContext* xfc)
 		                                   .posY = 389 };
 	CHECK(xfc->rail->ServerLocalMoveSize(xfc->rail, &end) == CHANNEL_RC_OK);
 	CHECK(xMoves == requests);
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET };
 	WINDOW_STATE_ORDER state = { .windowOffsetX = 1668, .windowOffsetY = 389 };
 	CHECK(apply_server_update(&xfc->common.context, &info, &state));
@@ -1975,8 +1984,8 @@ static BOOL test_state_transition_deadline(xfContext* xfc)
 	appWindow.hasServerFrame = FALSE;
 	appWindow.windowOffsetX = 0;
 	appWindow.windowOffsetY = rootY;
-	appWindow.windowWidth = currentWidth;
-	appWindow.windowHeight = currentHeight;
+	appWindow.windowWidth = WINPR_ASSERTING_INT_CAST(UINT32, currentWidth);
+	appWindow.windowHeight = WINPR_ASSERTING_INT_CAST(UINT32, currentHeight);
 	xfc->focused = TRUE;
 	const unsigned before = moves;
 	xf_rail_cancel_geometry(xfc, &appWindow);
@@ -2037,7 +2046,7 @@ static BOOL test_reply_before_tile(xfContext* xfc)
 	appWindow.windowWidth = 927;
 	appWindow.height = 1168;
 	appWindow.windowHeight = 1168;
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                           WINDOW_ORDER_FIELD_WND_SIZE };
 	const WINDOW_STATE_ORDER reply = {
@@ -2087,7 +2096,7 @@ static BOOL test_late_reply_before_tile(xfContext* xfc)
 				appWindow.windowWidth = 927;
 				appWindow.height = 1168;
 				appWindow.windowHeight = 1168;
-				const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+				const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 					                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 					                                           WINDOW_ORDER_FIELD_WND_SIZE };
 				WINDOW_STATE_ORDER reply = { .windowOffsetX = 1668,
@@ -2175,7 +2184,7 @@ static BOOL test_completed_server_move(xfContext* xfc)
 				xfc->focused = focused != 0;
 				appWindow.completionGeometryReported = reported != 0;
 				const unsigned before = moves;
-				const WINDOW_ORDER_INFO matchInfo = { .windowId = appWindow.windowId,
+				const WINDOW_ORDER_INFO matchInfo = { .windowId = wire_id(&appWindow),
 					                                  .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 					                                                WINDOW_ORDER_FIELD_WND_SIZE };
 				const WINDOW_STATE_ORDER match = { .windowOffsetX = 1668,
@@ -2186,7 +2195,7 @@ static BOOL test_completed_server_move(xfContext* xfc)
 				CHECK(apply_server_update(&xfc->common.context, &matchInfo, &match));
 				CHECK(appWindow.localMoveGeometryTime && appWindow.completionGeometryAcknowledged);
 				appWindow.localMoveGeometryTime = winpr_GetTickCount64NS() - 200ULL * 1000000ULL;
-				const WINDOW_ORDER_INFO moveInfo = { .windowId = appWindow.windowId,
+				const WINDOW_ORDER_INFO moveInfo = { .windowId = wire_id(&appWindow),
 					                                 .fieldFlags =
 					                                     WINDOW_ORDER_FIELD_WND_OFFSET |
 					                                     (full ? WINDOW_ORDER_FIELD_WND_SIZE : 0) };
@@ -2210,7 +2219,7 @@ static BOOL test_completed_server_move(xfContext* xfc)
 	 * matching reply must not retire that scope or replay the pre-tile position. */
 	reset_completion_fixture(xfc, 60);
 	xfc->focused = FALSE;
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                           WINDOW_ORDER_FIELD_WND_SIZE };
 	WINDOW_STATE_ORDER reply = {
@@ -2249,7 +2258,7 @@ static BOOL test_late_tile_delivery(xfContext* xfc)
 		reset_completion_fixture(xfc, ages[i]);
 		xfc->focused = FALSE;
 		const unsigned before = moves;
-		const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+		const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 			                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 			                                           WINDOW_ORDER_FIELD_WND_SIZE };
 		const WINDOW_STATE_ORDER reply = {
@@ -2312,7 +2321,7 @@ static BOOL test_resized_tile_late_reply(xfContext* xfc)
 			(void)xf_rail_adjust_position(xfc, &appWindow, nullptr);
 			CHECK(moves == before + 1);
 		}
-		const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+		const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 			                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 			                                           WINDOW_ORDER_FIELD_WND_SIZE };
 		WINDOW_STATE_ORDER reply = { .windowOffsetX = -251,
@@ -2365,7 +2374,7 @@ static BOOL reply_during_request(xfContext* xfc, BOOL settling)
 	appWindow.windowWidth = 979;
 	appWindow.windowHeight = 512;
 	const unsigned before = moves;
-	const WINDOW_ORDER_INFO info = { .windowId = appWindow.windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
 		                                           WINDOW_ORDER_FIELD_WND_SIZE };
 	WINDOW_STATE_ORDER reply = {

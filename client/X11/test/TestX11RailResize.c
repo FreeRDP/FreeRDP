@@ -32,6 +32,12 @@ static XClientMessageEvent activationMessage;
 static BOOL failNextSave;
 static Window failedSave;
 
+/* Window ids are 32 bit on the wire, the client stores them in 64 bit. */
+static UINT32 wire_id(const xfAppWindow* window)
+{
+	return WINPR_ASSERTING_INT_CAST(UINT32, window->windowId);
+}
+
 /* Fails the next handle mapping on request; every other one reaches Xlib. */
 int XSaveContext(Display* display, XID rid, XContext context, const char* data)
 {
@@ -208,12 +214,12 @@ static BOOL resize_window(xfContext* xfc, xfAppWindow* window, Display* injector
 	const unsigned beforeMoves = moves;
 	Display* display = xfc->display;
 	XEvent release = WINPR_C_ARRAY_INIT;
-	const WINDOW_ORDER_INFO visibility = { .windowId = window->windowId,
+	const WINDOW_ORDER_INFO visibility = { .windowId = wire_id(window),
 		                                   .fieldFlags = WINDOW_ORDER_FIELD_VISIBILITY };
 	RECTANGLE_16 visible = { .right = (UINT16)window->width,
 		                     .bottom = (UINT16)(window->height - 20) };
 	WINDOW_STATE_ORDER state = { .numVisibilityRects = 1, .visibilityRects = &visible };
-	const WINDOW_ORDER_INFO geometry = { .windowId = window->windowId,
+	const WINDOW_ORDER_INFO geometry = { .windowId = wire_id(window),
 		                                 .fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE |
 		                                               WINDOW_ORDER_FIELD_VISIBILITY };
 	const RAIL_LOCALMOVESIZE_ORDER end = { .windowId = (UINT32)window->windowId };
@@ -302,7 +308,7 @@ static BOOL cancel_resize(xfContext* xfc, xfAppWindow* window)
 	const unsigned beforeMoves = moves;
 	RECTANGLE_16 visible = { .right = (UINT16)(window->width - 10),
 		                     .bottom = (UINT16)(window->height - 30) };
-	const WINDOW_ORDER_INFO info = { .windowId = window->windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(window),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE |
 		                                           WINDOW_ORDER_FIELD_VISIBILITY };
 	const WINDOW_STATE_ORDER state = { .windowWidth = visible.right,
@@ -346,7 +352,7 @@ static BOOL fixed_size_window(xfContext* xfc, xfAppWindow* window)
 	CHECK(hints.min_width == window->width && hints.max_width == window->width);
 	CHECK(hints.min_height == window->height && hints.max_height == window->height);
 	/* A programmatic server resize is authoritative even for a fixed dialog. */
-	const WINDOW_ORDER_INFO info = { .windowId = window->windowId,
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(window),
 		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE };
 	const WINDOW_STATE_ORDER state = { .windowWidth = 380, .windowHeight = 260 };
 	CHECK(apply_server_update(xfc, window, &info, &state));
@@ -581,7 +587,7 @@ static BOOL repaint_gfx_window(xfContext* xfc, xfAppWindow* window)
 	 * reconcile and paint new bounds after returning the RAIL window. */
 	for (int state = LMS_STARTING; state <= LMS_ACTIVE; state++)
 	{
-		window->local_move.state = state;
+		window->local_move.state = (enum xf_localmove_state)state;
 		window->serverGeometryPending = TRUE;
 		window->serverSizeGeneration++;
 		window->windowWidth = (UINT32)(660 + state * 10);
@@ -677,7 +683,7 @@ static BOOL window_state_limits(xfContext* xfc, xfAppWindow* window)
 	const UINT32 normal =
 	    WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 	const UINT32 stripped = WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
-	WINDOW_ORDER_INFO info = { .windowId = window->windowId,
+	WINDOW_ORDER_INFO info = { .windowId = wire_id(window),
 		                       .fieldFlags = WINDOW_ORDER_FIELD_STYLE };
 	WINDOW_STATE_ORDER state = { .style = normal };
 	window->resizeCapabilityKnown = FALSE;
@@ -721,7 +727,7 @@ static BOOL window_state_limits(xfContext* xfc, xfAppWindow* window)
 	CHECK(apply_server_update(xfc, window, &info, &state));
 	CHECK(stateLimitsValid);
 	observeStateRequests = FALSE;
-	state.style = normal & ~WS_SIZEBOX;
+	state.style = normal & ~(UINT32)WS_SIZEBOX;
 	info.fieldFlags = WINDOW_ORDER_FIELD_STYLE;
 	CHECK(apply_server_update(xfc, window, &info, &state));
 	CHECK(!xf_rail_window_can_resize(window));
@@ -750,7 +756,7 @@ static BOOL maximized_shape_updates(xfContext* xfc, xfAppWindow* window)
 	const UINT32 normal = WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX;
 	const UINT32 stripped = WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 	RECTANGLE_16 visible = { .right = 400, .bottom = 280 };
-	WINDOW_ORDER_INFO info = { .windowId = window->windowId,
+	WINDOW_ORDER_INFO info = { .windowId = wire_id(window),
 		                       .fieldFlags = WINDOW_ORDER_FIELD_STYLE | WINDOW_ORDER_FIELD_SHOW |
 		                                     WINDOW_ORDER_FIELD_WND_SIZE |
 		                                     WINDOW_ORDER_FIELD_VISIBILITY };
