@@ -1371,6 +1371,9 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 			break;
 
 		case WINDOW_SHOW:
+			/* An override-redirect window gets no WM_STATE change that clears this. */
+			appWindow->minimized = FALSE;
+
 			/* Ensure the window is not maximized */
 			xf_SendClientEvent(xfc, appWindow->handle, xfc->NET_WM_STATE, 4, NET_WM_STATE_REMOVE,
 			                   xfc->NET_WM_STATE_MAXIMIZED_VERT, xfc->NET_WM_STATE_MAXIMIZED_HORZ,
