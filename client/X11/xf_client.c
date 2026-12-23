@@ -552,6 +552,14 @@ static BOOL xf_process_x_events(freerdp* instance)
 			XNextEvent(xfc->display, &xevent);
 			status = xf_event_process(instance, &xevent);
 		}
+		else if (xfc->remote_app)
+		{
+			/* A reparenting WM need not send a synthetic event after resizing.
+			 * Resolve real-only batches, then drain events read by the X queries. */
+			xf_rail_flush_configure_geometry(xfc);
+			status = xf_rail_check_local_move(xfc);
+			pending_status = XPending(xfc->display);
+		}
 		xf_unlock_x11(xfc);
 		if (!status)
 			break;
@@ -927,6 +935,11 @@ static int xf_error_handler(Display* d, XErrorEvent* ev)
 
 static int xf_error_handler_ex(Display* d, XErrorEvent* ev)
 {
+	if (xf_AppWindowPixmapError(d, ev))
+	{
+		return 0;
+	}
+
 	/*
 	 * ungrab the keyboard, in case a debugger is running in
 	 * another window. This make xf_error_handler() a potential
@@ -1500,6 +1513,9 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
 		DWORD nCount = 0;
 		handles[nCount++] = inputEvent;
+		const HANDLE geometryEvent = xf_rail_geometry_event(xfc);
+		if (geometryEvent)
+			handles[nCount++] = geometryEvent;
 
 		/*
 		 * win8 and server 2k12 seem to have some timing issue/race condition
@@ -1533,6 +1549,7 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 			timeout = xf_floatbar_get_wait_timeout(xfc->window->floatbar);
 		}
 
+		timeout = xf_rail_geometry_timeout(xfc, timeout);
 		waitStatus = WaitForMultipleObjects(nCount, handles, FALSE, timeout);
 
 		if (waitStatus == WAIT_FAILED)
@@ -1858,6 +1875,8 @@ BOOL xf_setup_x11(xfContext* xfc)
 	xfc->NET_CURRENT_DESKTOP =
 	    Logging_XInternAtom(xfc->log, xfc->display, "_NET_CURRENT_DESKTOP", False);
 	xfc->NET_WORKAREA = Logging_XInternAtom(xfc->log, xfc->display, "_NET_WORKAREA", False);
+	xfc->NET_CLIENT_LIST_STACKING =
+	    Logging_XInternAtom(xfc->log, xfc->display, "_NET_CLIENT_LIST_STACKING", False);
 	xfc->NET_WM_STATE = get_supported_atom(xfc, "_NET_WM_STATE");
 	xfc->NET_WM_STATE_MODAL = get_supported_atom(xfc, "_NET_WM_STATE_MODAL");
 	xfc->NET_WM_STATE_STICKY = get_supported_atom(xfc, "_NET_WM_STATE_STICKY");
