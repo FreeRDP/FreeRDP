@@ -26,6 +26,23 @@
 
 #include "nsc_types.h"
 
+/* co and cg are raw plane samples, shift recovers their colorloss reduction */
+static inline void nsc_decode_pixel(BYTE* WINPR_RESTRICT dst, BYTE y, BYTE co, BYTE cg, BYTE a,
+                                    BYTE shift)
+{
+	const INT16 y_val = (INT16)y;
+	const INT16 co_val = (INT16)(INT8)(((INT16)co) << shift);
+	const INT16 cg_val = (INT16)(INT8)(((INT16)cg) << shift);
+	const INT16 r_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + co_val - cg_val);
+	const INT16 g_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + cg_val);
+	const INT16 b_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val - co_val - cg_val);
+
+	dst[0] = MINMAX(b_val, 0, 0xFF);
+	dst[1] = MINMAX(g_val, 0, 0xFF);
+	dst[2] = MINMAX(r_val, 0, 0xFF);
+	dst[3] = a;
+}
+
 static inline BOOL nsc_decode_scalar(NSC_CONTEXT* WINPR_RESTRICT context)
 {
 	size_t pos = 0;
@@ -64,21 +81,12 @@ static inline BOOL nsc_decode_scalar(NSC_CONTEXT* WINPR_RESTRICT context)
 
 		for (UINT32 x = 0; x < context->width; x++)
 		{
-			INT16 y_val = (INT16)*yplane;
-			INT16 co_val = (INT16)(INT8)(((INT16)*coplane) << shift);
-			INT16 cg_val = (INT16)(INT8)(((INT16)*cgplane) << shift);
-			INT16 r_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + co_val - cg_val);
-			INT16 g_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val + cg_val);
-			INT16 b_val = WINPR_ASSERTING_INT_CAST(int16_t, y_val - co_val - cg_val);
-
 			if (pos + 4 > context->BitmapDataLength)
 				return FALSE;
 
 			pos += 4;
-			*bmpdata++ = MINMAX(b_val, 0, 0xFF);
-			*bmpdata++ = MINMAX(g_val, 0, 0xFF);
-			*bmpdata++ = MINMAX(r_val, 0, 0xFF);
-			*bmpdata++ = *aplane;
+			nsc_decode_pixel(bmpdata, *yplane, *coplane, *cgplane, *aplane, shift);
+			bmpdata += 4;
 			yplane++;
 			coplane += (context->ChromaSubsamplingLevel ? x % 2 : 1);
 			cgplane += (context->ChromaSubsamplingLevel ? x % 2 : 1);
