@@ -546,4 +546,5 @@ void primitives_init_copy_opt(primitives_t* WINPR_RESTRICT prims)
 #if defined(WITH_AVX2)
 	primitives_init_copy_avx2(prims);
 #endif
+	primitives_init_copy_neon(prims);
 }
