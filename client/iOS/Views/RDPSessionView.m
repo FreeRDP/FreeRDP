@@ -39,7 +39,6 @@
 	RDPSessionDisplayLinkTarget *_displayLinkTarget;
 	CGRect _pendingDirtyRect;
 	BOOL _hasPendingDirtyRect;
-	CGSize _drawableSize;
 	UIImageView *_cursorImageView;
 	CGPoint _cursorPosition;
 	CGPoint _cursorHotspot;
@@ -102,7 +101,6 @@
 	_session = nil;
 	_pendingDirtyRect = CGRectNull;
 	_hasPendingDirtyRect = NO;
-	_drawableSize = CGSizeZero;
 	_cursorPosition = CGPointZero;
 	_cursorHotspot = CGPointZero;
 	_downKeys = [[NSMutableSet alloc] init];
@@ -300,23 +298,6 @@
 	[self scheduleRender];
 }
 
-- (void)layoutSubviews
-{
-	[super layoutSubviews];
-	CAMetalLayer *metalLayer = (CAMetalLayer *)[self layer];
-	CGSize size = [self bounds].size;
-	CGSize drawableSize = CGSizeMake(MAX(1.0, size.width), MAX(1.0, size.height));
-	if (CGSizeEqualToSize(drawableSize, _drawableSize))
-		return;
-
-	_drawableSize = drawableSize;
-	[metalLayer setDrawableSize:drawableSize];
-
-	if (_desktopTexture)
-		[self setNeedsDisplayInRemoteRect:CGRectMake(0, 0, [_desktopTexture width],
-		                                             [_desktopTexture height])];
-}
-
 - (void)renderDisplayLink:(CADisplayLink *)displayLink
 {
 	(void)displayLink;
@@ -349,7 +330,13 @@
 	                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
 	                   bytesPerRow:bytesPerRow];
 
-	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
+	// One pixel for each pixel of the desktop, whatever size the view has. The layer scales it.
+	CAMetalLayer *metalLayer = (CAMetalLayer *)[self layer];
+	const CGSize desktopSize = CGSizeMake([_desktopTexture width], [_desktopTexture height]);
+	if (!CGSizeEqualToSize([metalLayer drawableSize], desktopSize))
+		[metalLayer setDrawableSize:desktopSize];
+
+	id<CAMetalDrawable> drawable = [metalLayer nextDrawable];
 	if (!drawable)
 	{
 		_pendingDirtyRect = dirtyRect;
