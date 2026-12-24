@@ -462,7 +462,8 @@ static const COMMAND_LINE_ARGUMENT_A global_cmd_args[] = {
 	  "rdp[:[on|off]]|tls[:[on|off]]|nla[:[on|off]]|ext[:[on|off]]|aad[:[on|off]]", nullptr,
 	  nullptr, -1, nullptr,
 	  "Force specific protocol security. e.g. /sec:nla enables NLA and disables all others, while "
-	  "/sec:nla:[on|off] just toggles NLA" },
+	  "/sec:nla:[on|off] just toggles NLA. Standard RDP Security has no certificate and is off "
+	  "unless enabled with /sec:rdp or /sec:rdp:on" },
 #if defined(WITH_FREERDP_DEPRECATED_COMMANDLINE)
 	{ "sec-ext", COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueTrue, nullptr, -1, nullptr,
 	  "[DEPRECATED, use /sec:ext] NLA extended protocol security" },

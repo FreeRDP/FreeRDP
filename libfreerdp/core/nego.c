@@ -58,6 +58,7 @@ struct rdp_nego
 	UINT32 SelectedProtocol;
 	UINT32 RequestedProtocols;
 	UINT32 failureCode; /* last RDP_NEG_FAILURE::failureCode received, 0 if none */
+	BOOL rdpSecurityRefused; /* the server offered Standard RDP Security, which is disabled */
 	BOOL NegotiateSecurityLayer;
 	BOOL EnabledProtocols[32];
 	BOOL RestrictedAdminModeRequired;  /* Client-side */
@@ -283,6 +284,11 @@ BOOL nego_connect(rdpNego* nego)
 
 			if (nego_get_state(nego) == NEGO_STATE_FAIL)
 			{
+				if (nego->rdpSecurityRefused)
+					WLog_Print(nego->log, WLOG_ERROR,
+					           "The server offers only Standard RDP Security, which has no "
+					           "certificate and is disabled. Enable it with /sec:rdp");
+
 				if (freerdp_get_last_error(context) == FREERDP_ERROR_SUCCESS)
 				{
 					if (nego->failureCode != 0)
@@ -903,6 +909,7 @@ int nego_recv(WINPR_ATTR_UNUSED rdpTransport* transport, wStream* s, void* extra
 				}
 				else if (!nego->EnabledProtocols[PROTOCOL_RDP])
 				{
+					nego->rdpSecurityRefused = TRUE;
 					nego_set_state(nego, NEGO_STATE_FAIL);
 				}
 
@@ -921,7 +928,10 @@ int nego_recv(WINPR_ATTR_UNUSED rdpTransport* transport, wStream* s, void* extra
 		WLog_Print(nego->log, WLOG_DEBUG, "no rdpNegData");
 
 		if (!nego->EnabledProtocols[PROTOCOL_RDP])
+		{
+			nego->rdpSecurityRefused = TRUE;
 			nego_set_state(nego, NEGO_STATE_FAIL);
+		}
 		else
 			nego_set_state(nego, NEGO_STATE_FINAL);
 	}
@@ -1561,11 +1571,13 @@ BOOL nego_process_negotiation_failure(rdpNego* nego, wStream* s)
 			break;
 
 		case SSL_NOT_ALLOWED_BY_SERVER:
+			nego->rdpSecurityRefused = !nego->EnabledProtocols[PROTOCOL_RDP];
 			nego_disable_all_except(nego, PROTOCOL_RDP);
 			nego->sendNegoData = TRUE;
 			break;
 
 		case SSL_CERT_NOT_ON_SERVER:
+			nego->rdpSecurityRefused = !nego->EnabledProtocols[PROTOCOL_RDP];
 			level = WLOG_ERROR;
 			nego->sendNegoData = TRUE;
 			break;
@@ -1803,6 +1815,7 @@ void nego_init(rdpNego* nego)
 	nego->sendNegoData = FALSE;
 	nego->flags = 0;
 	nego->failureCode = 0;
+	nego->rdpSecurityRefused = FALSE;
 }
 
 /**
