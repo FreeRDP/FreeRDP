@@ -1072,6 +1072,10 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 
 				XFree(prop);
 
+				/* Only what the window manager has set ends the wait for it. */
+				if (appWindow && appWindow->maxVert && appWindow->maxHorz)
+					appWindow->rail_maximize_pending = FALSE;
+
 				if (appWindow && appWindow->rail_fullscreen_normalizing)
 				{
 					if (!fullscreen && appWindow->maxVert && appWindow->maxHorz)
@@ -1165,7 +1169,9 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 			}
 			else
 			{
-				if (appWindow->rail_state != WINDOW_SHOW && appWindow->rail_state != WINDOW_HIDE)
+				/* No restore by the user while the window manager still has to maximize it. */
+				if (appWindow->rail_state != WINDOW_SHOW && appWindow->rail_state != WINDOW_HIDE &&
+				    !appWindow->rail_maximize_pending)
 				{
 					appWindow->rail_state = WINDOW_SHOW;
 					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
