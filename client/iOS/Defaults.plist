@@ -75,6 +75,8 @@
 		<false/>
 		<key>audio_mode</key>
 		<integer>0</integer>
+		<key>microphone</key>
+		<false/>
 		<key>enable_tsg_settings</key>
 		<false/>
 		<key>tsg_hostname</key>
