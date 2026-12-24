@@ -310,6 +310,13 @@ static UINT drive_process_irp_read(DRIVE_DEVICE* drive, IRP* irp)
 
 	Stream_Read_UINT32(irp->input, Length);
 	Stream_Read_UINT64(irp->input, Offset);
+
+	/* Length is peer-controlled and only the maximum the server accepts; cap it
+	 * at 64 KiB, as in the serial and parallel channels, so a small request
+	 * cannot force a multi-GiB allocation and read. */
+	if (Length > 64 * 1024)
+		Length = 64 * 1024;
+
 	file = drive_get_file_by_id(drive, irp->FileId);
 
 	if (!file)
