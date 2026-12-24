@@ -96,7 +96,9 @@ endif()
 set(CODEC_SSE2_SRCS sse/planar_sse2.c sse/planar_sse2.h)
 set(CODEC_SSE3_SRCS sse/rfx_sse2.c sse/rfx_sse2.h sse/nsc_sse2.c sse/nsc_sse2.h)
 
-set(CODEC_NEON_SRCS neon/rfx_neon.c neon/rfx_neon.h neon/nsc_neon.c neon/nsc_neon.h)
+set(CODEC_NEON_SRCS neon/rfx_neon.c neon/rfx_neon.h neon/nsc_neon.c neon/nsc_neon.h neon/planar_neon.c
+                    neon/planar_neon.h
+)
 
 # Append initializers
 set(CODEC_LIBS "")

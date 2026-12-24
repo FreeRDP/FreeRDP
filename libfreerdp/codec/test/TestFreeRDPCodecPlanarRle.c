@@ -7,6 +7,7 @@
 #if defined(BUILD_TESTING_INTERNAL)
 #include "../planar_decode.h"
 #include "../sse/planar_sse2.h"
+#include "../neon/planar_neon.h"
 #endif
 
 /* Random streams for the planar decoder, and their pixels worked out byte by byte. Whatever the
@@ -316,6 +317,7 @@ static BOOL test_functions(UINT32* state)
 	const PLANAR_DECODE_FUNCTIONS scalar = { planar_delta_decode_scalar, planar_interleave_scalar };
 	PLANAR_DECODE_FUNCTIONS simd = scalar;
 	planar_init_sse2(&simd);
+	planar_init_neon(&simd);
 
 	const UINT32 width = 1 + next_random(state, MAX_WIDTH);
 	const UINT32 height = 1 + next_random(state, MAX_HEIGHT);

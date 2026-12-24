@@ -34,6 +34,7 @@
 
 #include "planar_decode.h"
 #include "sse/planar_sse2.h"
+#include "neon/planar_neon.h"
 
 #define TAG FREERDP_TAG("codec")
 
@@ -1370,6 +1371,7 @@ BITMAP_PLANAR_CONTEXT* freerdp_bitmap_planar_context_new(DWORD flags, UINT32 max
 	context->decode.deltaDecode = planar_delta_decode_scalar;
 	context->decode.interleave = planar_interleave_scalar;
 	planar_init_sse2(&context->decode);
+	planar_init_neon(&context->decode);
 
 	context->ColorLossLevel = flags & PLANAR_FORMAT_HEADER_CLL_MASK;
 
