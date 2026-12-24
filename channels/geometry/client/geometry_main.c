@@ -102,18 +102,19 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 		const INT32 y = Stream_Get_INT32(s);
 		const INT32 right = Stream_Get_INT32(s);
 		const INT32 bottom = Stream_Get_INT32(s);
-		if ((abs(x) > INT16_MAX) || (abs(y) > INT16_MAX))
+		if ((x < INT16_MIN) || (x > INT16_MAX) || (y < INT16_MIN) ||
+		    (y > INT16_MAX))
 		{
 			WLog_Print(logger, WLOG_ERROR, "x=%" PRId32 " or y=%" PRId32 " does not fit into INT16",
 			           x, y);
 			return ERROR_INVALID_DATA;
 		}
-		const INT32 w = right - x;
-		const INT32 h = bottom - y;
-		if ((abs(w) > INT16_MAX) || (abs(h) > INT16_MAX))
+		const INT64 w64 = (INT64)right - x;
+		const INT64 h64 = (INT64)bottom - y;
+		if ((w64 > INT16_MAX) || (h64 > INT16_MAX))
 		{
-			WLog_Print(logger, WLOG_ERROR, "w=%" PRId32 " or h=%" PRId32 " does not fit into INT16",
-			           w, h);
+			WLog_Print(logger, WLOG_ERROR, "w=%" PRId64 " or h=%" PRId64 " does not fit into INT16",
+			           w64, h64);
 			return ERROR_INVALID_DATA;
 		}
 		if ((x > right) || (y > bottom))
@@ -126,8 +127,8 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 		}
 		rgndata->boundingRect.x = (INT16)x;
 		rgndata->boundingRect.y = (INT16)y;
-		rgndata->boundingRect.width = (INT16)w;
-		rgndata->boundingRect.height = (INT16)h;
+		rgndata->boundingRect.width = (INT16)w64;
+		rgndata->boundingRect.height = (INT16)h64;
 	}
 	len -= 32;
 
@@ -169,15 +170,16 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 			const INT32 y = Stream_Get_INT32(s);
 			const INT32 right = Stream_Get_INT32(s);
 			const INT32 bottom = Stream_Get_INT32(s);
-			if ((abs(x) > INT16_MAX) || (abs(y) > INT16_MAX))
+			if ((x < INT16_MIN) || (x > INT16_MAX) || (y < INT16_MIN) ||
+			    (y > INT16_MAX))
 			{
 				WLog_Print(logger, WLOG_ERROR, "x=%" PRId32 " or y=%" PRId32 " does not fit INT16",
 				           x, y);
 				return ERROR_INVALID_DATA;
 			}
-			const INT32 w = right - x;
-			const INT32 h = bottom - y;
-			if ((abs(w) > INT16_MAX) || (abs(h) > INT16_MAX))
+			const INT64 w64 = (INT64)right - x;
+			const INT64 h64 = (INT64)bottom - y;
+			if ((w64 > INT16_MAX) || (h64 > INT16_MAX))
 				return ERROR_INVALID_DATA;
 
 			if ((x > right) || (y > bottom))
@@ -190,8 +192,8 @@ static UINT32 geometry_read_RGNDATA(wLog* logger, wStream* s, UINT32 len, FREERD
 			}
 			rect->x = (INT16)x;
 			rect->y = (INT16)y;
-			rect->width = (INT16)w;
-			rect->height = (INT16)h;
+			rect->width = (INT16)w64;
+			rect->height = (INT16)h64;
 		}
 	}
 
