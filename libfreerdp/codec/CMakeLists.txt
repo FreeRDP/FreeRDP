@@ -17,6 +17,7 @@ set(CODEC_SRCS
     color.h
     audio.c
     planar.c
+    planar_decode.h
     bitmap.c
     interleaved.c
     progressive.c

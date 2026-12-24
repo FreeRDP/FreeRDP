@@ -76,7 +76,8 @@ extern "C"
 
 	/** @brief Decode a planar encoded data stream
 	 *
-	 *  @param planar A planar context to use, must not be NULL
+	 *  @param planar A planar context to use, must not be NULL. It holds the decoder's buffers:
+	 *  only one thread at a time may use it.
 	 *  @param pSrcData A pointer to the encoded data stream
 	 *  @param SrcSize The size in bytes of the encoded data stream
 	 *  @param nSrcWidth The (decoded) image width in pixels
