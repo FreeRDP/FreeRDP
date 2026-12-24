@@ -4,6 +4,11 @@
 #include <freerdp/codec/color.h>
 #include <freerdp/log.h>
 
+#if defined(BUILD_TESTING_INTERNAL)
+#include "../planar_decode.h"
+#include "../sse/planar_sse2.h"
+#endif
+
 /* Random streams for the planar decoder, and their pixels worked out byte by byte. Whatever the
  * lengths of the segments, the width of the plane and the end of the stream, the decoder must read
  * the same pixels. It must refuse a broken stream before it writes anything. */
@@ -301,6 +306,52 @@ static BOOL test_shortest(BITMAP_PLANAR_CONTEXT* planar)
 	return TRUE;
 }
 
+#if defined(BUILD_TESTING_INTERNAL)
+/* The functions for the CPU of this machine must do the same as those in plain C */
+static BOOL test_functions(UINT32* state)
+{
+	static BYTE planes[4][MAX_PIXELS];
+	static BYTE outputs[2][4 * MAX_PIXELS];
+
+	const PLANAR_DECODE_FUNCTIONS scalar = { planar_delta_decode_scalar, planar_interleave_scalar };
+	PLANAR_DECODE_FUNCTIONS simd = scalar;
+	planar_init_sse2(&simd);
+
+	const UINT32 width = 1 + next_random(state, MAX_WIDTH);
+	const UINT32 height = 1 + next_random(state, MAX_HEIGHT);
+	for (size_t i = 0; i < 4; i++)
+	{
+		for (size_t x = 0; x < MAX_PIXELS; x++)
+			planes[i][x] = (BYTE)next_random(state, 256);
+	}
+
+	memcpy(outputs[0], planes[0], MAX_PIXELS);
+	memcpy(outputs[1], planes[0], MAX_PIXELS);
+	scalar.deltaDecode(outputs[0], width, height);
+	simd.deltaDecode(outputs[1], width, height);
+	if (memcmp(outputs[0], outputs[1], MAX_PIXELS) != 0)
+	{
+		(void)fprintf(stderr, "%" PRIu32 "x%" PRIu32 ": the deltas differ\n", width, height);
+		return FALSE;
+	}
+
+	const BYTE* sources[4] = { planes[0], planes[1], planes[2],
+		                       next_random_bool(state) ? planes[3] : nullptr };
+	const BOOL flip = next_random_bool(state);
+	const ptrdiff_t step = (ptrdiff_t)(4ull * width);
+	const size_t first = flip ? 4ull * width * (height - 1) : 0;
+	memset(outputs, UNTOUCHED_BYTE, sizeof(outputs));
+	scalar.interleave(&outputs[0][first], flip ? -step : step, sources, width, height);
+	simd.interleave(&outputs[1][first], flip ? -step : step, sources, width, height);
+	if (memcmp(outputs[0], outputs[1], sizeof(outputs[0])) != 0)
+	{
+		(void)fprintf(stderr, "%" PRIu32 "x%" PRIu32 ": the pixels differ\n", width, height);
+		return FALSE;
+	}
+	return TRUE;
+}
+#endif
+
 int TestFreeRDPCodecPlanarRle(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -324,6 +375,10 @@ int TestFreeRDPCodecPlanarRle(int argc, char* argv[])
 		if (!test_rgb(planar, &state) || !test_too_wide(planar, &state) ||
 		    !test_subsampling(planar, &state))
 			goto fail;
+#if defined(BUILD_TESTING_INTERNAL)
+		if (!test_functions(&state))
+			goto fail;
+#endif
 	}
 	rc = 0;
 
