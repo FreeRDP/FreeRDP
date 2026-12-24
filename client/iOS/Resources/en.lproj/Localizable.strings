@@ -246,6 +246,9 @@
    Tabbar item settings */
 "Settings" = "Settings";
 
+/* 'Smooth Scrolling': Bookmark trackpad scrolling settings */
+"Smooth Scrolling" = "Smooth Scrolling";
+
 /* 'Sound': Bookmark sound settings */
 "Sound" = "Sound";
 

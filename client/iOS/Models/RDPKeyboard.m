@@ -18,6 +18,7 @@ const NSTimeInterval RDPKeyRepeatInterval = 0.08;
 - (void)sendUnicodeKey:(NSInteger)character up:(BOOL)up;
 - (void)handleSpecialKey:(NSInteger)character;
 - (void)handleAlphaNumChar:(int)character;
+- (void)notifyDelegateWillSendKey;
 - (void)notifyDelegateModifiersChanged;
 @end
 
@@ -195,6 +196,7 @@ const NSTimeInterval RDPKeyRepeatInterval = 0.08;
 	// KBD_FLAGS_DOWN means the key was already down: set only on auto repeat
 	int flags = up ? KBD_FLAGS_RELEASE : (repeat ? KBD_FLAGS_DOWN : 0);
 	flags |= ((scancode & KBDEXT) ? KBD_FLAGS_EXTENDED : 0);
+	[self notifyDelegateWillSendKey];
 	[_session
 	    sendInputEvent:[NSDictionary
 	                       dictionaryWithObjectsAndKeys:@"keyboard", @"type", @"scancode",
@@ -332,6 +334,7 @@ const NSTimeInterval RDPKeyRepeatInterval = 0.08;
 - (void)sendUnicodeKey:(NSInteger)character up:(BOOL)up
 {
 	const UINT16 ucharacter = WINPR_ASSERTING_INT_CAST(UINT16, character);
+	[self notifyDelegateWillSendKey];
 	[_session
 	    sendInputEvent:[NSDictionary
 	                       dictionaryWithObjectsAndKeys:
@@ -339,6 +342,12 @@ const NSTimeInterval RDPKeyRepeatInterval = 0.08;
 	                           [NSNumber numberWithUnsignedShort:(up ? KBD_FLAGS_RELEASE : 0)],
 	                           @"flags", [NSNumber numberWithUnsignedShort:ucharacter],
 	                           @"unicode_char", nil]];
+}
+
+- (void)notifyDelegateWillSendKey
+{
+	if ([[self delegate] respondsToSelector:@selector(keyboardWillSendKey:)])
+		[[self delegate] keyboardWillSendKey:self];
 }
 
 - (void)notifyDelegateModifiersChanged

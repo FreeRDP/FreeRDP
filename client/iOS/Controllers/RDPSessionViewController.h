@@ -18,6 +18,13 @@
 
 @class RDPSessionToolbar;
 
+typedef enum
+{
+	RDPScrollAxisUndecided,
+	RDPScrollAxisVertical,
+	RDPScrollAxisHorizontal
+} RDPScrollAxis;
+
 @interface RDPSessionViewController
     : UIViewController <RDPSessionDelegate, AdvancedKeyboardDelegate, RDPKeyboardDelegate,
                         UIScrollViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate,
@@ -83,6 +90,15 @@
 
 	// keeps the session running for a moment when app switched background
 	UIBackgroundTaskIdentifier _background_task;
+
+	// parts of wheel units that are not sent yet, and the direction the current scroll is kept to
+	CGPoint _scroll_remainder;
+	RDPScrollAxis _scroll_axis;
+
+	// after the fingers left the trackpad the content keeps moving, in points per second
+	CADisplayLink *_scroll_link;
+	CGPoint _scroll_velocity;
+	CGPoint _scroll_start_position;
 }
 
 - (id)initWithNibName:(NSString *)nibNameOrNil

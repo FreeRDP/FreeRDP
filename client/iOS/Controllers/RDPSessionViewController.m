@@ -19,6 +19,15 @@
 
 #define KEYBOARD_CURSOR_MARGIN 44.0
 
+// a detent of a mouse wheel is 120 units
+#define WHEEL_DETENT 120.0
+#define WHEEL_MAX_UNITS 255
+// how much of the speed is left after a second without fingers, and when to stop
+#define SCROLL_DECELERATION 0.0067
+#define SCROLL_MIN_START_SPEED 100.0
+#define SCROLL_MIN_SPEED 25.0
+#define SCROLL_STOP_DISTANCE 4.0
+
 @interface RDPSessionViewController (Private)
 - (void)showSessionToolbar:(BOOL)show;
 - (void)initGestureRecognizers;
@@ -41,6 +50,9 @@
 - (CGPoint)clampedSessionViewCursorPosition:(CGPoint)position;
 - (NSDictionary *)eventDescriptorForMouseEvent:(int)event position:(CGPoint)position;
 - (void)handleMouseMoveForPosition:(CGPoint)position;
+- (void)scrollByPoints:(CGPoint)points;
+- (void)startScrollInertiaWithVelocity:(CGPoint)velocity;
+- (void)stopScrollInertia;
 - (CGPoint)currentCursorViewPosition;
 - (void)moveCursorByViewportDelta:(CGPoint)delta;
 - (void)moveCursorToSessionViewPosition:(CGPoint)position;
@@ -272,6 +284,7 @@
 - (void)viewWillDisappear:(BOOL)animated
 {
 	[super viewWillDisappear:animated];
+	[self stopScrollInertia];
 	if (_mouse_drag_active)
 		[self sendMouseButtonEvent:GetLeftMouseButtonClickEvent(NO)];
 	_mouse_drag_active = NO;
@@ -432,6 +445,12 @@
 }
 
 #pragma mark - RDP keyboard handler
+
+- (void)keyboardWillSendKey:(RDPKeyboard *)keyboard
+{
+	// the server would zoom while a ctrl key is held
+	[self stopScrollInertia];
+}
 
 - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard
 {
@@ -1004,6 +1023,8 @@
 
 - (void)applicationDidEnterBackground:(NSNotification *)notification
 {
+	[self stopScrollInertia];
+
 	// keeps the connection alive for a short visit to another app
 	// after a longer one the session will reconnect
 	[self endBackgroundTask];
@@ -1129,6 +1150,11 @@
 	    [gesture state] != UIGestureRecognizerStateChanged)
 		return;
 
+	const CGPoint location = [gesture locationInView:_session_scrollview];
+	if (hypot(location.x - _scroll_start_position.x, location.y - _scroll_start_position.y) >
+	    SCROLL_STOP_DISTANCE)
+		[self stopScrollInertia];
+
 	[self moveCursorToSessionViewPosition:[gesture locationInView:_session_view]];
 }
 
@@ -1172,6 +1198,35 @@
 	[gesture setTranslation:CGPointZero inView:_session_view];
 }
 
+- (void)handleTrackpad:(UIPanGestureRecognizer *)gesture
+{
+	if ([gesture state] == UIGestureRecognizerStateBegan)
+	{
+		[self stopScrollInertia];
+		_scroll_axis = RDPScrollAxisUndecided;
+		_scroll_remainder = CGPointZero;
+	}
+
+	// measured in the scroll view, the zoom of the session view must not change the speed
+	[self scrollByPoints:[gesture translationInView:_session_scrollview]];
+	[gesture setTranslation:CGPointZero inView:_session_scrollview];
+
+	if ([gesture state] == UIGestureRecognizerStateEnded)
+		[self startScrollInertiaWithVelocity:[gesture velocityInView:_session_scrollview]];
+}
+
+- (void)scrollInertiaDidFire:(CADisplayLink *)link
+{
+	const CFTimeInterval elapsed = [link targetTimestamp] - [link timestamp];
+	const CGFloat left = pow(SCROLL_DECELERATION, elapsed);
+	// the distance is the integral of the speed
+	const CGFloat time = (left - 1.0) / log(SCROLL_DECELERATION);
+	[self scrollByPoints:CGPointMake(_scroll_velocity.x * time, _scroll_velocity.y * time)];
+	_scroll_velocity = CGPointMake(_scroll_velocity.x * left, _scroll_velocity.y * left);
+	if (hypot(_scroll_velocity.x, _scroll_velocity.y) < SCROLL_MIN_SPEED)
+		[self stopScrollInertia];
+}
+
 - (void)handleSingle3FingersTap:(UITapGestureRecognizer *)gesture
 {
 	[_session setToolbarVisible:![_session toolbarVisible]];
@@ -1187,7 +1242,7 @@
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
        shouldReceiveTouch:(UITouch *)touch
 {
-	// the scroll recognizer only handles pointer scroll events, never touches
+	// the scroll recognizers only handle pointer scroll events, never touches
 	if ([gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]] &&
 	    [(UIPanGestureRecognizer *)gestureRecognizer allowedScrollTypesMask] != 0)
 		return NO;
@@ -1500,6 +1555,18 @@
 	[scrollRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskAll];
 	[scrollRecognizer setDelegate:self];
 
+	// smooth scrolling only makes a difference for trackpads, a wheel has detents
+	if ([[_session params] boolForKey:@"smooth_scrolling" defaultValue:YES])
+	{
+		UIPanGestureRecognizer *trackpadRecognizer =
+		    [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTrackpad:)];
+		[trackpadRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskContinuous];
+		[trackpadRecognizer setDelegate:self];
+		[_session_scrollview addGestureRecognizer:trackpadRecognizer];
+		[trackpadRecognizer release];
+		[scrollRecognizer setAllowedScrollTypesMask:UIScrollTypeMaskDiscrete];
+	}
+
 	// double long press gesture recognizer
 	UILongPressGestureRecognizer *doubleLongPressRecognizer = [[[UILongPressGestureRecognizer alloc]
 	    initWithTarget:self
@@ -1653,10 +1720,69 @@
 
 - (void)sendMouseButtonEvent:(int)event
 {
+	[self stopScrollInertia];
 	// typed text can not be changed anymore.
 	[self commitTextInput];
 	CGPoint position = [self currentCursorViewPosition];
 	[_session sendInputEvent:[self eventDescriptorForMouseEvent:event position:position]];
+}
+
+// sends the distance as wheel rotation, 120 units are a detent
+- (void)scrollByPoints:(CGPoint)points
+{
+	const CGFloat scale = WHEEL_DETENT / GetScrollGestureDelta();
+	const CGFloat direction = (GetMouseWheelEvent(YES) & PTR_FLAGS_WHEEL_NEGATIVE) ? -scale : scale;
+	_scroll_remainder.x -= points.x * direction;
+	_scroll_remainder.y += points.y * direction;
+
+	// Fingers never move exactly straight. Keep to the direction the scroll starts with.
+	if (_scroll_axis == RDPScrollAxisUndecided)
+	{
+		if (hypot(_scroll_remainder.x, _scroll_remainder.y) < scale)
+			return;
+		_scroll_axis = fabs(_scroll_remainder.x) > fabs(_scroll_remainder.y)
+		                   ? RDPScrollAxisHorizontal
+		                   : RDPScrollAxisVertical;
+	}
+
+	const BOOL vertical = _scroll_axis == RDPScrollAxisVertical;
+	int units = (int)(vertical ? _scroll_remainder.y : _scroll_remainder.x);
+	_scroll_remainder = vertical ? CGPointMake(0.0, _scroll_remainder.y - units)
+	                             : CGPointMake(_scroll_remainder.x - units, 0.0);
+
+	const CGPoint position = [self currentCursorViewPosition];
+	while (units != 0)
+	{
+		// the wheel rotation is a signed 9-bit number
+		const int part = MAX(-WHEEL_MAX_UNITS, MIN(WHEEL_MAX_UNITS, units));
+		const int flags = (vertical ? PTR_FLAGS_WHEEL : PTR_FLAGS_HWHEEL) | (part & 0x1FF);
+		[_session sendInputEvent:[self eventDescriptorForMouseEvent:flags position:position]];
+		units -= part;
+	}
+}
+
+- (void)startScrollInertiaWithVelocity:(CGPoint)velocity
+{
+	[self stopScrollInertia];
+	const CGFloat speed = _scroll_axis == RDPScrollAxisHorizontal ? velocity.x : velocity.y;
+	if (_scroll_axis == RDPScrollAxisUndecided || fabs(speed) < SCROLL_MIN_START_SPEED)
+		return;
+
+	_scroll_velocity =
+	    _scroll_axis == RDPScrollAxisHorizontal ? CGPointMake(speed, 0.0) : CGPointMake(0.0, speed);
+	_scroll_start_position = [_session_view convertPoint:[self currentCursorViewPosition]
+	                                              toView:_session_scrollview];
+	_scroll_link = [[CADisplayLink displayLinkWithTarget:self
+	                                            selector:@selector(scrollInertiaDidFire:)] retain];
+	[_scroll_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopScrollInertia
+{
+	// the link retains its target
+	[_scroll_link invalidate];
+	[_scroll_link release];
+	_scroll_link = nil;
 }
 
 - (void)handleMouseMoveForPosition:(CGPoint)position
