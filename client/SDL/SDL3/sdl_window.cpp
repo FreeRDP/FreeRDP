@@ -17,6 +17,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <algorithm>
 #include <limits>
 #include <sstream>
 #include <cmath>
@@ -25,6 +26,7 @@
 #include "sdl_utils.hpp"
 #include "sdl_overlay.hpp"
 #include "sdl_probe_events.hpp"
+#include "sdl_floatbar.hpp"
 
 #include <freerdp/utils/string.h>
 
@@ -83,10 +85,10 @@ SdlWindow::SdlWindow(SdlWindow&& other) noexcept
     : _window(other._window), _videoOverlays(std::move(other._videoOverlays)),
       _renderer(other._renderer), _renderTarget(other._renderTarget),
       _gdiTexture(other._gdiTexture), _overlayPainter(std::move(other._overlayPainter)),
-      _gdiTextureW(other._gdiTextureW), _gdiTextureH(other._gdiTextureH),
-      _initialW(other._initialW), _initialH(other._initialH), _displayID(other._displayID),
-      _layoutPosition(other._layoutPosition), _offset_x(other._offset_x),
-      _offset_y(other._offset_y), _monitor(other._monitor)
+      _floatbarPainter(std::move(other._floatbarPainter)), _gdiTextureW(other._gdiTextureW),
+      _gdiTextureH(other._gdiTextureH), _initialW(other._initialW), _initialH(other._initialH),
+      _displayID(other._displayID), _layoutPosition(other._layoutPosition),
+      _offset_x(other._offset_x), _offset_y(other._offset_y), _monitor(other._monitor)
 {
 	other._videoOverlays.clear();
 	other._window = nullptr;
@@ -101,6 +103,7 @@ SdlWindow::~SdlWindow()
 		SDL_DestroyTexture(o.second.texture);
 	/* its text lives in the renderer */
 	_overlayPainter.reset();
+	_floatbarPainter.reset();
 	if (_gdiTexture)
 		SDL_DestroyTexture(_gdiTexture);
 	if (_renderTarget)
@@ -267,6 +270,37 @@ void SdlWindow::minimize()
 {
 	SDL_MinimizeWindow(_window);
 	std::ignore = SDL_SyncWindow(_window);
+}
+
+bool SdlWindow::fitToWorkArea()
+{
+	SDL_Rect area{};
+	if (!_window || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(_window), &area))
+		return false;
+
+	int top = 0;
+	int left = 0;
+	int bottom = 0;
+	int right = 0;
+	std::ignore = SDL_GetWindowBordersSize(_window, &top, &left, &bottom, &right);
+	const int maxW = area.w - left - right;
+	const int maxH = area.h - top - bottom;
+
+	int w = 0;
+	int h = 0;
+	if ((maxW <= 0) || (maxH <= 0) || !SDL_GetWindowSize(_window, &w, &h) ||
+	    ((w <= maxW) && (h <= maxH)))
+		return false;
+
+	/* the same proportions: the picture is scaled without distortion */
+	const double scale = std::min(static_cast<double>(maxW) / w, static_cast<double>(maxH) / h);
+	const int fitWidth = static_cast<int>(w * scale);
+	const int fitHeight = static_cast<int>(h * scale);
+	std::ignore = SDL_SetWindowSize(_window, fitWidth, fitHeight);
+	std::ignore = SDL_SetWindowPosition(_window, area.x + left + ((maxW - fitWidth) / 2),
+	                                    area.y + top + ((maxH - fitHeight) / 2));
+	std::ignore = SDL_SyncWindow(_window);
+	return true;
 }
 
 bool SdlWindow::resizeToScale()
@@ -687,7 +721,7 @@ bool SdlWindow::render(const SDL_Rect& srcRect, const SDL_Rect& dstRect)
 	return true;
 }
 
-void SdlWindow::updateSurface(const SdlOverlay* overlay)
+void SdlWindow::updateSurface(const SdlOverlay* overlay, const SdlFloatbar* floatbar)
 {
 	if (!_renderer)
 		return;
@@ -703,6 +737,8 @@ void SdlWindow::updateSurface(const SdlOverlay* overlay)
 	/* over the picture, never into it */
 	if (overlay && overlay->drawn())
 		drawOverlay(*overlay);
+	if (floatbar && floatbar->model())
+		drawFloatbar(*floatbar);
 	if (!SDL_RenderPresent(_renderer))
 		return;
 }
@@ -798,6 +834,13 @@ void SdlWindow::drawOverlay(const SdlOverlay& overlay)
 	if (!SDL_GetCurrentRenderOutputSize(_renderer, &w, &h))
 		return;
 	_overlayPainter->draw(overlay, w, h, SDL_GetWindowDisplayScale(_window));
+}
+
+void SdlWindow::drawFloatbar(const SdlFloatbar& floatbar)
+{
+	if (!_floatbarPainter)
+		_floatbarPainter = std::make_unique<SdlFloatbarPainter>(_renderer);
+	_floatbarPainter->draw(*floatbar.model(), floatbar.title());
 }
 
 bool SdlWindow::paintResizeFrame(SDL_Surface* surface, SDL_Point off, bool contentChanged,

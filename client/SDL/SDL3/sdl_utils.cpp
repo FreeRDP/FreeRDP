@@ -110,6 +110,7 @@ bool sdl_push_user_event(Uint32 type, ...)
 		}
 		break;
 		case SDL_EVENT_USER_RETRY_DIALOG:
+		case SDL_EVENT_USER_FLOATBAR:
 			event->code = va_arg(ap, Sint32);
 			break;
 		case SDL_EVENT_USER_SCARD_RESULT:
@@ -156,6 +157,7 @@ bool sdl_push_user_event(Uint32 type, ...)
 			break;
 		case SDL_EVENT_USER_WINDOW_MINIMIZE:
 		case SDL_EVENT_USER_OVERLAY:
+		case SDL_EVENT_USER_WINDOW_FIT:
 		case SDL_EVENT_USER_QUIT:
 		case SDL_EVENT_USER_POINTER_NULL:
 		case SDL_EVENT_USER_POINTER_DEFAULT:
@@ -419,6 +421,8 @@ namespace sdl::utils
 			EV_CASE_STR(SDL_EVENT_USER_POINTER_SET);
 			EV_CASE_STR(SDL_EVENT_USER_RAIL_MOVE);
 			EV_CASE_STR(SDL_EVENT_USER_OVERLAY);
+			EV_CASE_STR(SDL_EVENT_USER_FLOATBAR);
+			EV_CASE_STR(SDL_EVENT_USER_WINDOW_FIT);
 			EV_CASE_STR(SDL_EVENT_USER_QUIT);
 
 			EV_CASE_STR(SDL_EVENT_LAST);

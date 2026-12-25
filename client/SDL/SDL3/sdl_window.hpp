@@ -31,6 +31,8 @@
 
 class SdlOverlay;
 class SdlOverlayPainter;
+class SdlFloatbar;
+class SdlFloatbarPainter;
 
 class SdlWindow
 {
@@ -82,6 +84,9 @@ class SdlWindow
 	void resizeable(bool use);
 	void fullscreen(bool enter, bool forceOriginalDisplay);
 	void minimize();
+	/** Shrink the window to the display's work area when it does not fit.
+	 * @return true when it had to */
+	[[nodiscard]] bool fitToWorkArea();
 
 	[[nodiscard]] bool resizeToScale();
 	[[nodiscard]] bool resize(const SDL_Point& size);
@@ -104,8 +109,8 @@ class SdlWindow
 	bool paintResizeFrame(SDL_Surface* surface, SDL_Point off, bool contentChanged,
 	                      const SDL_Rect& inset = { 0, 0, 0, 0 }, bool fillRevealed = true,
 	                      bool dashedBorder = true);
-	/** Present the picture, with the overlay over it when one is given and shown. */
-	void updateSurface(const SdlOverlay* overlay = nullptr);
+	/** Present the picture, with the overlay and the floatbar over it when given and shown. */
+	void updateSurface(const SdlOverlay* overlay = nullptr, const SdlFloatbar* floatbar = nullptr);
 	[[nodiscard]] const char* rendererName() const;
 
 	/** @brief redirected video `id`, drawn over the session at each present at `dst`
@@ -145,6 +150,7 @@ class SdlWindow
   private:
 	void ensureRenderTarget();
 	void drawOverlay(const SdlOverlay& overlay);
+	void drawFloatbar(const SdlFloatbar& floatbar);
 	bool ensureGdiTexture(SDL_Surface* surface);
 
 	SDL_Window* _window = nullptr;
@@ -165,6 +171,7 @@ class SdlWindow
 	SDL_Texture* _renderTarget = nullptr;
 	SDL_Texture* _gdiTexture = nullptr;
 	std::unique_ptr<SdlOverlayPainter> _overlayPainter;
+	std::unique_ptr<SdlFloatbarPainter> _floatbarPainter;
 	int _gdiTextureW = 0;
 	int _gdiTextureH = 0;
 	int _initialW = 0;

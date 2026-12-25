@@ -51,6 +51,10 @@ set(SRCS
     sdl_overlay.cpp
     sdl_overlay_model.hpp
     sdl_overlay_model.cpp
+    sdl_floatbar.hpp
+    sdl_floatbar.cpp
+    sdl_floatbar_model.hpp
+    sdl_floatbar_model.cpp
     sdl_clip.hpp
     sdl_clip.cpp
     sdl_clip_format_selection.hpp
