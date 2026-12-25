@@ -75,6 +75,12 @@ static BOOL test_SetFileAttributesA(void)
 		}
 	}
 
+	/* The read-only flag must be gone once it is taken off again */
+	if (!SetFileAttributesA(name, FILE_ATTRIBUTE_NORMAL))
+		goto fail;
+	if ((GetFileAttributesA(name) & FILE_ATTRIBUTE_READONLY) != 0)
+		goto fail;
+
 	rc = TRUE;
 
 fail:
@@ -130,6 +136,12 @@ static BOOL test_SetFileAttributesW(void)
 				goto fail;
 		}
 	}
+
+	/* The read-only flag must be gone once it is taken off again */
+	if (!SetFileAttributesW(name, FILE_ATTRIBUTE_NORMAL))
+		goto fail;
+	if ((GetFileAttributesW(name) & FILE_ATTRIBUTE_READONLY) != 0)
+		goto fail;
 
 	rc = TRUE;
 fail:
