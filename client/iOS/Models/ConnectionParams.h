@@ -29,6 +29,8 @@
 - (int)intForKey:(NSString *)key;
 - (void)setBool:(BOOL)v forKey:(NSString *)key;
 - (BOOL)boolForKey:(NSString *)key;
+// for settings that bookmarks saved by older versions do not have
+- (BOOL)boolForKey:(NSString *)key defaultValue:(BOOL)value;
 - (const char *)UTF8StringForKey:(NSString *)key;
 - (NSString *)StringForKey:(NSString *)key;
 

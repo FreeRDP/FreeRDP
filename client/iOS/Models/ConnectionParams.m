@@ -194,6 +194,10 @@
 {
 	return [[_connection_params objectForKey:key] boolValue];
 }
+- (BOOL)boolForKey:(NSString *)key defaultValue:(BOOL)value
+{
+	return [self hasValueForKey:key] ? [self boolForKey:key] : value;
+}
 
 - (const char *)UTF8StringForKey:(NSString *)key
 {

@@ -20,6 +20,7 @@ extern const NSTimeInterval RDPKeyRepeatInterval;
 @protocol RDPKeyboardDelegate <NSObject>
 @optional
 - (void)modifiersChangedForKeyboard:(RDPKeyboard *)keyboard;
+- (void)keyboardWillSendKey:(RDPKeyboard *)keyboard;
 @end
 
 @interface RDPKeyboard : NSObject
