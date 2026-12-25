@@ -253,6 +253,10 @@ static void freeArguments(int argc, char **argv)
 		if (!addArgument(&argc, &argv, "/sound"))
 			goto out_free;
 
+	if ([_params boolForKey:@"microphone"])
+		if (!addArgument(&argc, &argv, "/microphone"))
+			goto out_free;
+
 	// ts gateway settings
 	if ([_params boolForKey:@"enable_tsg_settings"])
 	{

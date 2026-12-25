@@ -71,7 +71,7 @@
 	switch (section)
 	{
 		case SECTION_ADVANCED_SETTINGS: // advanced settings
-			return 10;
+			return 11;
 		default:
 			break;
 	}
@@ -130,6 +130,9 @@
 					break;
 				case 9: // sound
 					cellType = TableCellIdentifierSelection;
+					break;
+				case 10: // microphone
+					cellType = TableCellIdentifierYesNo;
 					break;
 				default:
 					break;
@@ -281,6 +284,18 @@
 			[selCell setValue:AudioPlaybackDescription([_params intForKey:@"audio_mode"])];
 			break;
 		}
+		case 10:
+		{
+			EditFlagTableViewCell *flagCell = (EditFlagTableViewCell *)cell;
+			[flagCell setTitle:NSLocalizedString(@"Microphone",
+			                                     @"'Microphone': Bookmark microphone settings")];
+			[[flagCell toggle] setTag:GET_TAG_FROM_PATH(indexPath)];
+			[[flagCell toggle] setOn:[_params boolForKey:@"microphone"]];
+			[[flagCell toggle] addTarget:self
+			                      action:@selector(toggleSettingValue:)
+			            forControlEvents:UIControlEventValueChanged];
+			break;
+		}
 		default:
 			NSLog(@"Invalid row index in settings table!");
 			break;
@@ -407,6 +422,10 @@
 
 		case GET_TAG(SECTION_ADVANCED_SETTINGS, 8):
 			[_params setBool:[valueSwitch isOn] forKey:@"console"];
+			break;
+
+		case GET_TAG(SECTION_ADVANCED_SETTINGS, 10):
+			[_params setBool:[valueSwitch isOn] forKey:@"microphone"];
 			break;
 
 		default:
