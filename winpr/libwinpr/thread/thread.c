@@ -104,6 +104,7 @@
 #include <fcntl.h>
 
 #include <winpr/collections.h>
+#include <winpr/interlocked.h>
 
 #include "thread.h"
 #include "apc.h"
@@ -120,6 +121,7 @@ static wListDictionary* thread_list = nullptr;
 
 static BOOL ThreadCloseHandle(HANDLE handle);
 static void cleanup_handle(void* obj);
+static void thread_unref(WINPR_THREAD* thread);
 
 static BOOL ThreadIsHandled(HANDLE handle)
 {
@@ -551,8 +553,7 @@ exit:
 
 		(void)signal_thread_ready(thread);
 
-		if (thread->detached || !thread->started)
-			cleanup_handle(thread);
+		thread_unref(thread);
 	}
 
 	return nullptr;
@@ -701,6 +702,7 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes, size_t dwStackSize
 	if (!thread)
 		return nullptr;
 
+	thread->refs = 2; /* launcher + handle */
 	thread->dwStackSize = dwStackSize;
 	thread->lpParameter = lpParameter;
 	thread->lpStartAddress = lpStartAddress;
@@ -787,6 +789,13 @@ void cleanup_handle(void* obj)
 	free(thread);
 }
 
+static void thread_unref(WINPR_THREAD* thread)
+{
+	WINPR_ASSERT(thread);
+	if (InterlockedDecrement(&thread->refs) == 0)
+		cleanup_handle(thread);
+}
+
 BOOL ThreadCloseHandle(HANDLE handle)
 {
 	WINPR_THREAD* thread = (WINPR_THREAD*)handle;
@@ -813,6 +822,11 @@ BOOL ThreadCloseHandle(HANDLE handle)
 			WLog_DBG(TAG, "Thread running, setting to detached state!");
 			thread->detached = TRUE;
 			pthread_detach(thread->thread);
+			thread_unref(thread);
+		}
+		else if (thread->started)
+		{
+			thread_unref(thread);
 		}
 		else
 		{
@@ -877,8 +891,7 @@ VOID ExitThread(DWORD dwExitCode)
 		set_event(thread);
 		rc = thread->dwExitCode;
 
-		if (thread->detached || !thread->started)
-			cleanup_handle(thread);
+		thread_unref(thread);
 
 		pthread_exit((void*)(size_t)rc);
 	}
