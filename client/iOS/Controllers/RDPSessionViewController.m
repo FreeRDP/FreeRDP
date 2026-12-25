@@ -578,7 +578,7 @@
 
 	// set session view to its native (remote) size and update content size
 	[_session_scrollview setZoomScale:1.0];
-	[_session_view setFrame:view_rect];
+	[_session_view setBounds:view_rect];
 	[_session_scrollview setContentSize:view_rect.size];
 	_has_cursor_view_position = NO;
 	_has_user_moved_cursor = NO;
@@ -1400,13 +1400,12 @@
 	    sessionFrame.size.width <= 0.0f || sessionFrame.size.height <= 0.0f)
 		return;
 
-	sessionFrame.origin.x = MAX((viewportSize.width - sessionFrame.size.width) * 0.5f, 0.0f);
-	sessionFrame.origin.y = MAX((viewportSize.height - sessionFrame.size.height) * 0.5f, 0.0f);
-	[_session_view setFrame:sessionFrame];
-
-	[_session_scrollview
-	    setContentSize:CGSizeMake(MAX(viewportSize.width, sessionFrame.size.width),
-	                              MAX(viewportSize.height, sessionFrame.size.height))];
+	// Only move the view: setting the frame of a zoomed view can change its bounds, which have to
+	// stay at the size of the remote desktop.
+	const CGFloat width = MAX(viewportSize.width, sessionFrame.size.width);
+	const CGFloat height = MAX(viewportSize.height, sessionFrame.size.height);
+	[_session_view setCenter:CGPointMake(width * 0.5f, height * 0.5f)];
+	[_session_scrollview setContentSize:CGSizeMake(width, height)];
 }
 
 - (void)setKeyboardOverlap:(CGFloat)overlap
