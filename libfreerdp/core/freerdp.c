@@ -706,6 +706,21 @@ BOOL freerdp_reconnect(freerdp* instance)
 
 	if (!utils_reset_abort(instance->context->rdp))
 		return FALSE;
+	if (rdp_client_reconnect(rdp))
+		return TRUE;
+
+	/* The server renews the auto-reconnect cookie while connected and rejects an outdated one, e.g.
+	 * when the last update was lost with the connection or another client took over the session.
+	 * Every further attempt with that cookie fails too, so log on with the credentials instead. */
+	ARC_SC_PRIVATE_PACKET* cookie = rdp->settings->ServerAutoReconnectCookie;
+	if ((cookie->cbLen == 0) || (freerdp_error_info(instance) == ERRINFO_SUCCESS) ||
+	    (freerdp_get_last_error(instance->context) == FREERDP_ERROR_CONNECT_CANCELLED))
+		return FALSE;
+
+	WLog_Print(instance->context->log, WLOG_WARN,
+	           "server rejected the reconnect [%s], retrying without the auto-reconnect cookie",
+	           freerdp_get_error_info_name(freerdp_error_info(instance)));
+	cookie->cbLen = 0;
 	return rdp_client_reconnect(rdp);
 }
 
