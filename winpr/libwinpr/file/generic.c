@@ -640,8 +640,6 @@ BOOL SetFileAttributesA(LPCSTR lpFileName, DWORD dwFileAttributes)
 		WLog_WARN(TAG, "Unsupported flags %s, ignoring!", flags);
 	}
 
-	SetDosAttributesToXAttr(lpFileName, dwFileAttributes);
-
 	int fd = open(lpFileName, O_RDONLY);
 	if (fd < 0)
 		return FALSE;
@@ -649,6 +647,12 @@ BOOL SetFileAttributesA(LPCSTR lpFileName, DWORD dwFileAttributes)
 	struct stat st = WINPR_C_ARRAY_INIT;
 	if (fstat(fd, &st) != 0)
 		goto fail;
+
+	/* Extended attributes can only be changed while the file is writable */
+	if (((st.st_mode & S_IWUSR) == 0) && (fchmod(fd, st.st_mode | S_IWUSR) != 0))
+		goto fail;
+
+	SetDosAttributesToXAttr(lpFileName, dwFileAttributes);
 
 	if (dwFileAttributes & FILE_ATTRIBUTE_READONLY)
 	{
