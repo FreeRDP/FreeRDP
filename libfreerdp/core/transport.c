@@ -684,8 +684,10 @@ BOOL transport_connect(rdpTransport* transport, const char* hostname, UINT16 por
 		const char* proxyHostname = nullptr;
 		const char* proxyUsername = nullptr;
 		const char* proxyPassword = nullptr;
-		BOOL isProxyConnection =
-		    proxy_prepare(settings, &proxyHostname, &peerPort, &proxyUsername, &proxyPassword);
+		BOOL isProxyConnection = FALSE;
+		if (!proxy_prepare(settings, &isProxyConnection, &proxyHostname, &peerPort, &proxyUsername,
+		                   &proxyPassword))
+			return FALSE;
 
 		rdpTransportLayer* layer = nullptr;
 		if (isProxyConnection)

@@ -769,8 +769,10 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char* 
 	UINT16 peerPort = port;
 	const char* proxyUsername = nullptr;
 	const char* proxyPassword = nullptr;
-	BOOL isProxyConnection =
-	    proxy_prepare(settings, &peerHostname, &peerPort, &proxyUsername, &proxyPassword);
+	BOOL isProxyConnection = FALSE;
+	if (!proxy_prepare(settings, &isProxyConnection, &peerHostname, &peerPort, &proxyUsername,
+	                   &proxyPassword))
+		return FALSE;
 
 	WLog_Print(log, WLOG_DEBUG, "connecting to %s %d", peerHostname, peerPort);
 	BIO* bufferedBio = BIO_new(BIO_s_buffered_socket());
