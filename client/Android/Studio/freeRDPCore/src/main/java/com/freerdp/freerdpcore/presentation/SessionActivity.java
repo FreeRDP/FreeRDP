@@ -53,6 +53,7 @@ import android.widget.Toast;
 import com.freerdp.freerdpcore.R;
 import com.freerdp.freerdpcore.application.GlobalApp;
 import com.freerdp.freerdpcore.application.SessionState;
+import com.freerdp.freerdpcore.application.SessionThumbnailCapture;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.domain.ConnectionReference;
 import com.freerdp.freerdpcore.services.LibFreeRDP;
@@ -140,6 +141,7 @@ public class SessionActivity extends AppCompatActivity
 	private ClipboardManagerProxy mClipboardManager;
 	private SessionInputManager inputManager;
 	private SessionDialogs dialogs;
+	private final SessionThumbnailCapture thumbnailCapture = new SessionThumbnailCapture();
 
 	private FloatingToolbar floatingToolbar;
 
@@ -368,6 +370,10 @@ public class SessionActivity extends AppCompatActivity
 
 	@Override protected void onDestroy()
 	{
+		// make sure no capture is still pending when the session gets freed
+		if (thumbnailCapture != null)
+			thumbnailCapture.cancel();
+
 		if (connectThread != null)
 		{
 			connectThread.interrupt();
@@ -1031,6 +1037,10 @@ public class SessionActivity extends AppCompatActivity
 			// Return immediately if we launch from URI
 			return;
 		}
+
+		// schedule the one-shot session thumbnail capture
+		session.setThumbnailBookmarkId(session.getBookmark().getId());
+		thumbnailCapture.schedule(session.getInstance(), session.getThumbnailBookmarkId());
 
 		// add hostname to history if quick connect was used
 		Bundle bundle = getIntent().getExtras();

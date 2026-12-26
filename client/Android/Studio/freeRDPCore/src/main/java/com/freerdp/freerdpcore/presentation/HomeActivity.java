@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 
 import com.freerdp.freerdpcore.R;
+import com.freerdp.freerdpcore.data.BookmarkThumbnailStore;
 import com.freerdp.freerdpcore.databinding.HomeBinding;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.domain.ConnectionReference;
@@ -131,6 +132,12 @@ public class HomeActivity extends AppCompatActivity
 
 		viewModel.getBookmarks().observe(this,
 		                                 bookmarks -> bookmarkListAdapter.setItems(bookmarks));
+
+		// re-bind thumbnails once a new capture has been stored
+		BookmarkThumbnailStore.revision().observe(this, revision -> {
+			if (revision != null && revision > 0)
+				bookmarkListAdapter.refreshThumbnails();
+		});
 
 		// restore search query after process death
 		if (savedInstanceState != null)

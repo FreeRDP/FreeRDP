@@ -11,6 +11,7 @@
 package com.freerdp.freerdpcore.utils;
 
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -21,6 +22,7 @@ import androidx.appcompat.widget.PopupMenu;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.freerdp.freerdpcore.R;
+import com.freerdp.freerdpcore.data.BookmarkThumbnailStore;
 import com.freerdp.freerdpcore.databinding.BookmarkListItemBinding;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.domain.ConnectionReference;
@@ -28,6 +30,8 @@ import com.freerdp.freerdpcore.presentation.BookmarkActivity;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapter.ViewHolder>
 {
@@ -39,6 +43,11 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 	}
 
 	private List<BookmarkBase> items = new ArrayList<>();
+
+	/** Single background thread decoding thumbnails; UI never touches disk. */
+	private static final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
+	private int thumbnailGeneration = 0;
+
 	private Callbacks callbacks;
 	private boolean actionsEnabled = true;
 
@@ -60,6 +69,7 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 	public void setItems(List<BookmarkBase> newItems)
 	{
 		items = newItems != null ? newItems : new ArrayList<>();
+		thumbnailGeneration++;
 		notifyDataSetChanged();
 	}
 
@@ -76,6 +86,7 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 		String refStr;
 
 		holder.binding.bookmarkText1.setText(bookmark.getLabel());
+		bindThumbnail(holder, bookmark.getId());
 
 		if (bookmark.getType() == BookmarkBase.TYPE_MANUAL)
 		{
@@ -156,6 +167,61 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 		});
 	}
 
+	/**
+	 * Shows a session thumbnail for saved bookmarks, loading it off the UI
+	 * thread. A generation counter guards the callback so a recycled row never
+	 * applies a stale decode; rows without a stored thumbnail keep the plain
+	 * icon placeholder.
+	 */
+	private void bindThumbnail(ViewHolder holder, final long bookmarkId)
+	{
+		final int holderGeneration = ++holder.thumbnailGeneration;
+		final int adapterGeneration = thumbnailGeneration;
+
+		holder.binding.bookmarkThumbnail.setVisibility(View.GONE);
+		holder.binding.bookmarkThumbnail.setImageBitmap(null);
+		holder.binding.bookmarkIcon1.setVisibility(View.VISIBLE);
+
+		if (bookmarkId < 0)
+			return;
+
+		thumbnailExecutor.execute(() -> {
+			final Bitmap thumbnail = BookmarkThumbnailStore.get(
+					holder.itemView.getContext(), bookmarkId);
+
+			holder.itemView.post(() -> {
+				if (holderGeneration != holder.thumbnailGeneration ||
+						adapterGeneration != thumbnailGeneration)
+					return;
+
+				if (thumbnail != null && !thumbnail.isRecycled())
+				{
+					holder.binding.bookmarkThumbnail.setImageBitmap(thumbnail);
+					holder.binding.bookmarkIcon1.setVisibility(View.GONE);
+					holder.binding.bookmarkThumbnail.setVisibility(View.VISIBLE);
+				}
+			});
+		});
+	}
+
+	/** Releases pending thumbnail loads; call when the owning screen goes away. */
+	public void cancelPendingThumbnailLoads()
+	{
+		thumbnailGeneration++;
+	}
+
+	/** Re-runs thumbnail binding for all visible rows, e.g. after a new capture. */
+	public void refreshThumbnails()
+	{
+		thumbnailGeneration++;
+		notifyDataSetChanged();
+	}
+
+	@Override public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView)
+	{
+		cancelPendingThumbnailLoads();
+	}
+
 	@Override public int getItemCount()
 	{
 		return items.size();
@@ -202,6 +268,7 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 
 	static class ViewHolder extends RecyclerView.ViewHolder
 	{
+		private int thumbnailGeneration = 0;
 		final BookmarkListItemBinding binding;
 
 		ViewHolder(BookmarkListItemBinding binding)
@@ -209,5 +276,14 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 			super(binding.getRoot());
 			this.binding = binding;
 		}
+	}
+
+	@Override
+	public void onViewRecycled(@NonNull ViewHolder holder)
+	{
+		holder.thumbnailGeneration++;
+		holder.binding.bookmarkThumbnail.setImageBitmap(null);
+
+		super.onViewRecycled(holder);
 	}
 }
