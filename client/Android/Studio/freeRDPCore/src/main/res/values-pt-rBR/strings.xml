@@ -4,9 +4,11 @@
     <string name="yes">Sim</string>
     <string name="no">Não</string>
     <string name="cancel">Cancelar</string>
+    <string name="save">Salvar</string>
     <string name="cont">Continuar</string>
     <string name="login">Login</string>
     <!-- Home menu items -->
+    <string name="menu_search">Pesquisar</string>
     <string name="menu_about">Sobre</string>
     <string name="menu_help">Ajuda</string>
     <string name="menu_new_bookmark">Nova conexão</string>
@@ -15,10 +17,17 @@
     <string name="menu_connect">Conectar</string>
     <string name="menu_edit">Editar</string>
     <string name="menu_delete">Excluir</string>
+    <string name="bookmark_export">Compartilhar</string>
+    <string name="export_failed">Falha ao compartilhar a conexão</string>
+    <string name="import_failed">Falha ao abrir o arquivo .rdp</string>
     <!-- Session menu items -->
     <string name="menu_sys_keyboard">Teclado</string>
     <string name="menu_ext_keyboard">Teclas de função</string>
     <string name="menu_touch_pointer">Ponteiro de toque</string>
+    <string name="kbd_win_key">Tecla Windows</string>
+    <string name="tp_hscroll">Rolagem horizontal</string>
+    <string name="tp_middle_click">Clique do meio</string>
+    <string name="quick_connect_to">Conectar a: %s</string>
     <!-- List section headers -->
     <!-- Search strings -->
     <!-- List placeholder labels -->
@@ -35,6 +44,7 @@
     <string name="settings_cat_settings">Configurações</string>
     <string name="settings_screen">Tela</string>
     <string name="settings_cat_screen">Configurações da tela</string>
+    <string name="settings_cat_scale">Configurações de escala</string>
     <string name="settings_colors">Cores</string>
     <string-array name="colors_array">
         <item>Paleta de cores (8 Bit)</item>
@@ -62,6 +72,20 @@
     </string-array>
     <string name="settings_width">Largura</string>
     <string name="settings_height">Altura</string>
+    <string name="settings_scale">Escala</string>
+    <string name="settings_scale_desktop">Escala da área de trabalho</string>
+    <string name="settings_scale_device">Escala do dispositivo</string>
+    <string-array name="scale_mode_array">
+        <item>100%</item>
+        <item>140%</item>
+        <item>180%</item>
+        <item>Personalizada</item>
+    </string-array>
+    <string-array name="scale_device_array">
+        <item>100%</item>
+        <item>140%</item>
+        <item>180%</item>
+    </string-array>
     <string name="settings_performance">Desempenho</string>
     <string name="settings_cat_performance">Configurações de desempenho</string>
     <string name="settings_perf_remotefx">RemoteFX</string>
@@ -72,17 +96,38 @@
     <string name="settings_perf_menu_animation">Animação do menu</string>
     <string name="settings_perf_theming">Estilo visual</string>
     <string name="settings_advanced">Avançado</string>
+    <string name="settings_tlsSecLevel">Nível de segurança TLS</string>
+    <string name="settings_tlsMinLevel">Versão de TLS exigida</string>
     <string name="settings_cat_gateway">Gateway</string>
     <string name="settings_enable_gateway_settings">Ativar Gateway</string>
     <string name="settings_gateway_settings">Configurações do Gateway</string>
     <string name="settings_redirect_sdcard">Redirecionar SD card</string>
     <string name="settings_redirect_sound">Redirecionar som</string>
+    <string-array name="tlsSecLevel_array">
+        <item>Usar o padrão</item>
+        <item>Tudo permitido</item>
+        <item>80 bits</item>
+        <item>112 bits</item>
+        <item>128 bits</item>
+        <item>192 bits</item>
+        <item>256 bits</item>
+    </string-array>
+    <string-array name="tlsMinLevel_array">
+        <item>Usar o padrão</item>
+        <item>TLS 1.0</item>
+        <item>TLS 1.1</item>
+        <item>TLS 1.2</item>
+        <item>TLS 1.3</item>
+    </string-array>
     <string-array name="redirect_sound_array">
         <item>Não reproduzir</item>
         <item>Reproduzir no servidor</item>
         <item>Reproduzir no dispositivo</item>
     </string-array>
     <string name="settings_redirect_microphone">Redirecionar microfone</string>
+    <string name="settings_redirect_camera">Redirecionar câmera</string>
+    <string name="settings_redirect_printer">Redirecionar impressora</string>
+    <string name="settings_redirect_clipboard">Redirecionar área de transferência</string>
     <string name="settings_security">Segurança</string>
     <string-array name="security_array">
         <item>Automática</item>
@@ -91,26 +136,39 @@
         <item>NLA</item>
     </string-array>
     <string name="settings_remote_program">Programa remoto</string>
+    <string name="settings_alternate_shell">Shell alternativo</string>
     <string name="settings_work_dir">Pasta de trabalho</string>
     <string name="settings_async_channel">Canal Async</string>
     <string name="settings_async_update">Atualização Async</string>
     <string name="settings_console_mode">Modo Console</string>
+    <string name="settings_cat_hyperv">Hyper-V</string>
+    <string name="settings_cat_redirection">Redirecionamento</string>
+    <string name="settings_cat_session">Sessão</string>
+    <string name="settings_vmconnect_mode">Console do Hyper-V (vmconnect)</string>
+    <string name="settings_vmconnect_guid">ID da VM (GUID)</string>
     <!-- App settings strings -->
     <string name="settings_password_present">*******</string>
     <string name="settings_password_empty">não definido</string>
     <string name="settings_cat_ui">Interface do usuário</string>
     <string name="settings_ui_hide_status_bar">Ocultar barra de status</string>
+    <string name="settings_ui_hide_navigation_bar">Ocultar barra de navegação</string>
     <string name="settings_ui_swap_mouse_buttons">Trocar os botões do mouse</string>
     <string name="settings_ui_invert_scrolling">Inverter a rolagem</string>
     <string name="settings_ui_auto_scroll_touchpointer">Rolagem automática do ponteiro de toque</string>
     <string name="settings_ui_ask_on_exit">Mostrar diálogo ao sair</string>
     <string name="settings_ui_use_back_as_altf4">Usar o botão "voltar" como Alt+F4</string>
+    <string name="settings_ui_physical_keyboard_device_layout">Usar o layout de teclado do Android</string>
+    <string name="settings_ui_physical_keyboard_device_layout_summary_off">Teclado físico: as teclas digitam o que diz o layout do computador remoto.</string>
+    <string name="settings_ui_physical_keyboard_device_layout_summary_on">Teclado físico: as teclas digitam o que diz o layout do Android.</string>
     <string name="settings_cat_power">Economia de energia</string>
     <string name="settings_cat_client">Cliente</string>
     <string name="settings_power_disconnect_timeout">Fechar as conexões inativas</string>
+    <string name="settings_power_keep_screen_on_when_connected">Manter a tela ligada durante a conexão</string>
+    <string name="settings_power_auto_reconnect">Reconectar automaticamente</string>
     <string name="settings_cat_security">Segurança</string>
     <string name="settings_security_accept_certificates">Aceitar todos os certificados</string>
     <string name="settings_security_clear_certificate_cache">Excluir o cache do certificado</string>
+    <string name="session_double_back_to_exit">Pressione voltar novamente para desconectar</string>
     <!-- Activity titles -->
     <string name="title_bookmark_settings">Configurações de conexão</string>
     <string name="title_application_settings">Configurações</string>
@@ -123,6 +181,7 @@
     <string name="error_connection_failure">Não foi possível estabelecer uma conexão com o servidor!</string>
     <!-- Info message strings -->
     <string name="info_capabilities_changed">As configurações da tela mudaram para aquelas que são suportadas pelo servidor.</string>
+    <string name="info_reconnecting">Reconectando &#8230;</string>
     <string name="info_reset_success">O Cache de certificados foi excluído.</string>
     <string name="info_reset_failed">Não foi possível excluir o cache do certificado!</string>
     <!-- Dialog strings -->
@@ -140,5 +199,49 @@
     <string name="dlg_msg_clear_cert_cache">Tem certeza de que quer excluir todos os seus certificados do cache?</string>
     <string name="debug_level">Nível de depuração</string>
     <string name="settings_debug">Ajustes de depuração</string>
+    <string name="settings_cat_experimental">Experimental</string>
+    <string name="settings_experimental_remoteapp">Janelas RemoteApp</string>
+    <string name="settings_experimental_remoteapp_summary">Mostra os programas remotos em janelas separadas em vez da área de trabalho completa. Experimental, pode ser instável.</string>
+    <string name="experimental_feature_remoteapp">RemoteApp</string>
+    <string name="settings_experimental_camera">Redirecionamento de câmera</string>
+    <string name="settings_experimental_camera_summary">Compartilha uma câmera local com a sessão remota. Experimental, pode ser instável.</string>
+    <string name="experimental_feature_camera">Redirecionamento de câmera</string>
+    <string name="dlg_title_experimental_feature">Recurso experimental</string>
+    <string name="dlg_msg_experimental_feature">%1$s é experimental. Para usar, ative nas configurações experimentais.</string>
     <string name="preference_title_client_name">Nome do cliente</string>
+    <string name="settings_ui_fit_rounded_corners">Ajustar aos cantos arredondados</string>
+    <string name="pref_title_theme">Tema do app</string>
+    <string-array name="pref_theme_entries">
+        <item>Padrão do sistema</item>
+        <item>Claro</item>
+        <item>Escuro</item>
+    </string-array>
+    <string name="settings_loadBalanceInfo">LoadBalanceInfo</string>
+    <string name="select_display_title">Selecionar tela</string>
+    <string name="display_main_screen">Tela principal</string>
+    <string name="print_notif_channel">Trabalhos de impressão</string>
+    <string name="print_notif_title">Trabalho de impressão recebido</string>
+    <string name="print_notif_open">Abrir</string>
+    <string name="print_notif_print">Imprimir</string>
+    <string name="settings_header_backup">Backup e restauração</string>
+    <string name="settings_security_export_bookmarks">Exportar conexões…</string>
+    <string name="settings_security_import_bookmarks">Importar conexões…</string>
+    <string name="dlg_title_backup_password">Senha do backup</string>
+    <string name="dlg_msg_backup_password">Digite uma senha (no mínimo %1$d caracteres):</string>
+    <string name="dlg_hint_backup_password_confirm">Confirmar senha</string>
+    <string name="dlg_backup_show_password">Mostrar senha</string>
+    <string name="info_export_success">%1$d conexões exportadas</string>
+    <string name="info_import_success">Importação concluída: %1$d adicionadas, %2$d ignoradas</string>
+    <string name="info_backup_busy">Processando…</string>
+    <string name="error_backup_wrong_password">Senha incorreta ou arquivo de backup corrompido</string>
+    <string name="error_backup_failed">Falha no backup: %1$s</string>
+    <string name="error_backup_password_mismatch">As senhas não coincidem</string>
+    <string name="error_backup_password_too_short">A senha deve ter no mínimo %1$d caracteres</string>
+    <string name="error_backup_read_failed">Não foi possível ler o arquivo de backup</string>
+    <string name="error_backup_invalid_format">Não é um arquivo de backup válido do aFreeRDP</string>
+    <string name="error_backup_newer_version">Este backup foi feito com uma versão mais recente do aFreeRDP</string>
+    <string name="accessibility_keyboard_label">Teclado físico do aFreeRDP</string>
+    <string name="accessibility_keyboard_description">Envia atalhos do teclado físico (por exemplo, a tecla Windows) para a área de trabalho remota.</string>
+    <string name="pref_title_keyboard_accessibility">Atalhos do teclado físico</string>
+    <string name="pref_summary_keyboard_accessibility">Envia a tecla Windows e os atalhos do sistema para a área de trabalho remota. Requer permissão de acessibilidade.</string>
 </resources>
