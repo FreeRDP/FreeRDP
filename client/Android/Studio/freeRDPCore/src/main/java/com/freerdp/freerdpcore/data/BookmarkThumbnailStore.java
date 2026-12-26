@@ -96,10 +96,7 @@ public final class BookmarkThumbnailStore
 
 				toCompress = scaledWithinWidth(copy, MAX_THUMBNAIL_WIDTH_PX);
 
-				if (!toCompress.compress(
-						Bitmap.CompressFormat.PNG,
-						PNG_QUALITY,
-						out))
+				if (!toCompress.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, out))
 				{
 					throw new IOException("Thumbnail compression failed");
 				}
@@ -201,7 +198,7 @@ public final class BookmarkThumbnailStore
 		if (width <= 0 || height <= 0 || width <= maxWidth)
 			return source;
 
-		final int scaledHeight = Math.max(1, Math.round(height * ((float) maxWidth / width)));
+		final int scaledHeight = Math.max(1, Math.round(height * ((float)maxWidth / width)));
 		try
 		{
 			Bitmap scaled = Bitmap.createScaledBitmap(source, maxWidth, scaledHeight, true);

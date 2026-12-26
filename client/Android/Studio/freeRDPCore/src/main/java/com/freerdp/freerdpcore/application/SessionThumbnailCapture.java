@@ -118,8 +118,7 @@ public final class SessionThumbnailCapture
 	 *
 	 * @return the copied bitmap, or {@code null} when no bitmap is available
 	 */
-	@Nullable
-	static Bitmap copySurface(@Nullable Bitmap surface)
+	@Nullable static Bitmap copySurface(@Nullable Bitmap surface)
 	{
 		if (surface == null || surface.isRecycled())
 			return null;
@@ -130,40 +129,26 @@ public final class SessionThumbnailCapture
 		if (width <= 0 || height <= 0)
 			return null;
 
-		final float scale = Math.min(
-				1.0f, 320.0f / Math.max(width, height)
-		);
+		final float scale = Math.min(1.0f, 320.0f / Math.max(width, height));
 
-		final int targetWidth =
-				Math.max(1, Math.round(width * scale));
+		final int targetWidth = Math.max(1, Math.round(width * scale));
 
-		final int targetHeight =
-				Math.max(1, Math.round(height * scale));
+		final int targetHeight = Math.max(1, Math.round(height * scale));
 
 		Bitmap thumbnail = null;
 
 		try
 		{
-			thumbnail = Bitmap.createBitmap(
-					targetWidth,
-					targetHeight,
-					Bitmap.Config.ARGB_8888
-			);
+			thumbnail = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888);
 
 			Canvas canvas = new Canvas(thumbnail);
 			Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-			canvas.drawBitmap(
-					surface,
-					null,
-					new Rect(0, 0, targetWidth, targetHeight),
-					paint
-			);
+			canvas.drawBitmap(surface, null, new Rect(0, 0, targetWidth, targetHeight), paint);
 
 			return thumbnail;
 		}
-		catch (OutOfMemoryError | IllegalStateException |
-			   IllegalArgumentException e)
+		catch (OutOfMemoryError | IllegalStateException | IllegalArgumentException e)
 		{
 			if (thumbnail != null)
 				thumbnail.recycle();

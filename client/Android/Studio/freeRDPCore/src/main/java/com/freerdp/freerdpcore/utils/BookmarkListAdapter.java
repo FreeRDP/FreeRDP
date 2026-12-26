@@ -186,12 +186,12 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 			return;
 
 		thumbnailExecutor.execute(() -> {
-			final Bitmap thumbnail = BookmarkThumbnailStore.get(
-					holder.itemView.getContext(), bookmarkId);
+			final Bitmap thumbnail =
+			    BookmarkThumbnailStore.get(holder.itemView.getContext(), bookmarkId);
 
 			holder.itemView.post(() -> {
 				if (holderGeneration != holder.thumbnailGeneration ||
-						adapterGeneration != thumbnailGeneration)
+				    adapterGeneration != thumbnailGeneration)
 					return;
 
 				if (thumbnail != null && !thumbnail.isRecycled())
@@ -278,8 +278,7 @@ public class BookmarkListAdapter extends RecyclerView.Adapter<BookmarkListAdapte
 		}
 	}
 
-	@Override
-	public void onViewRecycled(@NonNull ViewHolder holder)
+	@Override public void onViewRecycled(@NonNull ViewHolder holder)
 	{
 		holder.thumbnailGeneration++;
 		holder.binding.bookmarkThumbnail.setImageBitmap(null);
