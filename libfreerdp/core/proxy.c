@@ -84,11 +84,14 @@ static BOOL socks_proxy_connect(rdpContext* context, BIO* bufferedBio, const cha
                                 const char* proxyPassword, const char* hostname, UINT16 port);
 static void proxy_read_environment(rdpSettings* settings, char* envname);
 
-BOOL proxy_prepare(rdpSettings* settings, const char** lpPeerHostname, UINT16* lpPeerPort,
-                   const char** lpProxyUsername, const char** lpProxyPassword)
+BOOL proxy_prepare(rdpSettings* settings, BOOL* isProxy, const char** lpPeerHostname,
+                   UINT16* lpPeerPort, const char** lpProxyUsername, const char** lpProxyPassword)
 {
+	WINPR_ASSERT(isProxy);
+	*isProxy = FALSE;
+
 	if (freerdp_settings_get_uint32(settings, FreeRDP_ProxyType) == PROXY_TYPE_IGNORE)
-		return FALSE;
+		return TRUE;
 
 	/* For TSGateway, find the system HTTPS proxy automatically */
 	if (freerdp_settings_get_uint32(settings, FreeRDP_ProxyType) == PROXY_TYPE_NONE)
@@ -107,15 +110,19 @@ BOOL proxy_prepare(rdpSettings* settings, const char** lpPeerHostname, UINT16* l
 	{
 		const char* hostname = freerdp_settings_get_string(settings, FreeRDP_ProxyHostname);
 		if (!hostname || (!freerdp_is_valid_ip(hostname) && !winpr_str_is_valid_hostname(hostname)))
+		{
+			WLog_ERR(TAG, "invalid proxy hostname '%s', not connecting without the proxy",
+			         hostname ? hostname : "");
 			return FALSE;
+		}
 		*lpPeerHostname = hostname;
 		*lpPeerPort = freerdp_settings_get_uint16(settings, FreeRDP_ProxyPort);
 		*lpProxyUsername = freerdp_settings_get_string(settings, FreeRDP_ProxyUsername);
 		*lpProxyPassword = freerdp_settings_get_string(settings, FreeRDP_ProxyPassword);
-		return TRUE;
+		*isProxy = TRUE;
 	}
 
-	return FALSE;
+	return TRUE;
 }
 
 WINPR_ATTR_NODISCARD
