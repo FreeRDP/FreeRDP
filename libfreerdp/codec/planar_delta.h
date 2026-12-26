@@ -36,6 +36,12 @@ static inline BYTE freerdp_bitmap_planar_delta_encode_value(BYTE current, BYTE p
 	return (BYTE)s2c;
 }
 
+/* The lowest bit is the sign: 2 * n is n, 2 * n - 1 is -n */
+static inline BYTE freerdp_bitmap_planar_delta_decode_value(BYTE delta, BYTE previous)
+{
+	return (BYTE)(previous + ((delta >> 1) ^ -(delta & 1)));
+}
+
 static inline void freerdp_bitmap_planar_delta_encode_scalar(const BYTE* WINPR_RESTRICT src,
                                                              const BYTE* WINPR_RESTRICT reference,
                                                              BYTE* WINPR_RESTRICT dst, size_t count)
