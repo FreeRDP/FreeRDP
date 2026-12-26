@@ -736,8 +736,10 @@ static BOOL rpc_channel_tls_connect(RpcChannel* channel, UINT32 timeout)
 	tls->hostname = host;
 	tls->port = WINPR_ASSERTING_INT_CAST(UINT16, port);
 	tls->isGatewayTransport = TRUE;
-	return utils_tls_connect(context, channel->tls, channel->rpc->log, channel->client->host,
-	                         channel->client->port, TRUE, timeout);
+	/* client->host is the resolved address of the gateway, or of the proxy if there is one */
+	return utils_tls_connect(context, tls, channel->rpc->log, host,
+	                         WINPR_ASSERTING_INT_CAST(UINT16, port), channel->client->host, TRUE,
+	                         timeout);
 }
 
 static int rpc_in_channel_connect(RpcInChannel* inChannel, UINT32 timeout)

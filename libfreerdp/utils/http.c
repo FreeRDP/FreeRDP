@@ -507,7 +507,8 @@ BOOL freerdp_http_request_context(rdpContext* context, const char* url, const ch
 		tls->port = 443;
 		tls->isHttpRequest = TRUE;
 		UINT32 TcpConnectTimeout = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
-		if (!utils_tls_connect(context, tls, log, hostname, tls->port, FALSE, TcpConnectTimeout))
+		if (!utils_tls_connect(context, tls, log, hostname, tls->port, nullptr, FALSE,
+		                       TcpConnectTimeout))
 			goto out;
 
 		{
