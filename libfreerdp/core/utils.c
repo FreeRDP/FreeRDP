@@ -758,7 +758,7 @@ static BIO* utils_tls_socket_bio(rdpContext* context, const char* hostname, UINT
 }
 
 BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char* hostname,
-                       UINT16 port, BOOL layerConnect, UINT32 timeout)
+                       UINT16 port, const char* peerAddress, BOOL layerConnect, UINT32 timeout)
 {
 	WINPR_ASSERT(context);
 	WINPR_ASSERT(tls);
@@ -772,6 +772,9 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char* 
 	BOOL isProxyConnection =
 	    proxy_prepare(settings, &peerHostname, &peerPort, &proxyUsername, &proxyPassword);
 
+	if (peerAddress)
+		peerHostname = peerAddress;
+
 	WLog_Print(log, WLOG_DEBUG, "connecting to %s %d", peerHostname, peerPort);
 	BIO* bufferedBio = BIO_new(BIO_s_buffered_socket());
 
@@ -780,9 +783,9 @@ BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log, const char* 
 
 	BIO* bio = nullptr;
 	if (layerConnect)
-		bio = utils_tls_layer_bio(context, hostname, port, timeout);
+		bio = utils_tls_layer_bio(context, peerHostname, peerPort, timeout);
 	else
-		bio = utils_tls_socket_bio(context, hostname, port, timeout);
+		bio = utils_tls_socket_bio(context, peerHostname, peerPort, timeout);
 	if (!bio)
 	{
 		BIO_free_all(bufferedBio);

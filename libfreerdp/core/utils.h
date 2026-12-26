@@ -127,9 +127,16 @@ FREERDP_LOCAL BOOL utils_compare_ip_strings(const char* ipAddressA, size_t lenA,
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL utils_set_umask(void);
 
+/** @brief establish a TLS connection, through the configured proxy if there is one
+ *
+ *  @param hostname the host to connect to. A proxy is asked to connect to this name.
+ *  @param port the port of the host
+ *  @param peerAddress the already known address to open the connection to: the one of the proxy if
+ *  there is one, the one of the host otherwise. May be \b nullptr to look it up.
+ */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL utils_tls_connect(rdpContext* context, rdpTls* tls, wLog* log,
-                                     const char* hostname, UINT16 port, BOOL layerConnect,
-                                     UINT32 timeout);
+                                     const char* hostname, UINT16 port, const char* peerAddress,
+                                     BOOL layerConnect, UINT32 timeout);
 
 #endif /* FREERDP_LIB_CORE_UTILS_H */

@@ -21,6 +21,7 @@ if(BUILD_TESTING_INTERNAL)
     TestMcs.c
     TestHttpCookies.c
     TestHttpResponse.c
+    TestGatewayProxy.c
     TestLicenseServer.c
     TestUpdateBitmap.c
     TestGlyphFragments.c

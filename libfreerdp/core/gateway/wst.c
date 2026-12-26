@@ -236,7 +236,8 @@ static BOOL wst_tls_connect(rdpWst* wst, rdpTls* tls, UINT32 timeout)
 	tls->hostname = wst->gwhostname;
 	tls->port = peerPort;
 	tls->isGatewayTransport = TRUE;
-	return utils_tls_connect(wst->context, tls, wst->log, peerHostname, peerPort, FALSE, timeout);
+	return utils_tls_connect(wst->context, tls, wst->log, peerHostname, peerPort, nullptr, FALSE,
+	                         timeout);
 }
 
 static wStream* wst_build_http_request(rdpWst* wst)
