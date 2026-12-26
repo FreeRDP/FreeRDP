@@ -18,6 +18,7 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
 import com.freerdp.freerdpcore.data.AppDatabase;
+import com.freerdp.freerdpcore.data.BookmarkThumbnailStore;
 import com.freerdp.freerdpcore.data.HistoryDatabase;
 import com.freerdp.freerdpcore.domain.BookmarkBase;
 import com.freerdp.freerdpcore.services.ManualBookmarkGateway;
@@ -86,6 +87,7 @@ public class HomeViewModel extends AndroidViewModel
 	{
 		executor.execute(() -> {
 			manualBookmarkGateway.delete(id);
+			BookmarkThumbnailStore.delete(getApplication(), id);
 			loadBookmarks(currentQuery);
 		});
 	}

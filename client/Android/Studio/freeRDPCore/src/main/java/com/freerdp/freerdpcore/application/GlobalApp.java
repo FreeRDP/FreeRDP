@@ -41,7 +41,18 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 {
 	private static final String TAG = "GlobalApp";
 	private static Map<Long, SessionState> sessionMap;
+	private static GlobalApp instance;
 	private PrintJobMonitor printJobMonitor;
+
+	/**
+	 * Returns the application instance, or {@code null} before
+	 * {@link #onCreate()} has run. Used to reach app-scoped helpers from
+	 * contexts without a convenient {@code Context}.
+	 */
+	@androidx.annotation.Nullable public static GlobalApp get()
+	{
+		return instance;
+	}
 
 	/** Per-session connection event listener. Callbacks are invoked on the main thread. */
 	public interface SessionEventListener
@@ -137,6 +148,7 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 	@Override public void onCreate()
 	{
 		super.onCreate();
+		instance = this;
 
 		// Remove plaintext bookmark drafts left by previous versions (including local .bak files).
 		if (!deleteSharedPreferences("TEMP"))
