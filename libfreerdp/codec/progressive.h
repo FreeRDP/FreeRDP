@@ -94,6 +94,7 @@ typedef struct
 	BYTE flags;
 	BYTE quality;
 	BOOL dirty;
+	BOOL decoded; /* data holds this frame's pixels */
 
 	UINT16 yLen;
 	UINT16 cbLen;
@@ -199,6 +200,10 @@ typedef struct
 	UINT32 frameId;
 	UINT32 numUpdatedTiles;
 	UINT32* updatedTileIndices;
+	BYTE* pixels;         /* the updated tiles' pixels, in the order of updatedTileIndices */
+	UINT32 pixelsTouched; /* how many tiles' worth of it may hold memory */
+	UINT32 pixelsPeak;    /* the most in one frame since the last trim */
+	UINT32 pixelsFrames;  /* frames since then */
 } PROGRESSIVE_SURFACE_CONTEXT;
 
 typedef enum

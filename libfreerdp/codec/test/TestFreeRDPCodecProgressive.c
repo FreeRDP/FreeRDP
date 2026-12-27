@@ -20,6 +20,7 @@
 #include <freerdp/crypto/crypto.h>
 
 #include "../progressive.h"
+#include "../rfx_constants.h"
 
 /**
  * Microsoft Progressive Codec Sample Data
@@ -1644,6 +1645,73 @@ fail:
 	return success;
 }
 
+/* A tile that can't be decoded leaves the surface as it is. */
+static BOOL test_undecodable_tile(void)
+{
+	BOOL rc = FALSE;
+	const UINT32 stride = 64 * 4;
+	const UINT32 format = PIXEL_FORMAT_BGRX32;
+	const RECTANGLE_16 rect = { 0, 0, 64, 64 };
+	BYTE image[64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	BYTE shown[64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	BYTE before[64 * 64 * 4] = WINPR_C_ARRAY_INIT;
+	BYTE* encoded = nullptr;
+	UINT32 size = 0;
+	REGION16 region = WINPR_C_ARRAY_INIT;
+	REGION16 invalid = WINPR_C_ARRAY_INIT;
+	PROGRESSIVE_CONTEXT* encoder = progressive_context_new(TRUE);
+	PROGRESSIVE_CONTEXT* decoder = progressive_context_new(FALSE);
+
+	region16_init(&region);
+	region16_init(&invalid);
+	memset(image, 0x20, sizeof(image));
+	memset(shown, 0x55, sizeof(shown));
+	memcpy(before, shown, sizeof(before));
+
+	if (!encoder || !decoder || !region16_union_rect(&region, &region, &rect))
+		goto fail;
+	if (progressive_create_surface_context(decoder, 0, 64, 64) <= 0)
+		goto fail;
+	if (progressive_compress(encoder, image, sizeof(image), format, 64, 64, stride, &region,
+	                         &encoded, &size) < 0)
+		goto fail;
+
+	/* find the only tile, and give it a quantizer that doesn't exist */
+	BOOL found = FALSE;
+	for (size_t at = 0; at + 18 <= size;)
+	{
+		BYTE* block = &encoded[at];
+		if (winpr_Data_Get_UINT16(block) == PROGRESSIVE_WBT_REGION)
+		{
+			const size_t tile = at + 18 + 8ull * winpr_Data_Get_UINT16(&block[7]) +
+			                    5ull * block[9] + 16ull * block[10];
+			if (tile + 7 > size)
+				goto fail;
+			encoded[tile + 6] = 0xFF;
+			found = TRUE;
+			break;
+		}
+		at += winpr_Data_Get_UINT32(&block[2]);
+	}
+	if (!found)
+		goto fail;
+
+	if (progressive_decompress(decoder, encoded, size, shown, format, stride, 0, 0, &invalid, 0,
+	                           1) < 0)
+		goto fail;
+
+	rc = (memcmp(shown, before, sizeof(shown)) == 0) && region16_is_empty(&invalid);
+	if (!rc)
+		(void)fprintf(stderr, "%s: the surface changed\n", __func__);
+
+fail:
+	region16_uninit(&region);
+	region16_uninit(&invalid);
+	progressive_context_free(encoder);
+	progressive_context_free(decoder);
+	return rc;
+}
+
 int TestFreeRDPCodecProgressive(int argc, char* argv[])
 {
 	if (argc > 1)
@@ -1657,6 +1725,9 @@ int TestFreeRDPCodecProgressive(int argc, char* argv[])
 	WINPR_UNUSED(argv);
 
 	if (!test_tile_cache_bounds())
+		return -1;
+
+	if (!test_undecodable_tile())
 		return -1;
 
 	GetSystemTime(&systemTime);
