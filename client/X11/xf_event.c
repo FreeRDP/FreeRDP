@@ -684,18 +684,6 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 	 * if the WM decided to use an alternate event order */
 	if (!app)
 		xf_keyboard_release_all_keypress(xfc);
-	else
-	{
-		/* Do not send TS_RAIL_ORDER_ACTIVATE to the server.
-		 *
-		 * In a RemoteApp session the server treats "this window became active"
-		 * as "the previously active window became inactive". A drop-down menu
-		 * is a separate top level window, so opening it deactivates the owner
-		 * window and Windows closes the menu again: the menu only flashes.
-		 * Skipping the notification keeps drop-down/context menus usable.
-		 *
-		 * See issues #4660, #1528 and #7460. */
-	}
 
 	xf_pointer_update_scale(xfc);
 
@@ -708,6 +696,12 @@ static BOOL xf_event_FocusIn(xfContext* xfc, const XFocusInEvent* event, BOOL ap
 		if (appWindow)
 			xf_rail_adjust_position(xfc, appWindow);
 		xf_rail_return_window(appWindow, FALSE, FALSE);
+
+		/* Without this the previous window stays active and in front on the server, and gets the
+		 * keyboard and mouse input. */
+		WLog_Print(xfc->log, WLOG_DEBUG, "FocusIn 0x%08lx mode=%d detail=%d", event->window,
+		           event->mode, event->detail);
+		xf_rail_activate(xfc, event->window);
 	}
 
 	xf_keyboard_focus_in(xfc);
@@ -731,8 +725,7 @@ static BOOL xf_event_FocusOut(xfContext* xfc, const XFocusOutEvent* event, BOOL 
 		/* A pointer grab belongs to the previously focused RemoteApp window.
 		 * Keeping it would route clicks on local foreground windows back to it. */
 		xf_ungrab(xfc);
-		/* Same as in xf_event_FocusIn(): reporting the deactivation would close
-		 * a popup menu that has just been opened. */
+		/* The deactivation is not reported, see xf_rail_activate() */
 		return TRUE;
 	}
 
@@ -1022,6 +1015,8 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 		BOOL status = FALSE;
 		BOOL minimized = FALSE;
 		BOOL minimizedChanged = FALSE;
+		BOOL wasMinimized = FALSE;
+		BOOL restored = FALSE;
 		BOOL fullscreen = FALSE;
 		unsigned long nitems = 0;
 		unsigned long bytes = 0;
@@ -1034,6 +1029,7 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 
 			if (!appWindow)
 				goto fail;
+			wasMinimized = appWindow->minimized || (appWindow->rail_state == WINDOW_SHOW_MINIMIZED);
 		}
 
 		if (event->atom == xfc->NET_WM_STATE)
@@ -1171,12 +1167,17 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
 				}
 			}
+			restored = wasMinimized && !appWindow->minimized &&
+			           (appWindow->windowId == xfc->railWantedWindowId);
 		}
 		else if (minimizedChanged)
 			rc = gdi_send_suppress_output(xfc->common.context.gdi, minimized);
 
 	fail:
 		xf_rail_return_window(appWindow, FALSE, FALSE);
+		/* A minimized window is not activated, the focus can arrive before the restored state */
+		if (restored)
+			xf_rail_activate(xfc, event->window);
 	}
 
 	return rc;
@@ -1271,6 +1272,38 @@ static BOOL xf_event_suppress_events(xfContext* xfc, xfAppWindow* appWindow, con
 	}
 
 	return FALSE;
+}
+
+BOOL xf_event_hold(xfContext* xfc)
+{
+	BOOL hold = FALSE;
+	WINPR_ASSERT(xfc);
+
+	if (xfc->appActivate && xfc->remote_app)
+	{
+		XEvent event = WINPR_C_ARRAY_INIT;
+		XPeekEvent(xfc->display, &event);
+
+		/* The server passes a click to its own topmost window at this position. Ask once per
+		 * click, and not for the wheel (buttons 4 to 7). The first key asks if there was no
+		 * answer, but not the next one: it can belong to a menu that is open now. */
+		const BOOL click = (event.type == ButtonPress) &&
+		                   ((event.xbutton.button < Button4) || (event.xbutton.button > 7));
+		const BOOL key = (event.type == KeyPress) && xfc->railRequestOpen && !xfc->railInputSeen;
+		if ((click || key) && !xfc->railInputHeld)
+			xf_rail_activate(xfc, event.xany.window);
+
+		const BOOL button = (event.type == ButtonPress) || (event.type == ButtonRelease);
+		if (button || (event.type == KeyPress) || (event.type == KeyRelease))
+			hold = xf_rail_is_activating(xfc, button);
+		if ((event.type == ButtonPress) || (event.type == KeyPress))
+			xfc->railInputSeen = TRUE;
+	}
+
+	if (hold != xfc->railInputHeld)
+		WLog_Print(xfc->log, WLOG_DEBUG, "input %s", hold ? "waits" : "goes on");
+	xfc->railInputHeld = hold;
+	return hold;
 }
 
 BOOL xf_event_process(freerdp* instance, const XEvent* event)

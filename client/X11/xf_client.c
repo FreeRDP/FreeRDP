@@ -534,7 +534,7 @@ out:
 	return ret;
 }
 
-static BOOL xf_process_x_events(freerdp* instance)
+BOOL xf_process_x_events(freerdp* instance)
 {
 	BOOL status = TRUE;
 	int pending_status = 1;
@@ -543,7 +543,12 @@ static BOOL xf_process_x_events(freerdp* instance)
 	while (pending_status)
 	{
 		xf_lock_x11(xfc);
+		(void)xf_rail_is_activating(xfc, FALSE);
 		pending_status = XPending(xfc->display);
+
+		/* Input that has to wait stays in the queue, and so does all that follows */
+		if (pending_status && xf_event_hold(xfc))
+			pending_status = 0;
 
 		if (pending_status)
 		{
@@ -1499,7 +1504,9 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 	{
 		HANDLE handles[MAXIMUM_WAIT_OBJECTS] = WINPR_C_ARRAY_INIT;
 		DWORD nCount = 0;
-		handles[nCount++] = inputEvent;
+		/* While input waits in the queue of Xlib new events stay on the socket: do not spin */
+		if (!xfc->railInputHeld)
+			handles[nCount++] = inputEvent;
 
 		/*
 		 * win8 and server 2k12 seem to have some timing issue/race condition
@@ -1532,6 +1539,7 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
 			xf_floatbar_hide_and_show(xfc->window->floatbar);
 			timeout = xf_floatbar_get_wait_timeout(xfc->window->floatbar);
 		}
+		timeout = MIN(timeout, xf_rail_get_activation_timeout(xfc));
 
 		waitStatus = WaitForMultipleObjects(nCount, handles, FALSE, timeout);
 

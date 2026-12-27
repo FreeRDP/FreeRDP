@@ -32,6 +32,11 @@ void xf_event_action_script_free(xfContext* xfc);
 
 BOOL xf_event_process(freerdp* instance, const XEvent* event);
 
+/** @return \b TRUE if the next event is input that must stay in the queue for now, see
+ *  \b xf_rail_is_activating. Call only if there is an event. */
+WINPR_ATTR_NODISCARD
+BOOL xf_event_hold(xfContext* xfc);
+
 WINPR_ATTR_NODISCARD
 BOOL xf_event_update_screen(freerdp* instance);
 
