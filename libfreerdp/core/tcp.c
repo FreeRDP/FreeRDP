@@ -470,6 +470,7 @@ typedef struct
 	BIO* bufferedBio;
 	BOOL readBlocked;
 	BOOL writeBlocked;
+	BOOL corked;
 	BOOL replying;
 	size_t replyBytes; /* replies written since the xmit buffer was last empty */
 	RingBuffer xmitBuffer;
@@ -503,6 +504,9 @@ static int transport_bio_buffered_write(BIO* bio, const char* buf, int num)
 		WLog_ERR(TAG, "an error occurred when writing (num: %d)", num);
 		return -1;
 	}
+
+	if (ptr->corked)
+		return ret;
 
 	nchunks = ringbuffer_peek(&ptr->xmitBuffer, chunks, ringbuffer_used(&ptr->xmitBuffer));
 	next_bio = BIO_next(bio);
@@ -631,6 +635,11 @@ static long transport_bio_buffered_ctrl(BIO* bio, int cmd, long arg1, void* arg2
 
 		case BIO_C_WRITE_BLOCKED:
 			status = (int)ptr->writeBlocked;
+			break;
+
+		case BIO_C_SET_CORK:
+			ptr->corked = (arg1 != 0);
+			status = 1;
 			break;
 
 		case BIO_C_SET_REPLYING:

@@ -54,6 +54,7 @@
 #define BIO_C_WAIT_WRITE 1108
 #define BIO_C_SET_HANDLE 1109
 #define BIO_C_SET_REPLYING 1110
+#define BIO_C_SET_CORK 1111
 
 WINPR_ATTR_NODISCARD
 static inline long BIO_set_socket(BIO* b, SOCKET s, long c)
@@ -102,6 +103,11 @@ WINPR_ATTR_NODISCARD
 static inline long BIO_wait_write(BIO* b, long c)
 {
 	return BIO_ctrl(b, BIO_C_WAIT_WRITE, c, nullptr);
+}
+
+static inline long BIO_set_cork(BIO* b, long c)
+{
+	return BIO_ctrl(b, BIO_C_SET_CORK, c, nullptr);
 }
 
 /* Tell the buffered socket BIO that the writes that follow are replies to what is being read,

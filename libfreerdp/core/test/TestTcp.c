@@ -177,6 +177,46 @@ static size_t tcp_test_write(BIO* bio, size_t size, size_t count)
 	return count;
 }
 
+/* While corked nothing reaches the socket, the first write after uncorking sends everything. */
+static BOOL test_buffered_cork(void)
+{
+	BOOL rc = FALSE;
+	tcp_test_sink sink = WINPR_C_ARRAY_INIT;
+	BIO* bio = nullptr;
+	BIO_METHOD* method = BIO_meth_new(BIO_TYPE_START, "tcp-test-sink");
+
+	if (!method)
+		return FALSE;
+	BIO_meth_set_write(method, tcp_test_bio_write);
+	BIO_meth_set_ctrl(method, tcp_test_bio_ctrl);
+	BIO_meth_set_create(method, tcp_test_bio_create);
+
+	bio = tcp_test_buffered_bio(method, &sink);
+	if (!bio)
+		goto out;
+
+	(void)BIO_set_cork(bio, TRUE);
+	if ((tcp_test_write(bio, 1600, 8) != 8) || (sink.written != 0))
+	{
+		(void)fprintf(stderr, "a corked write was not held back\n");
+		goto out;
+	}
+
+	(void)BIO_set_cork(bio, FALSE);
+	if ((tcp_test_write(bio, 1600, 1) != 1) || (sink.written != 9ull * 1600ull))
+	{
+		(void)fprintf(stderr, "the corked writes were not sent after uncorking\n");
+		goto out;
+	}
+
+	rc = TRUE;
+
+out:
+	BIO_free_all(bio);
+	BIO_meth_free(method);
+	return rc;
+}
+
 /* The output nobody waits for, the replies written while reading (see BIO_set_replying), must
  * not pile up in the buffered socket BIO for a peer that does not read. */
 static BOOL test_buffered_reply_limit(void)
@@ -274,7 +314,8 @@ int TestTcp(int argc, char* argv[])
 		return -1;
 	}
 
-	const BOOL rc = test_target_address_zero_port() && test_buffered_reply_limit();
+	const BOOL rc =
+	    test_target_address_zero_port() && test_buffered_cork() && test_buffered_reply_limit();
 	(void)WSACleanup();
 	return rc ? 0 : -1;
 }
