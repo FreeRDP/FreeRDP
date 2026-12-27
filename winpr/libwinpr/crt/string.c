@@ -220,7 +220,9 @@ BOOL winpr_str_is_valid_url(const char* str)
 	if (!str)
 		return FALSE;
 	regex_t regex = WINPR_C_ARRAY_INIT;
-	const char pattern[] = "^([a-z]+://)?([a-zA-Z0-9.-]+)(:[0-9]+)?(/[a-zA-Z0-9./?=&%-]*)?$";
+	/* path and query may contain any character RFC 3986 allows there */
+	const char pattern[] = "^([a-z]+://)?([a-zA-Z0-9.-]+)(:[0-9]+)?"
+	                       "(/[a-zA-Z0-9._~!$&'()*+,;=:@%/?-]*)?$";
 
 	int ret = regcomp(&regex, pattern, REG_EXTENDED);
 	if (ret)
