@@ -19,10 +19,12 @@
  */
 #include <math.h>
 #include <errno.h>
+#include <string.h>
 
 #include <winpr/file.h>
 #include <winpr/json.h>
 #include <winpr/assert.h>
+#include <winpr/string.h>
 
 #if !defined(WITH_CJSON)
 #error "This file must only be compiled when cJSON is enabled"
@@ -36,6 +38,27 @@
 #endif
 #endif
 #endif
+
+static WINPR_TLS char lasterror[256] = WINPR_C_ARRAY_INIT;
+
+/* cJSON_GetErrorPtr() points into the parsed buffer, so copy the remaining text. */
+static cJSON* updateError(cJSON* json, const char* value, size_t length)
+{
+	lasterror[0] = '\0';
+	if (!json)
+	{
+		const char* error = cJSON_GetErrorPtr();
+		if (value && error && (error >= value) && (error <= value + length))
+		{
+			size_t len = length - (size_t)(error - value);
+			if (len >= sizeof(lasterror))
+				len = sizeof(lasterror) - 1;
+			memcpy(lasterror, error, len);
+			lasterror[len] = '\0';
+		}
+	}
+	return json;
+}
 
 #if defined(USE_CJSON_COMPAT)
 static double cJSON_GetNumberValue(const cJSON* prop)
@@ -60,18 +83,6 @@ static double cJSON_GetNumberValue(const cJSON* prop)
 #undef NAN
 #endif
 }
-
-static cJSON* cJSON_ParseWithLength(const char* value, size_t buffer_length)
-{
-	// Check for string '\0' termination.
-	const size_t slen = strnlen(value, buffer_length);
-	if (slen >= buffer_length)
-	{
-		if (value[buffer_length] != '\0')
-			return nullptr;
-	}
-	return cJSON_Parse(value);
-}
 #endif
 
 int WINPR_JSON_version(char* buffer, size_t len)
@@ -81,12 +92,26 @@ int WINPR_JSON_version(char* buffer, size_t len)
 
 WINPR_JSON* WINPR_JSON_Parse(const char* value)
 {
-	return cJSON_Parse(value);
+	return updateError(cJSON_Parse(value), value, value ? strlen(value) : 0);
 }
 
 WINPR_JSON* WINPR_JSON_ParseWithLength(const char* value, size_t buffer_length)
 {
-	return cJSON_ParseWithLength(value, buffer_length);
+#if defined(USE_CJSON_COMPAT)
+	if (!value)
+		return nullptr;
+
+	/* cJSON_Parse requires a '\0' terminated string */
+	const size_t slen = strnlen(value, buffer_length);
+	char* copy = strndup(value, slen);
+	if (!copy)
+		return nullptr;
+	cJSON* json = updateError(cJSON_Parse(copy), copy, slen);
+	free(copy);
+	return json;
+#else
+	return updateError(cJSON_ParseWithLength(value, buffer_length), value, buffer_length);
+#endif
 }
 
 void WINPR_JSON_Delete(WINPR_JSON* item)
@@ -125,7 +150,7 @@ BOOL WINPR_JSON_HasObjectItem(const WINPR_JSON* object, const char* string)
 
 const char* WINPR_JSON_GetErrorPtr(void)
 {
-	return cJSON_GetErrorPtr();
+	return lasterror;
 }
 
 const char* WINPR_JSON_GetStringValue(WINPR_JSON* item)
