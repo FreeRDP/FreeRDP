@@ -469,6 +469,152 @@ static void rfx_dwt_2d_encode_sse2(INT16* WINPR_RESTRICT buffer, INT16* WINPR_RE
 	rfx_dwt_2d_encode_block_sse2(buffer + 3072, dwt_buffer, 16);
 	rfx_dwt_2d_encode_block_sse2(buffer + 3840, dwt_buffer, 8);
 }
+
+/* (a + b) / 2 as C divides, towards zero, without leaving 16 bits */
+static inline __m128i __attribute__((ATTRIBUTES)) mm_half_sum_epi16(__m128i a, __m128i b)
+{
+	const __m128i diff = _mm_xor_si128(a, b);
+	const __m128i down = _mm_add_epi16(_mm_and_si128(a, b), _mm_srai_epi16(diff, 1));
+	/* rounded down so far: one more for a negative odd sum */
+	return _mm_add_epi16(down, _mm_and_si128(diff, _mm_srli_epi16(down, 15)));
+}
+
+/* The even samples: low - (high before + high after) / 2, kept within 16 bits */
+static inline __m128i __attribute__((ATTRIBUTES)) mm_idwt_even_epi16(__m128i low, __m128i before,
+                                                                     __m128i after)
+{
+	return _mm_subs_epi16(low, mm_half_sum_epi16(before, after));
+}
+
+/* The odd samples: (even before + even after) / 2 + 2 * high, kept within 16 bits. Both
+ * additions move the same way, so the result is that of one addition that is clamped. */
+static inline __m128i __attribute__((ATTRIBUTES)) mm_idwt_odd_epi16(__m128i high, __m128i before,
+                                                                    __m128i after)
+{
+	return _mm_adds_epi16(_mm_adds_epi16(mm_half_sum_epi16(before, after), high), high);
+}
+
+/* The bands of the extrapolated transform: 33 low and 31 high samples at level 1, 17 and 16 at
+ * level 2, 9 and 8 at level 3. At level 1, the high sample after the last counts as 0, and the last
+ * low sample is taken as an even one, used for the odd one before it and not stored itself. */
+static inline void __attribute__((ATTRIBUTES))
+rfx_idwt_extrapolate_horiz_sse2(const INT16* WINPR_RESTRICT low, const INT16* WINPR_RESTRICT high,
+                                INT16* WINPR_RESTRICT dst, size_t nlow, size_t nhigh, size_t rows)
+{
+	const size_t vectors = (nhigh + 7) / 8;
+	const BOOL level1 = nlow > nhigh + 1;
+
+	for (size_t y = 0; y < rows; y++)
+	{
+		/* what follows the vectors: a low sample as it is, or the last even sample */
+		const INT16 last = high[nhigh - 1];
+		const __m128i end =
+		    level1 ? _mm_cvtsi32_si128(low[nlow - 1])
+		           : _mm_subs_epi16(_mm_cvtsi32_si128(low[nlow - 1]), _mm_cvtsi32_si128(last));
+
+		__m128i after = _mm_loadu_si128((const __m128i*)high);
+		__m128i before = _mm_insert_epi16(_mm_slli_si128(after, 2), high[0], 0);
+		__m128i even = mm_idwt_even_epi16(_mm_loadu_si128((const __m128i*)low), before, after);
+
+		for (size_t v = 0; v < vectors; v++)
+		{
+			const __m128i hi = after;
+			__m128i next = end;
+			if (v + 1 < vectors)
+			{
+				const size_t x = 8 * (v + 1);
+				before = _mm_loadu_si128((const __m128i*)&high[x - 1]);
+				/* 31 high samples: the last vector ends with the 0 after them */
+				after = (level1 && (v + 2 == vectors)) ? _mm_srli_si128(before, 2)
+				                                       : _mm_loadu_si128((const __m128i*)&high[x]);
+				next = mm_idwt_even_epi16(_mm_loadu_si128((const __m128i*)&low[x]), before, after);
+			}
+			const __m128i following =
+			    _mm_or_si128(_mm_srli_si128(even, 2), _mm_slli_si128(next, 14));
+			const __m128i odd = mm_idwt_odd_epi16(hi, even, following);
+			_mm_storeu_si128((__m128i*)&dst[16 * v], _mm_unpacklo_epi16(even, odd));
+			_mm_storeu_si128((__m128i*)&dst[16 * v + 8], _mm_unpackhi_epi16(even, odd));
+			even = next;
+		}
+		if (!level1)
+			dst[2 * nhigh] = (INT16)_mm_cvtsi128_si32(end);
+
+		low += nlow;
+		high += nhigh;
+		dst += nlow + nhigh;
+	}
+}
+
+static inline void __attribute__((ATTRIBUTES))
+rfx_idwt_extrapolate_vert_sse2(const INT16* WINPR_RESTRICT low, const INT16* WINPR_RESTRICT high,
+                               INT16* WINPR_RESTRICT dst, size_t nlow, size_t nhigh)
+{
+	const size_t width = nlow + nhigh;
+
+	for (size_t n = 0; n < nlow; n++)
+	{
+		const INT16* lo = &low[n * width];
+		const INT16* before = &high[(n > 0 ? n - 1 : 0) * width];
+		const INT16* after = (n < nhigh) ? &high[n * width] : before;
+		INT16* even = &dst[2 * n * width];
+		/* level 1: the high row after the last is 0, and the last low row an even row that is
+		 * only used for the odd row before it */
+		const BOOL ends = (n == nhigh) && (nlow > nhigh + 1);
+		const BOOL beyond = n > nhigh;
+
+		for (size_t i = 0; i < width; i += 8)
+		{
+			/* the last vector may overlap the one before: it computes the same samples again */
+			const size_t x = (i + 8 > width) ? width - 8 : i;
+			const __m128i l = _mm_loadu_si128((const __m128i*)&lo[x]);
+			__m128i e = l;
+			if (!beyond)
+			{
+				const __m128i b = _mm_loadu_si128((const __m128i*)&before[x]);
+				const __m128i a =
+				    ends ? _mm_setzero_si128() : _mm_loadu_si128((const __m128i*)&after[x]);
+				e = mm_idwt_even_epi16(l, b, a);
+				_mm_storeu_si128((__m128i*)&even[x], e);
+			}
+			if (n > 0)
+			{
+				const __m128i p = _mm_loadu_si128((const __m128i*)&dst[(2 * n - 2) * width + x]);
+				const __m128i hi =
+				    beyond ? _mm_setzero_si128() : _mm_loadu_si128((const __m128i*)&before[x]);
+				_mm_storeu_si128((__m128i*)&dst[(2 * n - 1) * width + x],
+				                 mm_idwt_odd_epi16(hi, p, e));
+			}
+		}
+	}
+}
+
+static inline void __attribute__((ATTRIBUTES))
+rfx_dwt_2d_extrapolate_decode_block_sse2(INT16* WINPR_RESTRICT buffer, INT16* WINPR_RESTRICT temp,
+                                         size_t nlow, size_t nhigh)
+{
+	const INT16* hl = buffer;
+	const INT16* lh = hl + nhigh * nlow;
+	const INT16* hh = lh + nlow * nhigh;
+	const INT16* ll = hh + nhigh * nhigh;
+	INT16* l = temp;
+	INT16* h = temp + nlow * (nlow + nhigh);
+
+	rfx_idwt_extrapolate_horiz_sse2(ll, hl, l, nlow, nhigh, nlow);
+	rfx_idwt_extrapolate_horiz_sse2(lh, hh, h, nlow, nhigh, nhigh);
+	rfx_idwt_extrapolate_vert_sse2(l, h, buffer, nlow, nhigh);
+}
+
+/* rfx_dwt_2d_extrapolate_decode, 8 samples at a time, with the same result to the bit */
+static void rfx_dwt_2d_extrapolate_decode_sse2(INT16* WINPR_RESTRICT buffer,
+                                               INT16* WINPR_RESTRICT temp)
+{
+	WINPR_ASSERT(buffer);
+	WINPR_ASSERT(temp);
+
+	rfx_dwt_2d_extrapolate_decode_block_sse2(&buffer[3807], temp, 9, 8);
+	rfx_dwt_2d_extrapolate_decode_block_sse2(&buffer[3007], temp, 17, 16);
+	rfx_dwt_2d_extrapolate_decode_block_sse2(&buffer[0], temp, 33, 31);
+}
 #endif
 
 void rfx_init_sse2_int(RFX_CONTEXT* WINPR_RESTRICT context)
@@ -483,6 +629,7 @@ void rfx_init_sse2_int(RFX_CONTEXT* WINPR_RESTRICT context)
 	context->quantization_encode = rfx_quantization_encode_sse2;
 	context->dwt_2d_decode = rfx_dwt_2d_decode_sse2;
 	context->dwt_2d_encode = rfx_dwt_2d_encode_sse2;
+	context->dwt_2d_extrapolate_decode = rfx_dwt_2d_extrapolate_decode_sse2;
 #else
 	WINPR_UNUSED(context);
 	WLog_VRB(PRIM_TAG, "undefined WITH_SIMD or SSE2 intrinsics not available");
