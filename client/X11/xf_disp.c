@@ -390,7 +390,6 @@ UINT xf_disp_sendLayout(xfDispContext* xfDisp, DispClientContext* disp, const rd
                         UINT32 nmonitors)
 {
 	UINT ret = CHANNEL_RC_OK;
-	rdpSettings* settings = nullptr;
 	DISPLAY_CONTROL_MONITOR_LAYOUT* layouts = nullptr;
 
 	WINPR_ASSERT(disp);
@@ -400,9 +399,6 @@ UINT xf_disp_sendLayout(xfDispContext* xfDisp, DispClientContext* disp, const rd
 	/* not taken from disp->custom, xf_disp_uninit resets that when the channel is closed */
 	WINPR_ASSERT(xfDisp);
 	WINPR_ASSERT(xfDisp->xfc);
-
-	settings = xfDisp->xfc->common.context.settings;
-	WINPR_ASSERT(settings);
 
 	layouts = calloc(nmonitors, sizeof(DISPLAY_CONTROL_MONITOR_LAYOUT));
 
@@ -450,10 +446,8 @@ UINT xf_disp_sendLayout(xfDispContext* xfDisp, DispClientContext* disp, const rd
 				break;
 		}
 
-		layout->DesktopScaleFactor =
-		    freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor);
-		layout->DeviceScaleFactor =
-		    freerdp_settings_get_uint32(settings, FreeRDP_DeviceScaleFactor);
+		layout->DesktopScaleFactor = monitor->attributes.desktopScaleFactor;
+		layout->DeviceScaleFactor = monitor->attributes.deviceScaleFactor;
 	}
 
 	ret = IFCALLRESULT(CHANNEL_RC_OK, disp->SendMonitorLayout, disp, nmonitors, layouts);
