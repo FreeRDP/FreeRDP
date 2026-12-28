@@ -1,3 +1,94 @@
+# 2026-12-28 Version 3.35.1
+
+Major bugfix release
+
+## CVE
+
+* https://github.com/FreeRDP/FreeRDP/security/advisories/GHSA-j42h-58pj-5pfj
+
+## What's Changed
+* [winpr,wlog] /log-level and /log-filters reach loggers made (#14646)
+* [channels,cmake] fix Windows optional channel builds (#14648)
+* [client,x11] clipboard: announce local PNG images as "PNG" (#14649)
+* [codec,dsp] add support for faac 3.x (#14657)
+* [client,sdl] no draw from a GDI freed (#14659)
+* Antropic (#14661)
+* [client,sdl] rail: Wayland window placement and fullscreen fixes (#14666)
+* [client,sdl] rail: keep the size a tiling compositor gives a new window (#14665)
+* [utils,signal] a termination signal before a cleanup handler is not lost (#14670)
+* [server,shadow] slow the capture only for a client that is behind (#14675)
+* [codec,hevc] HEVC 4:4:4 encoding: every pixel its own chroma (#14678)
+* [client,sdl] a display probe keeps the events that are not its own (#14669)
+* [core,capabilities] a server keeps its own system in its caps (#14668)
+* [cmake] /buildconfig lists the channels too (CHANNEL_*) (#14688)
+* Antropic (#14667)
+* [utils,smartcard] enforce exact simple NDR length when min is 0 (#14694)
+* [server,shadow] X11: start without a cursor image (#14682)
+* [server,shadow] say when the certificate cannot be made (#14681)
+* [client,sdl] draw all pending updates with one update event (#14664)
+* [utils,http] verify the server certificate's host name (#14660)
+* [core,aad] use the Entra device id from the RDSAAD server certificate (#14651)
+* [client,sdl] a cursor that SDL refuses does not end the session (#14663)
+* Warnings (#14692)
+* Android: replace TEMP SharedPreferences with in-memory bookmark storage (#14695)
+* [client,sdl] exit silently on server shutdown/reboot and fix connection dialog layout (#14696)
+* [client,sdl] map pointer input with the screen position of popups (#14684)
+* [warnings] fix mac ci warnings (#14700)
+* [client,sdl] rail: no drag snap to maximized for windows without a sizing border (#14691)
+* [core,gateway] fix OUT_R1/A2 PDU parsing (#14698)
+* [client,aad-helper] xdg-aad-helper: let FREERDP_AAD_BROWSER pick the browser (#14699)
+* [ci,windows] fix warnings (#14701)
+* [core] the connection prepares only the codecs of legacy GDI (#14687)
+* [ci,warnings] fix another batch of warnings (#14702)
+* Ci warn fix (#14716)
+* Sse fixes (#14719)
+* [codec,h264] libavcodec without an encoder is no error (#14703)
+* [codec,h264] Media Foundation: a missing HEVC decoder is no error (#14704)
+* [client,sdl] a restored window shows its picture at once (#14708)
+* [winpr,sspi] fix kerberos realm lookup (#14723)
+* [codec,ffmpeg] use a hardware decoder only when FFmpeg sets its frames up (#14706)
+* [client,sdl] telling the server to stop or resume the screen never ends the session (#14709)
+* [codec,h264] Media Foundation: leave HEVC 4:4:4 to the next subsystem (#14705)
+* [codec,xcrush] fix off (#14722)
+* [codec,av1,av2] tell rate control the real time between frames (#14679)
+* [codec,nsc] log the missing NEON code at verbose level (#14715)
+* [client,sdl] rail: report moves and resizes at the server's end order (#14690)
+* [codec,h264] OpenH264: rate control at the real rate of its calls (#14677)
+* [client,sdl] say why no display could be measured (#14710)
+* [client,sdl] log the layout sent to the server (#14714)
+* [core,client] send every queued channel message per wake, not one (#14674)
+* [client, ios] audio support and several usability enhancements (#14717)
+* [server,shadow] a malformed /bind-address stops the start-up (#14672)
+* [channels,serial] Fix check for invalid data (#14725)
+* [server,shadow,mutter] libei: the pointer Mutter gave last, its regions logged (#14727)
+* [core,connection] reconnect over TCP after the UDP tunnel ended the connection (#14729)
+* [server,shadow] tell a client which update rounds it missed (#14728)
+* [server,shadow,mutter] read no further than a buffer's picture (#14726)
+* [codec,h264] Media Foundation: load Windows' own mfplat.dll only (#14734)
+* [client,sdl] measure the display when the probe window does not settle (#14733)
+* [codec,h264] fix missing include (#14736)
+* [server,shadow] give the client thread an 8 MiB stack (#14731)
+* [server,shadow] mutter: a GNOME that cannot lock is said once, not warned on every login (#14732)
+* [server,shadow] compare X11 frames a word at a time, not a colour read per pixel (#14673)
+* [channels,rdpsnd,winmm] drop sound that piles up beyond the latency (#14730)
+* [codec,clear] update glyph cache entry count and stride on reuse (#14737)
+* [channels,rdpgfx] require both AVC420 and AVC444 support in caps10Flags (#14738)
+* [gdi,gfx] ask for a hardware decoder without SoftwareGdi, not with it (#14740)
+* [winpr,utils] decode the JPEG in a DIB again (#14741)
+* [client,windows] a RemoteApp window may lie partly off the desktop (#14742)
+* [server,shadow] mutter: fix unused result warning (#14743)
+* [ci,freebsd] drop openssl 3.6 build (#14746)
+* [codec,h264] AVC444 works again after a reset to the same size (#14745)
+
+## New Contributors
+* @MarvinParanoid made their first contribution in #14649
+* @ulinkcode made their first contribution in #14694
+* @rburckner made their first contribution in #14660
+* @luciangutu made their first contribution in #14651
+* @qualvey made their first contribution in #14696
+
+**Full Changelog**: https://github.com/FreeRDP/FreeRDP/compare/3.35.0...3.35.1
+
 # 2026-12-18 Version 3.35.0
 
 Major feature and bugfix release
