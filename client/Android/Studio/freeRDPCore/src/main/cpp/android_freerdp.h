@@ -15,6 +15,7 @@
 
 #include <winpr/crt.h>
 #include <winpr/clipboard.h>
+#include <winpr/interlocked.h>
 
 #include <freerdp/freerdp.h>
 #include <freerdp/client/cliprdr.h>
@@ -48,6 +49,7 @@ typedef struct
 	DispClientContext* disp;
 	RailClientContext* rail;
 	BOOL railExecSent;
+	LONG rdpei_ready;
 
 	HANDLE foregroundEvent;
 } androidContext;

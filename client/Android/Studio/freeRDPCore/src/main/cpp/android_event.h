@@ -22,6 +22,7 @@
 #define EVENT_TYPE_KEY_UNICODE 4
 #define EVENT_TYPE_CLIPBOARD 5
 #define EVENT_TYPE_KEY_AS_UNICODE 6
+#define EVENT_TYPE_TOUCH 7
 
 typedef struct
 {
@@ -71,6 +72,17 @@ typedef struct
 	ANDROID_EVENT** events;
 } ANDROID_EVENT_QUEUE;
 
+/* Native (RDPEI / MS-RDPINPUT) touch contact event. */
+typedef struct
+{
+	int type;
+	UINT32 flags;    /* FREERDP_TOUCH_* */
+	INT32 contactId; /* finger id, stable for the lifetime of the contact */
+	UINT32 pressure; /* only used if FREERDP_TOUCH_HAS_PRESSURE is set */
+	INT32 x;
+	INT32 y;
+} ANDROID_EVENT_TOUCH;
+
 FREERDP_LOCAL BOOL android_push_event(freerdp* inst, ANDROID_EVENT* event);
 
 FREERDP_LOCAL HANDLE android_get_handle(freerdp* inst);
@@ -83,6 +95,8 @@ android_event_key_as_unicode_new(UINT16 flags, UINT32 scancode, const WCHAR* wst
                                  UINT32 modmask);
 FREERDP_LOCAL ANDROID_EVENT_CURSOR* android_event_cursor_new(UINT16 flags, UINT16 x, UINT16 y);
 FREERDP_LOCAL ANDROID_EVENT* android_event_disconnect_new(void);
+FREERDP_LOCAL ANDROID_EVENT_TOUCH* android_event_touch_new(UINT32 flags, INT32 contactId,
+                                                           UINT32 pressure, INT32 x, INT32 y);
 FREERDP_LOCAL ANDROID_EVENT_CLIPBOARD*
 android_event_clipboard_new(const void* data, size_t data_length, const char* mimeType,
                             const char* html, size_t html_length);
