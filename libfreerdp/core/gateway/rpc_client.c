@@ -1340,7 +1340,8 @@ static BOOL rpc_client_resolve_gateway(rdpSettings* settings, char** host, UINT1
 		const char* proxyUsername = freerdp_settings_get_string(settings, FreeRDP_GatewayUsername);
 		const char* proxyPassword = freerdp_settings_get_string(settings, FreeRDP_GatewayPassword);
 		*port = (UINT16)freerdp_settings_get_uint32(settings, FreeRDP_GatewayPort);
-		*isProxy = proxy_prepare(settings, &peerHostname, port, &proxyUsername, &proxyPassword);
+		if (!proxy_prepare(settings, isProxy, &peerHostname, port, &proxyUsername, &proxyPassword))
+			return FALSE;
 		result = freerdp_tcp_resolve_host(peerHostname, *port, 0);
 
 		if (!result)
