@@ -5,6 +5,13 @@ if(XVFB_RUN_EXECUTABLE AND WITH_XRANDR AND X11_Xrandr_FOUND)
   add_test(NAME TestX11Monitor COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 3120x1920x24 -nolisten tcp"
                                        $<TARGET_FILE:TestX11Monitor>
   )
+
+  add_executable(TestX11Disp TestX11Disp.c)
+  target_link_libraries(TestX11Disp PRIVATE xfreerdp-client ${X11_Xrandr_LIB})
+  add_test(NAME TestX11Disp COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 3120x1920x24 -nolisten tcp"
+                                    $<TARGET_FILE:TestX11Disp>
+  )
+  set_tests_properties(TestX11Disp PROPERTIES TIMEOUT 30)
 endif()
 
 add_executable(TestX11RailSizeHints TestX11RailSizeHints.c)
