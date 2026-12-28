@@ -746,7 +746,10 @@ static BOOL wst_parse_url(rdpWst* wst, const char* url)
 	wst->gwpath = nullptr;
 
 	if (!winpr_str_is_valid_url(url))
+	{
+		WLog_Print(wst->log, WLOG_ERROR, "Websocket URL is invalid.");
 		return FALSE;
+	}
 
 	if (strncmp("wss://", url, 6) != 0)
 	{
