@@ -1727,6 +1727,17 @@ int transport_check_fds(rdpTransport* transport)
 	return recv_status;
 }
 
+void transport_set_cork(rdpTransport* transport, BOOL cork)
+{
+	WINPR_ASSERT(transport);
+
+	EnterCriticalSection(&(transport->WriteLock));
+	/* a BIO chain without the buffered socket ignores this */
+	if (transport->frontBio)
+		(void)BIO_set_cork(transport->frontBio, cork ? 1 : 0);
+	LeaveCriticalSection(&(transport->WriteLock));
+}
+
 BOOL transport_set_blocking_mode(rdpTransport* transport, BOOL blocking)
 {
 	WINPR_ASSERT(transport);
@@ -2411,6 +2422,7 @@ static long transport_layer_bio_ctrl(BIO* bio, int cmd, long arg1, void* arg2)
 
 		case BIO_CTRL_PUSH:
 		case BIO_CTRL_POP:
+		case BIO_C_SET_CORK:
 			status = 0;
 			break;
 

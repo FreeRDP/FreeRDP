@@ -201,6 +201,9 @@ FREERDP_LOCAL BOOL transport_is_write_blocked(rdpTransport* transport);
 
 FREERDP_LOCAL int transport_drain_output_buffer(rdpTransport* transport);
 
+/* While corked, writes collect in the socket buffer. The first write after uncorking sends them. */
+FREERDP_LOCAL void transport_set_cork(rdpTransport* transport, BOOL cork);
+
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL transport_io_callback_set_event(rdpTransport* transport, BOOL set);
 

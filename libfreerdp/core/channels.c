@@ -84,6 +84,12 @@ BOOL freerdp_channel_send(rdpRdp* rdp, UINT16 channelId, const BYTE* data, size_
 
 	const UINT32 VCChunkSize = freerdp_settings_get_uint32(rdp->settings, FreeRDP_VCChunkSize);
 	const BOOL ServerMode = freerdp_settings_get_bool(rdp->settings, FreeRDP_ServerMode);
+
+	/* hold all chunks but the last in the socket buffer, so the message leaves in one write */
+	const BOOL cork = (size > VCChunkSize);
+	if (cork)
+		transport_set_cork(rdp->transport, TRUE);
+
 	while (left > 0)
 	{
 		if (left > VCChunkSize)
@@ -94,6 +100,8 @@ BOOL freerdp_channel_send(rdpRdp* rdp, UINT16 channelId, const BYTE* data, size_
 		{
 			chunkSize = left;
 			flags |= CHANNEL_FLAG_LAST;
+			if (cork)
+				transport_set_cork(rdp->transport, FALSE);
 		}
 
 		if (!ServerMode && (channel->options & CHANNEL_OPTION_SHOW_PROTOCOL))
@@ -102,7 +110,11 @@ BOOL freerdp_channel_send(rdpRdp* rdp, UINT16 channelId, const BYTE* data, size_
 		}
 
 		if (!freerdp_channel_send_packet(rdp, channelId, size, flags, data, chunkSize))
+		{
+			if (cork)
+				transport_set_cork(rdp->transport, FALSE);
 			return FALSE;
+		}
 
 		data += chunkSize;
 		left -= chunkSize;
