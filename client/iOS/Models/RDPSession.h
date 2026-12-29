@@ -10,8 +10,10 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <CoreVideo/CoreVideo.h>
 
 #include <freerdp/freerdp.h>
+#include <freerdp/codec/region.h>
 
 // forward declaration
 @class RDPSession;
@@ -22,6 +24,17 @@
 // notification handler for session disconnect
 extern NSString *TSXSessionDidDisconnectNotification;
 extern NSString *TSXSessionDidFailToConnectNotification;
+
+// parts of a decoded picture that the bitmap context does not have
+typedef struct
+{
+	CVPixelBufferRef buffer; // nullptr if there is nothing to draw
+	CGPoint origin;          // of the picture on the desktop
+	RECTANGLE_16 *rects;     // relative to the picture
+	UINT32 count;
+} RDPSessionPicture;
+
+void RDPSessionPictureRelease(RDPSessionPicture *picture);
 
 // protocol for session notifications
 @protocol RDPSessionDelegate <NSObject>
@@ -37,6 +50,7 @@ extern NSString *TSXSessionDidFailToConnectNotification;
 - (void)sessionBitmapContextWillChange:(RDPSession *)session;
 - (void)sessionBitmapContextDidChange:(RDPSession *)session;
 - (void)session:(RDPSession *)session needsRedrawInRect:(CGRect)rect;
+- (void)sessionNeedsPictureRedraw:(RDPSession *)session;
 - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor;
 - (void)session:(RDPSession *)session didMoveRemoteCursor:(CGPoint)position;
 - (void)sessionDidHideRemoteCursor:(RDPSession *)session;
@@ -72,6 +86,13 @@ extern NSString *TSXSessionDidFailToConnectNotification;
 
 	// flag that specifies whether the RDP toolbar is visible
 	BOOL _toolbar_visible;
+
+	// the last decoded picture, set on the connection thread and drawn on the main thread
+	NSLock *_picture_lock;
+	CVPixelBufferRef _picture;
+	CGPoint _picture_origin;
+	REGION16 _picture_region; // where the picture replaces the bitmap context
+	REGION16 _undrawn_region; // the part of it that the view has not drawn yet
 }
 
 @property(readonly) ConnectionParams *params;
@@ -80,6 +101,9 @@ extern NSString *TSXSessionDidFailToConnectNotification;
 @property(assign) BOOL toolbarVisible;
 @property(readonly) CGContextRef bitmapContext;
 @property(readonly) NSCondition *uiRequestCompleted;
+
+// whether the view can draw decoded pictures, otherwise they go to the bitmap context
+@property(assign) BOOL viewDrawsPictures;
 
 // initialize a new session with the given bookmark
 - (id)initWithBookmark:(ComputerBookmark *)bookmark;
@@ -112,6 +136,19 @@ extern NSString *TSXSessionDidFailToConnectNotification;
 
 // session needs a refresh of its view
 - (void)setNeedsDisplayInRectAsValue:(NSValue *)rect_value;
+
+// draw a decoded picture instead of the bitmap context, returns NO if that is not possible
+- (BOOL)showPicture:(CVPixelBufferRef)picture
+             origin:(CGPoint)origin
+              rects:(const RECTANGLE_16 *)rects
+              count:(UINT32)count;
+
+// the bitmap context has all the content again
+- (void)clearPicture;
+
+// get what the picture replaces in a part of the desktop, and with undrawn also all that was not
+// returned that way before; the caller releases the result
+- (RDPSessionPicture)copyPictureInRect:(CGRect)rect undrawn:(BOOL)undrawn;
 
 // handle cursor updated event
 - (void)setRemoteCursor:(RDPCursor *)cursor;

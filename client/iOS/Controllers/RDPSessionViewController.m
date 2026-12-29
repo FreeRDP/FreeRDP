@@ -604,6 +604,12 @@
 	[_session_view setNeedsDisplayInRemoteRect:rect];
 }
 
+- (void)sessionNeedsPictureRedraw:(RDPSession *)session
+{
+	(void)session;
+	[_session_view setNeedsDisplayForPicture];
+}
+
 - (void)session:(RDPSession *)session didSetRemoteCursor:(RDPCursor *)cursor
 {
 	(void)session;

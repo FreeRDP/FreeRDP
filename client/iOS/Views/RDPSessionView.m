@@ -15,6 +15,7 @@
 #include <winpr/wtypes.h>
 #include <freerdp/locale/keyboard.h>
 
+#import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -34,11 +35,15 @@
 	id<MTLDevice> _metalDevice;
 	id<MTLCommandQueue> _commandQueue;
 	id<MTLRenderPipelineState> _pipelineState;
+	id<MTLRenderPipelineState> _picturePipelineState;
+	CVMetalTextureCacheRef _pictureTextureCache;
+	id<MTLCommandBuffer> _lastCommandBuffer;
 	id<MTLTexture> _desktopTexture;
 	CADisplayLink *_displayLink;
 	RDPSessionDisplayLinkTarget *_displayLinkTarget;
 	CGRect _pendingDirtyRect;
 	BOOL _hasPendingDirtyRect;
+	BOOL _hasPendingPicture;
 	CGSize _drawableSize;
 	UIImageView *_cursorImageView;
 	CGPoint _cursorPosition;
@@ -51,6 +56,8 @@
 - (void)configureMetal;
 - (void)configureDesktopTexture;
 - (void)scheduleRender;
+- (BOOL)encodePicture:(const RDPSessionPicture *)picture
+        commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
 - (void)renderDisplayLink:(CADisplayLink *)displayLink;
 @end
 
@@ -86,6 +93,7 @@
 - (void)setSession:(RDPSession *)session
 {
 	_session = session;
+	[_session setViewDrawsPictures:(_picturePipelineState != nil)];
 	[self configureDesktopTexture];
 	[self setNeedsDisplayInRemoteRect:[self bounds]];
 }
@@ -102,6 +110,7 @@
 	_session = nil;
 	_pendingDirtyRect = CGRectNull;
 	_hasPendingDirtyRect = NO;
+	_hasPendingPicture = NO;
 	_drawableSize = CGSizeZero;
 	_cursorPosition = CGPointZero;
 	_cursorHotspot = CGPointZero;
@@ -195,6 +204,29 @@
 	     "  constexpr sampler textureSampler(address::clamp_to_edge, filter::linear);\n"
 	     "  float4 color = desktop.sample(textureSampler, in.texCoord);\n"
 	     "  return float4(color.rgb, 1.0);\n"
+	     "}\n"
+	     // Parts of a 4:2:0 picture at 1:1 on the desktop texture, converted like FreeRDP does it:
+	     // BT.709, full range, one chroma sample for 2x2 pixels.
+	     // target: the origin of the picture on the desktop, the size of the desktop
+	     "vertex float4 pictureVertex(uint vertexID [[vertex_id]], "
+	     "uint instanceID [[instance_id]], constant ushort4 *rects [[buffer(0)]], "
+	     "constant float4 &target [[buffer(1)]]) {\n"
+	     "  float4 rect = float4(rects[instanceID]);\n"
+	     "  float2 corner = float2((vertexID & 2) ? rect.z : rect.x, "
+	     "(vertexID & 1) ? rect.w : rect.y);\n"
+	     "  float2 position = (target.xy + corner) / target.zw * 2.0 - 1.0;\n"
+	     "  return float4(position.x, -position.y, 0.0, 1.0);\n"
+	     "}\n"
+	     "fragment float4 pictureFragment(float4 position [[position]], "
+	     "constant float4 &target [[buffer(1)]], "
+	     "texture2d<float, access::read> luma [[texture(0)]], "
+	     "texture2d<float, access::read> chroma [[texture(1)]]) {\n"
+	     "  uint2 pixel = uint2(position.xy - target.xy);\n"
+	     "  float y = luma.read(pixel).r;\n"
+	     "  float2 uv = chroma.read(pixel / 2).rg - 128.0 / 255.0;\n"
+	     "  float3 color = float3(y + 1.5748 * uv.y, y - 0.1873 * uv.x - 0.4681 * uv.y, "
+	     "y + 1.8556 * uv.x);\n"
+	     "  return float4(saturate(color), 1.0);\n"
 	     "}\n";
 
 	NSError *error = nil;
@@ -217,13 +249,28 @@
 	_pipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
 	[vertexFunction release];
 	[fragmentFunction release];
-	[library release];
 
 	if (!_pipelineState)
 	{
 		NSLog(@"Failed to create iFreeRDP Metal pipeline: %@", error);
+		[library release];
 		return;
 	}
+
+	// Without this one the session converts the pictures itself.
+	vertexFunction = [library newFunctionWithName:@"pictureVertex"];
+	fragmentFunction = [library newFunctionWithName:@"pictureFragment"];
+	[descriptor setVertexFunction:vertexFunction];
+	[descriptor setFragmentFunction:fragmentFunction];
+	if (CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, _metalDevice, nullptr,
+	                              &_pictureTextureCache) == kCVReturnSuccess)
+		_picturePipelineState = [_metalDevice newRenderPipelineStateWithDescriptor:descriptor
+		                                                                     error:&error];
+	if (!_picturePipelineState)
+		NSLog(@"Failed to create iFreeRDP Metal picture pipeline: %@", error);
+	[vertexFunction release];
+	[fragmentFunction release];
+	[library release];
 
 	_displayLinkTarget = [[RDPSessionDisplayLinkTarget alloc] initWithView:self];
 	_displayLink = [[CADisplayLink displayLinkWithTarget:_displayLinkTarget
@@ -252,7 +299,7 @@
 	                                                       width:width
 	                                                      height:height
 	                                                   mipmapped:NO];
-	[descriptor setUsage:MTLTextureUsageShaderRead];
+	[descriptor setUsage:MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget];
 	[descriptor setStorageMode:MTLStorageModeShared];
 	_desktopTexture = [_metalDevice newTextureWithDescriptor:descriptor];
 }
@@ -260,6 +307,7 @@
 - (void)prepareForBitmapContextChange
 {
 	[_displayLink setPaused:YES];
+	_hasPendingPicture = NO;
 	_hasPendingDirtyRect = NO;
 	_pendingDirtyRect = CGRectNull;
 	[_desktopTexture release];
@@ -281,9 +329,18 @@
 	[self scheduleRender];
 }
 
+- (void)setNeedsDisplayForPicture
+{
+	if (!_desktopTexture)
+		return;
+
+	_hasPendingPicture = YES;
+	[self scheduleRender];
+}
+
 - (void)scheduleRender
 {
-	if ([self window] && _displayLink && _hasPendingDirtyRect)
+	if ([self window] && _displayLink && (_hasPendingDirtyRect || _hasPendingPicture))
 		[_displayLink setPaused:NO];
 }
 
@@ -317,14 +374,83 @@
 		                                             [_desktopTexture height])];
 }
 
+// Draw parts of a decoded picture to the desktop texture, straight from the decoder's memory.
+- (BOOL)encodePicture:(const RDPSessionPicture *)picture
+        commandBuffer:(id<MTLCommandBuffer>)commandBuffer
+{
+	const MTLPixelFormat formats[2] = { MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm };
+	CVMetalTextureRef planes[2] = WINPR_C_ARRAY_INIT;
+	id<MTLTexture> textures[2] = { nil, nil };
+	for (size_t i = 0; i < ARRAYSIZE(planes); i++)
+	{
+		const CVReturn status = CVMetalTextureCacheCreateTextureFromImage(
+		    kCFAllocatorDefault, _pictureTextureCache, picture->buffer, nullptr, formats[i],
+		    CVPixelBufferGetWidthOfPlane(picture->buffer, i),
+		    CVPixelBufferGetHeightOfPlane(picture->buffer, i), i, &planes[i]);
+		if ((status == kCVReturnSuccess) && planes[i])
+			textures[i] = CVMetalTextureGetTexture(planes[i]);
+	}
+
+	id<MTLBuffer> rects =
+	    [[_metalDevice newBufferWithBytes:picture->rects
+	                               length:picture->count * sizeof(RECTANGLE_16)
+	                              options:MTLResourceStorageModeShared] autorelease];
+	id<MTLRenderCommandEncoder> encoder = nil;
+	if (textures[0] && textures[1] && rects)
+	{
+		MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+		[[pass colorAttachments][0] setTexture:_desktopTexture];
+		[[pass colorAttachments][0] setLoadAction:MTLLoadActionLoad];
+		[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
+		encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+	}
+
+	if (encoder)
+	{
+		const float target[4] = { (float)picture->origin.x, (float)picture->origin.y,
+		                          (float)[_desktopTexture width], (float)[_desktopTexture height] };
+		[encoder setRenderPipelineState:_picturePipelineState];
+		[encoder setVertexBuffer:rects offset:0 atIndex:0];
+		[encoder setVertexBytes:target length:sizeof(target) atIndex:1];
+		[encoder setFragmentBytes:target length:sizeof(target) atIndex:1];
+		[encoder setFragmentTexture:textures[0] atIndex:0];
+		[encoder setFragmentTexture:textures[1] atIndex:1];
+		[encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
+		            vertexStart:0
+		            vertexCount:4
+		          instanceCount:picture->count];
+		[encoder endEncoding];
+	}
+
+	// The decoder must not reuse the memory before the GPU has read it.
+	CVMetalTextureRef luma = planes[0];
+	CVMetalTextureRef chroma = planes[1];
+	CVPixelBufferRef buffer = CVPixelBufferRetain(picture->buffer);
+	[commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+		(void)completed;
+		if (luma)
+			CFRelease(luma);
+		if (chroma)
+			CFRelease(chroma);
+		CVPixelBufferRelease(buffer);
+	}];
+	CVMetalTextureCacheFlush(_pictureTextureCache, 0);
+	return encoder != nil;
+}
+
 - (void)renderDisplayLink:(CADisplayLink *)displayLink
 {
 	(void)displayLink;
-	if (!_hasPendingDirtyRect || !_desktopTexture || !_pipelineState)
+	if ((!_hasPendingDirtyRect && !_hasPendingPicture) || !_desktopTexture || !_pipelineState)
 	{
 		[_displayLink setPaused:YES];
 		return;
 	}
+
+	// The upload below must not change the desktop texture while the GPU reads it: where a picture
+	// is shown, the bitmap context is out of date. Try again with the next refresh.
+	if (_lastCommandBuffer && ([_lastCommandBuffer status] < MTLCommandBufferStatusCompleted))
+		return;
 
 	CGContextRef bitmapContext = (_session != nil) ? [_session bitmapContext] : nil;
 	BYTE *source = bitmapContext ? CGBitmapContextGetData(bitmapContext) : nullptr;
@@ -334,29 +460,44 @@
 		return;
 	}
 
-	CGRect dirtyRect = _pendingDirtyRect;
-	_pendingDirtyRect = CGRectNull;
-	_hasPendingDirtyRect = NO;
-	NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
-	NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
-	NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
-	NSUInteger height = (NSUInteger)CGRectGetHeight(dirtyRect);
-	NSUInteger bytesPerRow = CGBitmapContextGetBytesPerRow(bitmapContext);
-	const NSUInteger bytesPerPixel = 4;
-	MTLRegion region = MTLRegionMake2D(x, y, width, height);
-	[_desktopTexture replaceRegion:region
-	                   mipmapLevel:0
-	                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
-	                   bytesPerRow:bytesPerRow];
-
 	id<CAMetalDrawable> drawable = [(CAMetalLayer *)[self layer] nextDrawable];
-	if (!drawable)
+	id<MTLCommandBuffer> commandBuffer = drawable ? [_commandQueue commandBuffer] : nil;
+	if (!commandBuffer)
 	{
-		_pendingDirtyRect = dirtyRect;
-		_hasPendingDirtyRect = YES;
 		[_displayLink setPaused:YES];
 		return;
 	}
+
+	const BOOL hasDirtyRect = _hasPendingDirtyRect;
+	CGRect dirtyRect = _pendingDirtyRect;
+	_pendingDirtyRect = CGRectNull;
+	_hasPendingDirtyRect = NO;
+	_hasPendingPicture = NO;
+
+	// Get the picture first: if the session updates the bitmap context after this, it also
+	// requests another redraw.
+	RDPSessionPicture picture = [_session copyPictureInRect:dirtyRect undrawn:YES];
+	if (hasDirtyRect)
+	{
+		NSUInteger x = (NSUInteger)CGRectGetMinX(dirtyRect);
+		NSUInteger y = (NSUInteger)CGRectGetMinY(dirtyRect);
+		NSUInteger width = (NSUInteger)CGRectGetWidth(dirtyRect);
+		NSUInteger height = (NSUInteger)CGRectGetHeight(dirtyRect);
+		NSUInteger bytesPerRow = CGBitmapContextGetBytesPerRow(bitmapContext);
+		const NSUInteger bytesPerPixel = 4;
+		MTLRegion region = MTLRegionMake2D(x, y, width, height);
+		[_desktopTexture replaceRegion:region
+		                   mipmapLevel:0
+		                     withBytes:source + (y * bytesPerRow) + (x * bytesPerPixel)
+		                   bytesPerRow:bytesPerRow];
+	}
+	if (picture.buffer && ![self encodePicture:&picture commandBuffer:commandBuffer])
+	{
+		NSLog(@"Failed to draw a decoded picture with Metal");
+		// from the next picture on they go to the bitmap context
+		[_session setViewDrawsPictures:NO];
+	}
+	RDPSessionPictureRelease(&picture);
 
 	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
 	[[pass colorAttachments][0] setTexture:[drawable texture]];
@@ -364,7 +505,6 @@
 	[[pass colorAttachments][0] setStoreAction:MTLStoreActionStore];
 	[[pass colorAttachments][0] setClearColor:MTLClearColorMake(0.0, 0.0, 0.0, 1.0)];
 
-	id<MTLCommandBuffer> commandBuffer = [_commandQueue commandBuffer];
 	id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
 	[encoder setRenderPipelineState:_pipelineState];
 	[encoder setFragmentTexture:_desktopTexture atIndex:0];
@@ -372,9 +512,10 @@
 	[encoder endEncoding];
 	[commandBuffer presentDrawable:drawable];
 	[commandBuffer commit];
+	[_lastCommandBuffer release];
+	_lastCommandBuffer = [commandBuffer retain];
 
-	if (!_hasPendingDirtyRect)
-		[_displayLink setPaused:YES];
+	[_displayLink setPaused:YES];
 }
 
 static int VKFromHIDUsage(UIKeyboardHIDUsage usage)
@@ -587,6 +728,10 @@ static BOOL IsModifierHIDUsage(UIKeyboardHIDUsage usage)
 	[_displayLink release];
 	[_displayLinkTarget release];
 	[_desktopTexture release];
+	[_lastCommandBuffer release];
+	[_picturePipelineState release];
+	if (_pictureTextureCache)
+		CFRelease(_pictureTextureCache);
 	[_pipelineState release];
 	[_commandQueue release];
 	[_metalDevice release];
