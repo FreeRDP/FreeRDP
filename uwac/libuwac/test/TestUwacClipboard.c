@@ -10,7 +10,7 @@
 #include <errno.h>
 
 /* Private UWAC helpers not used by the tested paths. Unexpected calls fail. */
-UwacErrorHandler uwacErrorHandler = NULL;
+UwacErrorHandler uwacErrorHandler = nullptr;
 UwacEvent* UwacDisplayNewEvent(UwacDisplay* display, int type)
 {
 	(void)display;
@@ -42,7 +42,7 @@ static struct wl_callback* callback_token = (struct wl_callback*)&listener;
 static struct wl_callback* test_sync(struct wl_display* display)
 {
 	(void)display;
-	return sync_fail ? NULL : callback_token;
+	return sync_fail ? nullptr : callback_token;
 }
 static int test_add_listener(struct wl_callback* callback,
                              const struct wl_callback_listener* handlers, void* data)
@@ -56,8 +56,8 @@ static void test_destroy(struct wl_callback* callback)
 {
 	(void)callback;
 	destroyed++;
-	listener = NULL;
-	listener_data = NULL;
+	listener = nullptr;
+	listener_data = nullptr;
 }
 static int test_dispatch(struct wl_display* display)
 {
@@ -126,33 +126,33 @@ static void check_failed(const char* file, int line, const char* expression)
 
 int main(void)
 {
-	UwacDisplay display = { 0 };
+	UwacDisplay display = { .display = nullptr };
 	UwacSeat seat = { .display = &display };
 	seat.offer = (struct wl_data_offer*)&seat;
 	/* A sync serial may be zero. Completion is separate from its value. */
-	CHECK(UwacClipboardOfferAnnounce(&seat, NULL, NULL, NULL) == UWAC_SUCCESS);
+	CHECK(UwacClipboardOfferAnnounce(&seat, nullptr, nullptr, nullptr) == UWAC_SUCCESS);
 	CHECK(dispatched == 1 && destroyed == 1 && roundtrips == 1);
 	CHECK(selection_serial == 0 && !seat.ignore_announcement);
 	callback_serial = 123;
-	CHECK(UwacClipboardOfferAnnounce(&seat, NULL, NULL, NULL) == UWAC_SUCCESS);
+	CHECK(UwacClipboardOfferAnnounce(&seat, nullptr, nullptr, nullptr) == UWAC_SUCCESS);
 	CHECK(selection_serial == 123 && destroyed == 2);
 
 	dispatch_fail = true;
-	CHECK(UwacClipboardOfferAnnounce(&seat, NULL, NULL, NULL) == UWAC_ERROR_INTERNAL);
+	CHECK(UwacClipboardOfferAnnounce(&seat, nullptr, nullptr, nullptr) == UWAC_ERROR_INTERNAL);
 	CHECK(destroyed == 3 && !seat.ignore_announcement && roundtrips == 2);
 	dispatch_fail = false;
 
 	sync_fail = true;
-	CHECK(UwacClipboardOfferAnnounce(&seat, NULL, NULL, NULL) == UWAC_ERROR_INTERNAL);
+	CHECK(UwacClipboardOfferAnnounce(&seat, nullptr, nullptr, nullptr) == UWAC_ERROR_INTERNAL);
 	CHECK(destroyed == 3 && !seat.ignore_announcement);
 	sync_fail = false;
 	listener_fail = true;
-	CHECK(UwacClipboardOfferAnnounce(&seat, NULL, NULL, NULL) == UWAC_ERROR_INTERNAL);
+	CHECK(UwacClipboardOfferAnnounce(&seat, nullptr, nullptr, nullptr) == UWAC_ERROR_INTERNAL);
 	CHECK(destroyed == 4 && !seat.ignore_announcement);
 	listener_fail = false;
 
 	roundtrip_fail = true;
-	CHECK(UwacClipboardOfferAnnounce(&seat, NULL, NULL, NULL) == UWAC_ERROR_INTERNAL);
+	CHECK(UwacClipboardOfferAnnounce(&seat, nullptr, nullptr, nullptr) == UWAC_ERROR_INTERNAL);
 	CHECK(destroyed == 5 && !seat.ignore_announcement);
 	roundtrip_fail = false;
 
@@ -180,9 +180,9 @@ int main(void)
 	const int pending = UwacClipboardDataGetFd(&seat, "text/plain");
 	CHECK(pending >= 0);
 	close(pending);
-	CHECK(UwacClipboardDataGetFd(NULL, "text/plain") == -1);
-	CHECK(UwacClipboardDataGetFd(&seat, NULL) == -1);
-	seat.offer = NULL;
+	CHECK(UwacClipboardDataGetFd(nullptr, "text/plain") == -1);
+	CHECK(UwacClipboardDataGetFd(&seat, nullptr) == -1);
+	seat.offer = nullptr;
 	CHECK(UwacClipboardDataGetFd(&seat, "text/plain") == -1);
 	puts("PASS: zero/nonzero sync serial, callback cleanup, disconnect/listener/sync/roundtrip "
 	     "errors, receive without dispatch, fd flags/EOF/error cleanup");
