@@ -24,3 +24,8 @@ missing-move-end
 backing-failure-guard
 show-backing-failure
 key-dispatch
+fixed-move-burst
+fixed-move-refused
+fixed-move-repeated
+fixed-move-returned
+fixed-move-superseded

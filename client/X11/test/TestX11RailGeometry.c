@@ -1970,6 +1970,215 @@ static BOOL wait_geometry_deadline(xfContext* xfc, DWORD limit)
 	}
 }
 
+/* A fixed framed window cannot report a local move, the server bounds are restored. */
+static BOOL prepare_fixed_frame(xfContext* xfc)
+{
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	appWindow.rail_state = WINDOW_SHOW;
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	appWindow.resizeMarginLeft = appWindow.resizeMarginRight = 0;
+	appWindow.resizeMarginTop = appWindow.resizeMarginBottom = 0;
+	appWindow.x = appWindow.windowOffsetX;
+	appWindow.y = appWindow.windowOffsetY;
+	appWindow.lastUnknownMarginReconcile = 0;
+	xf_rail_update_window_style(&appWindow, WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0);
+	return appWindow.hasServerFrame && !xf_rail_window_can_resize(&appWindow);
+}
+
+static BOOL move_locally(xfContext* xfc, int x)
+{
+	const XConfigureEvent event = { .send_event = True,
+		                            .x = x,
+		                            .y = appWindow.windowOffsetY,
+		                            .width = appWindow.width,
+		                            .height = appWindow.height };
+	if (!xf_rail_update_configure_geometry(xfc, &appWindow, &event))
+		return FALSE;
+	(void)xf_rail_adjust_position(xfc, &appWindow, nullptr);
+	return TRUE;
+}
+
+static BOOL test_fixed_move_burst(xfContext* xfc)
+{
+	CHECK(prepare_fixed_frame(xfc));
+	const int server = appWindow.windowOffsetX;
+	const unsigned reported = moves;
+	const unsigned restored = xMoves;
+	CHECK(move_locally(xfc, server + 120));
+	CHECK(xMoves == restored + 1 && acknowledge_window_request(xfc));
+	CHECK(appWindow.x == server);
+	/* The second move is too early for another restore, but must not be forgotten. */
+	CHECK(move_locally(xfc, server + 200));
+	CHECK(xMoves == restored + 1 && appWindow.x == server + 200);
+	for (size_t i = 0; (i < 20) && (xMoves == restored + 1); i++)
+	{
+		CHECK(wait_geometry_deadline(xfc, 1000));
+		xf_rail_flush_configure_geometry(xfc);
+	}
+	CHECK(xMoves == restored + 2 && acknowledge_window_request(xfc));
+	CHECK(appWindow.x == server && moves == reported);
+	return TRUE;
+out:
+	return FALSE;
+}
+
+/* Let time pass for the restore logic without waiting for it. */
+static void pass_time(UINT64 ms)
+{
+	const UINT64 ns = ms * 1000000ULL;
+	if (appWindow.lastUnknownMarginReconcile != 0)
+		appWindow.lastUnknownMarginReconcile -= ns;
+	if (appWindow.lastGeometryRequest != 0)
+		appWindow.lastGeometryRequest -= ns;
+	if (appWindow.geometryQueued)
+		appWindow.geometryDeadline -= ns;
+}
+
+/* Process queued work until nothing is left. The WM grants or refuses every request. */
+static BOOL settle_geometry(xfContext* xfc, BOOL grant)
+{
+	if (grant && !acknowledge_window_request(xfc))
+		return FALSE;
+	for (size_t i = 0; (i < 100) && appWindow.geometryQueued; i++)
+	{
+		pass_time(50);
+		xf_rail_flush_configure_geometry(xfc);
+		if (grant && !acknowledge_window_request(xfc))
+			return FALSE;
+	}
+	return !appWindow.geometryQueued && !appWindow.windowGeometryPending &&
+	       (xf_rail_geometry_timeout(xfc, INFINITE) == INFINITE);
+}
+
+static BOOL test_fixed_move_refused(xfContext* xfc)
+{
+	CHECK(prepare_fixed_frame(xfc));
+	const int server = appWindow.windowOffsetX;
+	const unsigned reported = moves;
+	const unsigned restored = xMoves;
+	/* This WM keeps the window where it is. The queries report the current bounds. */
+	rootX = server + 120;
+	rootY = appWindow.windowOffsetY;
+	currentWidth = appWindow.width;
+	currentHeight = appWindow.height;
+	CHECK(move_locally(xfc, rootX));
+	CHECK(settle_geometry(xfc, FALSE));
+	CHECK(xMoves == restored + 3 && appWindow.x == rootX);
+	/* The same bounds are tried again only if they are reported after a second. */
+	CHECK(appWindow.lastUnknownMarginReconcile != 0);
+	appWindow.lastUnknownMarginReconcile = winpr_GetTickCount64NS();
+	pass_time(900);
+	CHECK(move_locally(xfc, rootX));
+	CHECK(xMoves == restored + 3 && !appWindow.geometryQueued);
+	pass_time(100);
+	CHECK(move_locally(xfc, rootX));
+	CHECK(settle_geometry(xfc, FALSE));
+	CHECK(xMoves == restored + 6 && appWindow.x == rootX);
+	/* Other bounds are restored at once, then the refused ones as well. */
+	CHECK(move_locally(xfc, server + 60));
+	CHECK(settle_geometry(xfc, TRUE));
+	CHECK(xMoves == restored + 7 && appWindow.x == server);
+	CHECK(move_locally(xfc, server + 120));
+	CHECK(settle_geometry(xfc, TRUE));
+	CHECK(xMoves == restored + 8 && appWindow.x == server && moves == reported);
+	return TRUE;
+out:
+	return FALSE;
+}
+
+/* Granted restores must not use up the attempts for a later move to the same place. */
+static BOOL test_fixed_move_repeated(xfContext* xfc)
+{
+	const UINT64 intervals[] = { 0, 400, 500, 550, 1000, 1100 };
+	for (size_t i = 0; i < ARRAYSIZE(intervals); i++)
+	{
+		CHECK(prepare_fixed_frame(xfc));
+		const int server = appWindow.windowOffsetX;
+		const unsigned reported = moves;
+		const unsigned restored = xMoves;
+		for (unsigned move = 1; move <= 5; move++)
+		{
+			CHECK(move_locally(xfc, server + 120));
+			/* Only a move within 500 ms of the last restore has to wait. */
+			const BOOL waits = (move > 1) && (intervals[i] < 500);
+			CHECK(xMoves == restored + move - (waits ? 1 : 0));
+			if (waits)
+				CHECK(settle_geometry(xfc, TRUE));
+			else
+				CHECK(acknowledge_window_request(xfc));
+			CHECK(xMoves == restored + move && appWindow.x == server);
+			pass_time(intervals[i]);
+		}
+		CHECK(settle_geometry(xfc, TRUE));
+		CHECK(xMoves == restored + 5 && appWindow.x == server && moves == reported);
+	}
+	return TRUE;
+out:
+	return FALSE;
+}
+
+/* A WM which grants the position and then returns to its own cannot be told from repeated
+ * local moves. Every return is answered once, 500 ms apart, and nothing runs on its own. */
+static BOOL test_fixed_move_returned(xfContext* xfc)
+{
+	CHECK(prepare_fixed_frame(xfc));
+	const int server = appWindow.windowOffsetX;
+	const unsigned reported = moves;
+	const unsigned restored = xMoves;
+	CHECK(move_locally(xfc, server + 120));
+	for (unsigned i = 1; i <= 8; i++)
+	{
+		CHECK(xMoves == restored + i && acknowledge_window_request(xfc));
+		CHECK(move_locally(xfc, server + 120));
+		CHECK(move_locally(xfc, server + 120));
+		pass_time(400);
+		xf_rail_flush_configure_geometry(xfc);
+		CHECK(xMoves == restored + i && appWindow.geometryQueued);
+		pass_time(101);
+		xf_rail_flush_configure_geometry(xfc);
+	}
+	CHECK(settle_geometry(xfc, TRUE));
+	CHECK(xMoves == restored + 9 && appWindow.x == server);
+	pass_time(5000);
+	xf_rail_flush_configure_geometry(xfc);
+	CHECK(xMoves == restored + 9 && !appWindow.geometryQueued && moves == reported);
+	return TRUE;
+out:
+	return FALSE;
+}
+
+/* New server bounds or hiding the window replace a restore which is still waiting. */
+static BOOL test_fixed_move_superseded(xfContext* xfc)
+{
+	CHECK(prepare_fixed_frame(xfc));
+	const int server = appWindow.windowOffsetX;
+	const unsigned reported = moves;
+	const unsigned restored = xMoves;
+	CHECK(move_locally(xfc, server + 120));
+	CHECK(acknowledge_window_request(xfc));
+	CHECK(move_locally(xfc, server + 120));
+	CHECK(xMoves == restored + 1 && appWindow.geometryQueued);
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
+		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET };
+	const WINDOW_STATE_ORDER state = { .windowOffsetX = server + 30,
+		                               .windowOffsetY = appWindow.windowOffsetY };
+	CHECK(apply_server_update(&xfc->common.context, &info, &state));
+	CHECK(settle_geometry(xfc, TRUE));
+	CHECK(xMoves == restored + 2 && appWindow.x == server + 30);
+
+	CHECK(move_locally(xfc, server + 120));
+	CHECK(settle_geometry(xfc, TRUE));
+	CHECK(xMoves == restored + 3 && appWindow.x == server + 30);
+	CHECK(move_locally(xfc, server + 120));
+	CHECK(xMoves == restored + 3 && appWindow.geometryQueued);
+	appWindow.is_mapped = FALSE;
+	CHECK(settle_geometry(xfc, TRUE));
+	CHECK(xMoves == restored + 3 && moves == reported);
+	return TRUE;
+out:
+	return FALSE;
+}
+
 static BOOL test_state_transition_deadline(xfContext* xfc)
 {
 	appWindow.local_move.state = LMS_NOT_ACTIVE;
@@ -3326,6 +3535,11 @@ int main(int argc, char* argv[])
 			{ "backing-failure-guard", test_backing_failure_guard },
 			{ "show-backing-failure", test_show_backing_failure },
 			{ "key-dispatch", test_local_move_key_dispatch },
+			{ "fixed-move-burst", test_fixed_move_burst },
+			{ "fixed-move-refused", test_fixed_move_refused },
+			{ "fixed-move-repeated", test_fixed_move_repeated },
+			{ "fixed-move-returned", test_fixed_move_returned },
+			{ "fixed-move-superseded", test_fixed_move_superseded },
 		};
 		/* Each isolated case gets a fresh process and complete base state.
 		 * The legacy combined scenario below intentionally retains its replies. */
