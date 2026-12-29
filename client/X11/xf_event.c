@@ -1226,6 +1226,8 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 			{
 				if (appWindow->rail_state != WINDOW_SHOW_MAXIMIZED)
 				{
+					if (appWindow->rail_state == WINDOW_SHOW)
+						xf_rail_begin_local_state_transition(xfc, appWindow);
 					appWindow->rail_state = WINDOW_SHOW_MAXIMIZED;
 					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_MAXIMIZE);
 				}
@@ -1242,6 +1244,8 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 			{
 				if (appWindow->rail_state != WINDOW_SHOW && appWindow->rail_state != WINDOW_HIDE)
 				{
+					if (appWindow->rail_state == WINDOW_SHOW_MAXIMIZED)
+						xf_rail_begin_local_state_transition(xfc, appWindow);
 					appWindow->rail_state = WINDOW_SHOW;
 					rc = xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
 				}

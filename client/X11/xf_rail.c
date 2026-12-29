@@ -491,9 +491,114 @@ HANDLE xf_rail_geometry_event(xfContext* xfc)
 
 void xf_rail_begin_state_transition(xfContext* xfc, xfAppWindow* appWindow)
 {
+	/* The server confirms a state change of the WM with a show order. */
+	if (!appWindow->stateGeometryPending)
+		appWindow->stateGeometryLocal = FALSE;
 	appWindow->stateGeometryPending = TRUE;
 	appWindow->stateGeometryDeadline = winpr_GetTickCount64NS() + 500ULL * 1000000ULL;
 	xf_rail_schedule_geometry(xfc, appWindow, 500);
+}
+
+void xf_rail_begin_local_state_transition(xfContext* xfc, xfAppWindow* appWindow)
+{
+	/* The bounds of the WM are reported when the server has confirmed the state. Without
+	 * an answer the window returns to the bounds of the server, so give it more time
+	 * than a server-driven change. The deadline only ends the wait, it does not make
+	 * the margins of the previous state valid. */
+	xf_rail_begin_state_transition(xfc, appWindow);
+	appWindow->stateGeometryLocal = TRUE;
+	appWindow->stateGeometryDeadline = winpr_GetTickCount64NS() + 2000ULL * 1000000ULL;
+}
+
+static xfResizeMargins* xf_rail_state_margins(xfAppWindow* appWindow, UINT32 showState)
+{
+	switch (showState)
+	{
+		case WINDOW_SHOW:
+			return &appWindow->stateMargins[0];
+		case WINDOW_SHOW_MINIMIZED:
+			return &appWindow->stateMargins[1];
+		case WINDOW_SHOW_MAXIMIZED:
+			return &appWindow->stateMargins[2];
+		default:
+			return nullptr;
+	}
+}
+
+/* A window can have other margins when it is maximized or minimized. The server sends only the
+ * values which differ from the last ones it sent, and the protocol does not link them to a show
+ * state. So a missing value is either unchanged or still to come. It is taken as unchanged only
+ * if the window had the last sent value in this state before. Otherwise the margins are unknown
+ * until the server sends them, new bounds or a timeout do not make them valid. */
+static void xf_rail_set_margin_state(xfAppWindow* appWindow, UINT32 showState)
+{
+	/* A hidden window keeps its margins. */
+	if ((showState == WINDOW_HIDE) || (showState == appWindow->marginState))
+		return;
+	appWindow->marginState = showState;
+	const xfResizeMargins* margins = xf_rail_state_margins(appWindow, showState);
+	appWindow->resizeMarginXKnown = margins && margins->xKnown &&
+	                                (margins->left == appWindow->resizeMarginLeft) &&
+	                                (margins->right == appWindow->resizeMarginRight);
+	appWindow->resizeMarginYKnown = margins && margins->yKnown &&
+	                                (margins->top == appWindow->resizeMarginTop) &&
+	                                (margins->bottom == appWindow->resizeMarginBottom);
+}
+
+/* The show state an order names besides its margins, or WINDOW_HIDE. Margins which come alone can
+ * already be the ones of the next state. They are the last ones the server sent and valid as
+ * such, but no evidence for a later omission. The style tells the state of a window which was
+ * not shown yet, otherwise both have to agree. */
+WINPR_ATTR_NODISCARD
+static UINT32 xf_rail_named_state(const xfAppWindow* appWindow, UINT32 fieldFlags,
+                                  const WINDOW_STATE_ORDER* windowState)
+{
+	UINT32 state = WINDOW_HIDE;
+	if (fieldFlags & WINDOW_ORDER_FIELD_STYLE)
+	{
+		if (windowState->style & WS_MINIMIZE)
+			state = WINDOW_SHOW_MINIMIZED;
+		else if (windowState->style & WS_MAXIMIZE)
+			state = WINDOW_SHOW_MAXIMIZED;
+		else
+			state = WINDOW_SHOW;
+	}
+	else if (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
+		state = windowState->showState;
+	if ((appWindow->marginState != WINDOW_HIDE) && (appWindow->marginState != state))
+		return WINDOW_HIDE;
+	return state;
+}
+
+static void xf_rail_update_margins(xfAppWindow* appWindow, UINT32 fieldFlags,
+                                   const WINDOW_STATE_ORDER* windowState)
+{
+	xfResizeMargins* margins =
+	    xf_rail_state_margins(appWindow, xf_rail_named_state(appWindow, fieldFlags, windowState));
+	if (fieldFlags & WINDOW_ORDER_FIELD_RESIZE_MARGIN_X)
+	{
+		appWindow->resizeMarginLeft = windowState->resizeMarginLeft;
+		appWindow->resizeMarginRight = windowState->resizeMarginRight;
+		appWindow->resizeMarginXKnown = TRUE;
+		if (margins)
+		{
+			margins->left = windowState->resizeMarginLeft;
+			margins->right = windowState->resizeMarginRight;
+			margins->xKnown = TRUE;
+		}
+	}
+	if (fieldFlags & WINDOW_ORDER_FIELD_RESIZE_MARGIN_Y)
+	{
+		appWindow->resizeMarginTop = windowState->resizeMarginTop;
+		appWindow->resizeMarginBottom = windowState->resizeMarginBottom;
+		appWindow->resizeMarginYKnown = TRUE;
+		if (margins)
+		{
+			margins->top = windowState->resizeMarginTop;
+			margins->bottom = windowState->resizeMarginBottom;
+			margins->yKnown = TRUE;
+		}
+	}
 }
 
 void xf_rail_schedule_geometry(xfContext* xfc, xfAppWindow* appWindow, UINT32 delayMs)
@@ -836,7 +941,12 @@ void xf_rail_update_window_style(xfAppWindow* appWindow, UINT32 style, UINT32 ex
 
 static BOOL xf_rail_can_use_window_move(const xfAppWindow* appWindow)
 {
-	if (!xf_rail_has_resize_margins(appWindow))
+	/* Use margins only when the local state matches the last reported server state.
+	 * A maximize/restore round trip can restore that match without a show reply.
+	 * Both requests precede WINDOWMOVE on the channel, but transmission order does
+	 * not acknowledge completion of the server's state changes. Later server bounds
+	 * still take precedence. */
+	if (!xf_rail_has_resize_margins(appWindow) || (appWindow->rail_state != appWindow->showState))
 		return FALSE;
 	/* A fixed framed window can advertise zero hit-test resize margins
 	 * without exposing its transparent frame extents. Sending its visible
@@ -877,10 +987,12 @@ static BOOL xf_rail_send_window_move(xfContext* xfc, xfAppWindow* appWindow, UIN
 		{
 			WLog_Print(xfc->log, WLOG_WARN,
 			           "[rail-geometry] refusing WINDOWMOVE with unusable resize margins"
-			           " windowId=0x%08" PRIx64 " known-x=%d known-y=%d framed=%d resizable=%d",
+			           " windowId=0x%08" PRIx64 " known-x=%d known-y=%d framed=%d resizable=%d"
+			           " state=%" PRIu8 " server-state=%" PRIu32,
 			           appWindow->windowId, appWindow->resizeMarginXKnown,
 			           appWindow->resizeMarginYKnown, appWindow->hasServerFrame,
-			           xf_rail_window_can_resize(appWindow));
+			           xf_rail_window_can_resize(appWindow), appWindow->rail_state,
+			           appWindow->showState);
 			appWindow->unknownMarginWarning = TRUE;
 		}
 		return FALSE;
@@ -1271,7 +1383,7 @@ BOOL xf_rail_end_local_move(xfContext* xfc, xfAppWindow* appWindow)
 	const BOOL localResize = resized && ((appWindow->width != (INT64)appWindow->windowWidth) ||
 	                                     (appWindow->height != (INT64)appWindow->windowHeight));
 	const BOOL snapped = localResize && xf_rail_window_can_resize(appWindow) &&
-	                     xf_rail_has_resize_margins(appWindow);
+	                     xf_rail_can_use_window_move(appWindow);
 	UINT moveStatus = CHANNEL_RC_OK;
 	BOOL reported = FALSE;
 	if (!appWindow->local_move.reconcileOnEnd &&
@@ -1595,19 +1707,14 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		           appWindow->windowId, appWindow->windowWidth, appWindow->windowHeight);
 	}
 
-	if (fieldFlags & WINDOW_ORDER_FIELD_RESIZE_MARGIN_X)
-	{
-		appWindow->resizeMarginLeft = windowState->resizeMarginLeft;
-		appWindow->resizeMarginRight = windowState->resizeMarginRight;
-		appWindow->resizeMarginXKnown = TRUE;
-	}
-
-	if (fieldFlags & WINDOW_ORDER_FIELD_RESIZE_MARGIN_Y)
-	{
-		appWindow->resizeMarginTop = windowState->resizeMarginTop;
-		appWindow->resizeMarginBottom = windowState->resizeMarginBottom;
-		appWindow->resizeMarginYKnown = TRUE;
-	}
+	const BOOL hadMargins = xf_rail_has_resize_margins(appWindow);
+	/* Margins in the same order are the ones of the new state. */
+	if (fieldFlags & WINDOW_ORDER_FIELD_SHOW)
+		xf_rail_set_margin_state(appWindow, windowState->showState);
+	xf_rail_update_margins(appWindow, fieldFlags, windowState);
+	/* A WM can keep bounds which could not be reported without the margins. */
+	if (!hadMargins && xf_rail_has_resize_margins(appWindow) && appWindow->is_mapped)
+		xf_rail_schedule_geometry(xfc, appWindow, 50);
 	if (xf_rail_can_use_window_move(appWindow))
 		appWindow->unknownMarginWarning = FALSE;
 
@@ -1632,6 +1739,9 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		      ((appWindow->showState == WINDOW_SHOW_MINIMIZED) ||
 		       (appWindow->showState == WINDOW_SHOW_MAXIMIZED)))))
 			xf_rail_begin_state_transition(xfc, appWindow);
+		/* Not the state the WM has set: the bounds of the WM belong to another state. */
+		if (windowState->showState != appWindow->rail_state)
+			appWindow->stateGeometryLocal = FALSE;
 		appWindow->showState = windowState->showState;
 	}
 
@@ -1743,9 +1853,27 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 
 	if (position_or_size_updated)
 	{
+		/* The server restores its own normal bounds. The WM can have chosen others, for
+		 * example a tile. They are reported when the transition ends, do not undo them.
+		 * An answer to an earlier request, or one without the margins, does not end the wait. */
+		const BOOL confirmed = (appWindow->rail_state == appWindow->showState) &&
+		                       xf_rail_has_resize_margins(appWindow);
+		const BOOL localState = appWindow->stateGeometryPending && appWindow->stateGeometryLocal &&
+		                        !appWindow->windowGeometryPending;
 		if ((fieldFlags & (WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE)) &&
 		    !(appWindow->dwStyle & WS_MINIMIZE) && (appWindow->rail_state != WINDOW_SHOW_MINIMIZED))
-			appWindow->stateGeometryPending = FALSE;
+		{
+			if (localState && confirmed)
+			{
+				/* The configure of the WM can still be under way, so compare its bounds
+				 * after a short settling time. */
+				const UINT64 settled = winpr_GetTickCount64NS() + 50ULL * 1000000ULL;
+				appWindow->stateGeometryDeadline = MIN(appWindow->stateGeometryDeadline, settled);
+				xf_rail_schedule_geometry(xfc, appWindow, 50);
+			}
+			else if (!localState)
+				appWindow->stateGeometryPending = FALSE;
+		}
 		if (appWindow->local_move.state != LMS_NOT_ACTIVE)
 			appWindow->serverGeometryPending = TRUE;
 		/* An older request still in flight would replace bounds that only match
@@ -1775,7 +1903,7 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 				                        WINPR_ASSERTING_INT_CAST(int, appWindow->windowHeight)))
 					redraw = TRUE;
 			}
-			else
+			else if (!localState)
 			{
 				if (xf_MoveWindow(xfc, appWindow, appWindow->windowOffsetX,
 				                  appWindow->windowOffsetY,

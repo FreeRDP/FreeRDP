@@ -6,9 +6,11 @@
 #include <freerdp/config.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <X11/Xatom.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/shape.h>
 #include <freerdp/window.h>
+#include <winpr/sysinfo.h>
 #include <winpr/collections.h>
 #include <winpr/thread.h>
 #include <winpr/synch.h>
@@ -88,6 +90,8 @@ static UINT sendActivate(RailClientContext* rail, const RAIL_ACTIVATE_ORDER* ord
 static INT32 releaseX;
 static INT32 releaseY;
 static RAIL_WINDOW_MOVE_ORDER lastMove;
+static unsigned systemCommands;
+static UINT16 lastSystemCommand;
 
 #define CHECK(condition)                                                          \
 	do                                                                            \
@@ -124,6 +128,14 @@ static UINT sendMove(RailClientContext* rail, const RAIL_WINDOW_MOVE_ORDER* orde
 	WINPR_UNUSED(rail);
 	moves++;
 	lastMove = *order;
+	return CHANNEL_RC_OK;
+}
+
+static UINT sendSystemCommand(RailClientContext* rail, const RAIL_SYSCOMMAND_ORDER* order)
+{
+	WINPR_UNUSED(rail);
+	systemCommands++;
+	lastSystemCommand = order->command;
 	return CHANNEL_RC_OK;
 }
 
@@ -656,7 +668,7 @@ out:
 	return result;
 }
 
-static BOOL window_state_limits(xfContext* xfc, xfAppWindow* window)
+static void init_state_atoms(xfContext* xfc)
 {
 #define INIT_ATOM(field) xfc->field = XInternAtom(xfc->display, "_" #field, False)
 	INIT_ATOM(NET_WM_STATE);
@@ -678,6 +690,10 @@ static BOOL window_state_limits(xfContext* xfc, xfAppWindow* window)
 	INIT_ATOM(NET_WM_ACTION_FULLSCREEN);
 	INIT_ATOM(NET_WM_ACTION_CHANGE_DESKTOP);
 #undef INIT_ATOM
+}
+
+static BOOL window_state_limits(xfContext* xfc, xfAppWindow* window)
+{
 	stateAtom = xfc->NET_WM_STATE;
 	maximizeAtom = xfc->NET_WM_STATE_MAXIMIZED_VERT;
 	const UINT32 normal =
@@ -852,10 +868,12 @@ static xfAppWindow* margin_window(xfContext* xfc, UINT64 id, int x, int y, int w
 	window->windowWidth = (UINT32)width;
 	window->windowHeight = (UINT32)height;
 	window->is_mapped = TRUE;
-	window->rail_state = window->showState = WINDOW_SHOW;
+	window->rail_state = window->showState = window->marginState = WINDOW_SHOW;
 	window->resizeMarginXKnown = window->resizeMarginYKnown = TRUE;
 	window->resizeMarginLeft = window->resizeMarginRight = 7;
 	window->resizeMarginBottom = 7;
+	window->stateMargins[0] =
+	    (xfResizeMargins){ .xKnown = TRUE, .yKnown = TRUE, .left = 7, .right = 7, .bottom = 7 };
 	xf_rail_update_window_style(window, WS_VISIBLE | WS_CAPTION | WS_SIZEBOX, 0);
 	window->handle = XCreateSimpleWindow(xfc->display, DefaultRootWindow(xfc->display), x, y,
 	                                     (unsigned)width, (unsigned)height, 0, 0, 0);
@@ -904,6 +922,500 @@ static Window pointer_target(Display* display, Window root)
 		target = child;
 	}
 	return target;
+}
+
+/* Act as a WM which changes the state and the bounds of a window by itself. */
+static BOOL wm_changes_state(xfContext* xfc, xfAppWindow* window, BOOL maximized, int x, int y,
+                             int width, int height)
+{
+	Display* display = xfc->display;
+	freerdp instance = { .context = &xfc->common.context };
+	const Atom vertical = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+	const Atom horizontal = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+	const Atom focused = XInternAtom(display, "_NET_WM_STATE_FOCUSED", False);
+	const Atom states[] = { focused, vertical, horizontal };
+	XChangeProperty(display, window->handle, xfc->NET_WM_STATE, XA_ATOM, 32, PropModeReplace,
+	                (const unsigned char*)states, maximized ? 3 : 1);
+	XMoveResizeWindow(display, window->handle, x, y, (unsigned)width, (unsigned)height);
+	XSync(display, False);
+	const XEvent state = { .xproperty = { .type = PropertyNotify,
+		                                  .window = window->handle,
+		                                  .atom = xfc->NET_WM_STATE,
+		                                  .state = PropertyNewValue } };
+	CHECK(xf_event_process(&instance, &state));
+	const XConfigureEvent configured = {
+		.send_event = True, .x = x, .y = y, .width = width, .height = height
+	};
+	CHECK(xf_rail_update_configure_geometry(xfc, window, &configured));
+	(void)xf_rail_adjust_position(xfc, window, nullptr);
+	return TRUE;
+out:
+	return FALSE;
+}
+
+static BOOL settle_state_change(xfContext* xfc, xfAppWindow* window)
+{
+	const UINT64 end = winpr_GetTickCount64NS() + 4000ULL * 1000000ULL;
+	while (window->stateGeometryPending && (winpr_GetTickCount64NS() < end))
+	{
+		const DWORD timeout = xf_rail_geometry_timeout(xfc, 1000);
+		const DWORD status = WaitForSingleObject(xf_rail_geometry_event(xfc), timeout);
+		CHECK(status == WAIT_OBJECT_0 || status == WAIT_TIMEOUT);
+		xf_rail_flush_configure_geometry(xfc);
+	}
+	/* Without a WM a requested move has completed after XSync. */
+	XSync(xfc->display, False);
+	if (window->windowGeometryPending)
+		CHECK(xf_rail_sync_configure_geometry(xfc, window));
+	return !window->stateGeometryPending;
+out:
+	return FALSE;
+}
+
+/* Run queued geometry work once, if there is any within a second. */
+static BOOL flush_when_due(xfContext* xfc, const xfAppWindow* window)
+{
+	const UINT64 end = winpr_GetTickCount64NS() + 1000ULL * 1000000ULL;
+	while (window->geometryQueued && (winpr_GetTickCount64NS() < window->geometryDeadline))
+	{
+		if (winpr_GetTickCount64NS() > end)
+			return FALSE;
+		Sleep(5);
+	}
+	if (!window->geometryQueued)
+		return FALSE;
+	xf_rail_flush_configure_geometry(xfc);
+	return TRUE;
+}
+
+/* One server order of a state change. Margins < 0 are not sent, an empty order ends a list. */
+typedef struct
+{
+	UINT32 show; /* UINT32_MAX: not sent */
+	BOOL geometry;
+	int marginX;
+	int marginTop;
+	int marginBottom;
+} state_order;
+
+#define NO_SHOW UINT32_MAX
+#define SHOW_ONLY(state) { .show = (state), .marginX = -1, .marginTop = -1 }
+#define MARGINS(x, top, bottom) .marginX = (x), .marginTop = (top), .marginBottom = (bottom)
+
+static const int serverNormal[] = { 300, 160, 600, 420 };
+static const int serverMaximized[] = { 0, 0, 1200, 740 };
+
+static BOOL send_state_order(xfContext* xfc, xfAppWindow* window, const state_order* order,
+                             BOOL maximized, const int* bounds)
+{
+	const UINT32 style = WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX;
+	WINDOW_ORDER_INFO info = { .windowId = wire_id(window) };
+	WINDOW_STATE_ORDER state = { .style = maximized ? style | WS_MAXIMIZE : style };
+	if (order->show != NO_SHOW)
+	{
+		info.fieldFlags |= WINDOW_ORDER_FIELD_SHOW;
+		state.showState = order->show;
+	}
+	if (order->geometry)
+	{
+		info.fieldFlags |=
+		    WINDOW_ORDER_FIELD_STYLE | WINDOW_ORDER_FIELD_WND_OFFSET | WINDOW_ORDER_FIELD_WND_SIZE;
+		state.windowOffsetX = bounds[0];
+		state.windowOffsetY = bounds[1];
+		state.windowWidth = (UINT32)bounds[2];
+		state.windowHeight = (UINT32)bounds[3];
+	}
+	if (order->marginX >= 0)
+	{
+		info.fieldFlags |= WINDOW_ORDER_FIELD_RESIZE_MARGIN_X;
+		state.resizeMarginLeft = state.resizeMarginRight = (UINT32)order->marginX;
+	}
+	if (order->marginTop >= 0)
+	{
+		info.fieldFlags |= WINDOW_ORDER_FIELD_RESIZE_MARGIN_Y;
+		state.resizeMarginTop = (UINT32)order->marginTop;
+		state.resizeMarginBottom = (UINT32)order->marginBottom;
+	}
+	return apply_server_update(xfc, window, &info, &state);
+}
+
+static BOOL send_state_orders(xfContext* xfc, xfAppWindow* window, const state_order* orders,
+                              size_t count, BOOL maximized, const int* bounds)
+{
+	for (size_t i = 0; i < count; i++)
+	{
+		const state_order* order = &orders[i];
+		if ((order->show == NO_SHOW) && !order->geometry && (order->marginX < 0) &&
+		    (order->marginTop < 0))
+			break;
+		CHECK(send_state_order(xfc, window, order, maximized, bounds));
+	}
+	return TRUE;
+out:
+	return FALSE;
+}
+
+static BOOL has_bounds(const xfAppWindow* window, const int* bounds)
+{
+	return window->x == bounds[0] && window->y == bounds[1] && window->width == bounds[2] &&
+	       window->height == bounds[3];
+}
+
+static BOOL last_move_is(int left, int top, int right, int bottom)
+{
+	return lastMove.left == left && lastMove.top == top && lastMove.right == right &&
+	       lastMove.bottom == bottom;
+}
+
+/* Observed Windows sequences send show state before the style, bounds and margins. */
+static const state_order measuredMaximize[] = {
+	SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { .show = NO_SHOW, .geometry = TRUE, MARGINS(8, 8, 8) }
+};
+static const state_order measuredRestore[] = {
+	SHOW_ONLY(WINDOW_SHOW), { .show = NO_SHOW, .geometry = TRUE, MARGINS(7, 0, 7) }
+};
+
+static xfAppWindow* state_window(xfContext* xfc, UINT64 id)
+{
+	const Atom vertical = XInternAtom(xfc->display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+	const Atom horizontal = XInternAtom(xfc->display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+	xfAppWindow* window = margin_window(xfc, id, 300, 160, 600, 420);
+	if (!window)
+		return nullptr;
+	window->gc = XCreateGC(xfc->display, window->handle, 0, nullptr);
+	xfc->NET_WM_STATE = XInternAtom(xfc->display, "_NET_WM_STATE", False);
+	xfc->NET_WM_STATE_MAXIMIZED_VERT = vertical;
+	xfc->NET_WM_STATE_MAXIMIZED_HORZ = horizontal;
+	return window;
+}
+
+static BOOL maximize_locally(xfContext* xfc, xfAppWindow* window, const state_order* orders,
+                             size_t count)
+{
+	const unsigned before = moves;
+	const unsigned commands = systemCommands;
+	CHECK(wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 740));
+	CHECK(systemCommands == commands + 1 && lastSystemCommand == SC_MAXIMIZE);
+	CHECK(send_state_orders(xfc, window, orders, count, TRUE, serverMaximized));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before && has_bounds(window, serverMaximized));
+	return TRUE;
+out:
+	return FALSE;
+}
+
+/* The margins of a window depend on its show state. A tile chosen by the WM must be reported with
+ * the margins of the new state, or not at all. Neither other fields nor the time prove that the
+ * known ones are the right ones. */
+static BOOL wm_state_change_margins(xfContext* xfc)
+{
+	static const struct
+	{
+		const char* name;
+		BOOL tile;     /* restored to a tile, otherwise to the bounds of the server */
+		BOOL reported; /* otherwise the window returns to the bounds of the server */
+		state_order maximize[3];
+		state_order restore[4];
+		int rect[4];
+	} cases[] = {
+		{ "measured order",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, 7, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { -7, 0, 607, 747 } },
+		{ "bounds without margins",
+		  TRUE,
+		  FALSE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, -1, -1, 0 }, SHOW_ONLY(NO_SHOW) },
+		  { 0 } },
+		{ "bounds with one axis only",
+		  TRUE,
+		  FALSE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, 7, -1, 0 }, SHOW_ONLY(NO_SHOW) },
+		  { 0 } },
+		{ "bounds first, then the axes",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW),
+		    { NO_SHOW, TRUE, -1, -1, 0 },
+		    { NO_SHOW, FALSE, -1, 0, 7 },
+		    { NO_SHOW, FALSE, 7, -1, 0 } },
+		  { -7, 0, 607, 747 } },
+		{ "axes one by one, bounds last",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW),
+		    { NO_SHOW, FALSE, 7, -1, 0 },
+		    { NO_SHOW, FALSE, -1, 0, 7 },
+		    { NO_SHOW, TRUE, -1, -1, 0 } },
+		  { -7, 0, 607, 747 } },
+		{ "everything in one order",
+		  TRUE,
+		  TRUE,
+		  { { WINDOW_SHOW_MAXIMIZED, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { { WINDOW_SHOW, TRUE, 7, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { -7, 0, 607, 747 } },
+		{ "equal margins are not sent again",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, -1, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, -1, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { -7, 0, 607, 747 } },
+		{ "restored to the server bounds",
+		  FALSE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, 7, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { 0 } },
+		{ "bounds before the show state",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { { NO_SHOW, TRUE, -1, -1, 0 },
+		    SHOW_ONLY(WINDOW_SHOW),
+		    { NO_SHOW, FALSE, 7, 0, 7 },
+		    SHOW_ONLY(NO_SHOW) },
+		  { -7, 0, 607, 747 } },
+		{ "margins before the show state",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED), { NO_SHOW, TRUE, 8, 8, 8 }, SHOW_ONLY(NO_SHOW) },
+		  { { NO_SHOW, FALSE, 7, 0, 7 },
+		    { NO_SHOW, TRUE, -1, -1, 0 },
+		    SHOW_ONLY(WINDOW_SHOW),
+		    SHOW_ONLY(NO_SHOW) },
+		  { -7, 0, 607, 747 } },
+		/* Windows sends this after a WINDOWMOVE to a maximized window. */
+		{ "normal margins while maximized",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED),
+		    { NO_SHOW, TRUE, 8, 8, 8 },
+		    { NO_SHOW, FALSE, 7, 0, 7 } },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, -1, -1, 0 }, SHOW_ONLY(NO_SHOW) },
+		  { -7, 0, 607, 747 } },
+		/* Another scale while maximized: the normal margins from before are not valid. */
+		{ "new margins, normal ones missing",
+		  TRUE,
+		  FALSE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED),
+		    { NO_SHOW, TRUE, 8, 8, 8 },
+		    { NO_SHOW, FALSE, 12, 12, 12 } },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, -1, -1, 0 }, SHOW_ONLY(NO_SHOW) },
+		  { 0 } },
+		{ "new margins, normal ones sent",
+		  TRUE,
+		  TRUE,
+		  { SHOW_ONLY(WINDOW_SHOW_MAXIMIZED),
+		    { NO_SHOW, TRUE, 8, 8, 8 },
+		    { NO_SHOW, FALSE, 12, 12, 12 } },
+		  { SHOW_ONLY(WINDOW_SHOW), { NO_SHOW, TRUE, 10, 0, 10 }, SHOW_ONLY(NO_SHOW) },
+		  { -10, 0, 610, 750 } },
+	};
+	const state_order bounds = { NO_SHOW, TRUE, -1, -1, 0 };
+	const int tile[] = { 0, 0, 600, 740 };
+	const char* name = "setup";
+	const UINT64 id = 0x300f0;
+	BOOL result = FALSE;
+	xfAppWindow* window = nullptr;
+	xfc->focused = TRUE;
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		name = cases[i].name;
+		window = state_window(xfc, id);
+		CHECK(window);
+		/* The second round finds values of both states. */
+		for (unsigned round = 0; round < 2; round++)
+		{
+			CHECK(maximize_locally(xfc, window, cases[i].maximize, ARRAYSIZE(cases[i].maximize)));
+			const unsigned before = moves;
+			const unsigned commands = systemCommands;
+			const int* to = cases[i].tile ? tile : serverNormal;
+			CHECK(wm_changes_state(xfc, window, FALSE, to[0], to[1], to[2], to[3]));
+			CHECK(systemCommands == commands + 1 && lastSystemCommand == SC_RESTORE);
+			CHECK(moves == before);
+			CHECK(send_state_orders(xfc, window, cases[i].restore, ARRAYSIZE(cases[i].restore),
+			                        FALSE, serverNormal));
+			CHECK(settle_state_change(xfc, window));
+			CHECK(moves == before + (cases[i].tile && cases[i].reported));
+			if (moves != before)
+				CHECK(last_move_is(cases[i].rect[0], cases[i].rect[1], cases[i].rect[2],
+				                   cases[i].rect[3]));
+			CHECK(has_bounds(window, cases[i].reported ? to : serverNormal));
+			CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+		}
+		CHECK(xf_rail_del_window(xfc, id));
+		window = nullptr;
+	}
+	result = TRUE;
+out:
+	if (!result)
+		(void)fprintf(stderr, "WM state change: %s\n", name);
+	xfc->focused = FALSE;
+	return (!window || xf_rail_del_window(xfc, id)) && result;
+}
+
+/* The WM puts the window back whenever the client requests the bounds of the server. */
+static BOOL flush_with_refusing_wm(xfContext* xfc, const xfAppWindow* window,
+                                   const XConfigureEvent* bounds)
+{
+	XMoveResizeWindow(xfc->display, window->handle, bounds->x, bounds->y, (unsigned)bounds->width,
+	                  (unsigned)bounds->height);
+	XSync(xfc->display, False);
+	return flush_when_due(xfc, window);
+}
+
+/* The server omits an axis equal to the last one it sent, so a missing axis can also be a late
+ * one. Only what an order states about itself links margins to a show state. Values which came
+ * alone before a show order must not make the previous state accept them later. */
+static BOOL wm_state_change_margin_history(xfContext* xfc)
+{
+	static const struct
+	{
+		const char* name;
+		state_order early[2]; /* sent before the show order of the restore */
+		state_order late;     /* sent with the bounds of the next maximize */
+		state_order rest;     /* sent after the wait has ended */
+	} cases[] = {
+		{ "both axes",
+		  { { NO_SHOW, FALSE, 7, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { NO_SHOW, TRUE, -1, -1, 0 },
+		  { NO_SHOW, FALSE, 8, 8, 8 } },
+		{ "separate axes",
+		  { { NO_SHOW, FALSE, 7, -1, 0 }, { NO_SHOW, FALSE, -1, 0, 7 } },
+		  { NO_SHOW, TRUE, -1, -1, 0 },
+		  { NO_SHOW, FALSE, 8, 8, 8 } },
+		{ "new horizontal, late vertical margins",
+		  { { NO_SHOW, FALSE, 7, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { NO_SHOW, TRUE, 8, -1, 0 },
+		  { NO_SHOW, FALSE, -1, 8, 8 } },
+		{ "new vertical, late horizontal margins",
+		  { { NO_SHOW, FALSE, 7, 0, 7 }, SHOW_ONLY(NO_SHOW) },
+		  { NO_SHOW, TRUE, -1, 8, 8 },
+		  { NO_SHOW, FALSE, 8, -1, 0 } },
+	};
+	const state_order bounds = { NO_SHOW, TRUE, -1, -1, 0 };
+	const state_order normal = SHOW_ONLY(WINDOW_SHOW);
+	const state_order maximized = SHOW_ONLY(WINDOW_SHOW_MAXIMIZED);
+	/* The WM has another work area than the server. */
+	const XConfigureEvent refused = { .send_event = True, .width = 1200, .height = 730 };
+	const char* name = "setup";
+	const UINT64 id = 0x300f2;
+	BOOL result = FALSE;
+	xfAppWindow* window = nullptr;
+	xfc->focused = TRUE;
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		name = cases[i].name;
+		window = state_window(xfc, id);
+		CHECK(window);
+		CHECK(maximize_locally(xfc, window, measuredMaximize, ARRAYSIZE(measuredMaximize)));
+		CHECK(wm_changes_state(xfc, window, FALSE, 0, 0, 600, 740));
+		CHECK(send_state_orders(xfc, window, cases[i].early, ARRAYSIZE(cases[i].early), FALSE,
+		                        serverNormal));
+		CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+		CHECK(send_state_order(xfc, window, &normal, FALSE, serverNormal));
+		unsigned before = moves;
+		CHECK(settle_state_change(xfc, window));
+		CHECK(moves == before + 1 && last_move_is(-7, 0, 607, 747));
+		CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+
+		before = moves;
+		CHECK(wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 730));
+		CHECK(send_state_order(xfc, window, &maximized, TRUE, serverMaximized));
+		CHECK(send_state_order(xfc, window, &cases[i].late, TRUE, serverMaximized));
+		CHECK(settle_state_change(xfc, window));
+		CHECK(moves == before && !xf_rail_has_resize_margins(window));
+		/* A WM does not grant other bounds to a maximized window. With the real margins the
+		 * server gets the bounds on the screen. */
+		window->windowGeometryPending = FALSE;
+		CHECK(xf_rail_update_configure_geometry(xfc, window, &refused));
+		/* It refuses each attempt to restore the bounds of the server, until those end. */
+		while ((i == 0) && window->geometryQueued)
+			CHECK(flush_with_refusing_wm(xfc, window, &refused));
+		CHECK(moves == before && window->height == 730);
+		CHECK(send_state_order(xfc, window, &cases[i].rest, TRUE, serverMaximized));
+		CHECK(xf_rail_has_resize_margins(window));
+		CHECK(flush_when_due(xfc, window));
+		CHECK(moves == before + 1 && last_move_is(-8, -8, 1208, 738));
+		CHECK(xf_rail_del_window(xfc, id));
+		window = nullptr;
+	}
+	result = TRUE;
+out:
+	if (!result)
+		(void)fprintf(stderr, "WM state change with %s\n", name);
+	xfc->focused = FALSE;
+	return (!window || xf_rail_del_window(xfc, id)) && result;
+}
+
+/* A program can create its window hidden. The margins are not sent again when it is shown. */
+static BOOL margins_before_first_show(xfContext* xfc)
+{
+	const state_order shown[] = { SHOW_ONLY(WINDOW_SHOW), SHOW_ONLY(WINDOW_SHOW_MAXIMIZED) };
+	const state_order created = { WINDOW_HIDE, TRUE, 7, 0, 7 };
+	const UINT64 id = 0x300f4;
+	for (size_t i = 0; i < ARRAYSIZE(shown); i++)
+	{
+		xfAppWindow* window = state_window(xfc, id);
+		if (!window)
+			return FALSE;
+		window->marginState = window->showState = window->rail_state = WINDOW_HIDE;
+		window->resizeMarginXKnown = window->resizeMarginYKnown = FALSE;
+		ZeroMemory(window->stateMargins, sizeof(window->stateMargins));
+		/* The style of the hidden window names the state its margins belong to. */
+		const BOOL rc = send_state_order(xfc, window, &created, FALSE, serverNormal) &&
+		                xf_rail_has_resize_margins(window) &&
+		                send_state_order(xfc, window, &shown[i], i != 0, serverNormal) &&
+		                xf_rail_has_resize_margins(window) == (i == 0);
+		if (!xf_rail_del_window(xfc, id) || !rc)
+		{
+			(void)fprintf(stderr, "Margins before the first show, case=%zu\n", i);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* Maximize and restore without an intervening show reply. Exercise reporting with the
+ * last known state's margins, then accepting the server's bounds. Channel transmission
+ * order alone does not acknowledge completion of either server state change. */
+static BOOL wm_state_change_round_trip(xfContext* xfc)
+{
+	const state_order bounds = { NO_SHOW, TRUE, -1, -1, 0 };
+	const UINT64 id = 0x300f3;
+	BOOL result = FALSE;
+	xfc->focused = TRUE;
+	for (unsigned reply = 0; reply < 2; reply++)
+	{
+		xfAppWindow* window = state_window(xfc, id);
+		if (!window)
+			goto out;
+		const unsigned before = moves;
+		const BOOL rc = wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 740) &&
+		                wm_changes_state(xfc, window, FALSE, 0, 0, 600, 740) &&
+		                /* the old bounds, sent before the server handled the requests */
+		                (!reply || send_state_order(xfc, window, &bounds, FALSE, serverNormal)) &&
+		                settle_state_change(xfc, window) && moves == before + 1 &&
+		                last_move_is(-7, 0, 607, 747) && window->width == 600 &&
+		                /* the server refused all of it, its bounds win */
+		                send_state_order(xfc, window, &bounds, FALSE, serverNormal) &&
+		                moves == before + 1 && has_bounds(window, serverNormal);
+		if (!xf_rail_del_window(xfc, id) || !rc)
+		{
+			(void)fprintf(stderr, "WM state round trip, old reply=%u\n", reply);
+			goto out;
+		}
+	}
+	result = TRUE;
+out:
+	xfc->focused = FALSE;
+	return result;
 }
 
 static BOOL transparent_resize_margins(xfContext* xfc, xfAppWindow* window, Display* injector,
@@ -1300,8 +1812,8 @@ out:
 
 int main(int argc, char* argv[])
 {
-	WINPR_UNUSED(argc);
-	WINPR_UNUSED(argv);
+	/* The state changes wait for several deadlines, so they run as a test of their own. */
+	const BOOL states = (argc > 1) && (strcmp(argv[1], "state-changes") == 0);
 	int result = 1;
 	BOOL initialized = FALSE;
 	xfContext xfc = WINPR_C_ARRAY_INIT;
@@ -1309,7 +1821,9 @@ int main(int argc, char* argv[])
 	rdpWindowUpdate windows = WINPR_C_ARRAY_INIT;
 	rdpUpdate update = { .window = &windows };
 	rdpGdi gdi = { .gfx = (RdpgfxClientContext*)1 };
-	RailClientContext rail = { .ClientWindowMove = sendMove, .ClientActivate = sendActivate };
+	RailClientContext rail = { .ClientWindowMove = sendMove,
+		                       .ClientActivate = sendActivate,
+		                       .ClientSystemCommand = sendSystemCommand };
 	Display* display = XOpenDisplay(nullptr);
 	Display* injector = XOpenDisplay(nullptr);
 	Window frame = None;
@@ -1322,6 +1836,7 @@ int main(int argc, char* argv[])
 	xfc.UseXThreads = TRUE;
 	xfc.log = WLog_Get("com.freerdp.client.x11.test");
 	xfc.NET_WM_MOVERESIZE = XInternAtom(display, "_NET_WM_MOVERESIZE", False);
+	xfc.NET_WM_STATE = XInternAtom(display, "_NET_WM_STATE", False);
 	xfc.NET_CLIENT_LIST_STACKING = XInternAtom(display, "_NET_CLIENT_LIST_STACKING", False);
 	xfc.common.context.update = &update;
 	xfc.common.context.gdi = &gdi;
@@ -1351,6 +1866,16 @@ int main(int argc, char* argv[])
 	RECTANGLE_16 visible = { .right = 400, .bottom = 280 };
 	xf_SetWindowVisibilityRects(&xfc, &window, 0, 0, &visible, 1);
 	CHECK(has_shape(display, window.handle, 400, 280));
+	init_state_atoms(&xfc);
+	if (states)
+	{
+		CHECK(wm_state_change_margins(&xfc));
+		CHECK(wm_state_change_margin_history(&xfc));
+		CHECK(margins_before_first_show(&xfc));
+		CHECK(wm_state_change_round_trip(&xfc));
+		result = 0;
+		goto out;
+	}
 	CHECK(redirected_geometry_requests(&xfc, &window, injector, frame));
 	CHECK(resize_window(&xfc, &window, injector, 800, 600, TRUE, FALSE));
 	CHECK(resize_window(&xfc, &window, injector, 500, 400, FALSE, FALSE));

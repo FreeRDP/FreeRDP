@@ -66,6 +66,16 @@ typedef struct
 	int height;
 } xfWindowGeometry;
 
+typedef struct
+{
+	BOOL xKnown;
+	BOOL yKnown;
+	UINT32 left;
+	UINT32 top;
+	UINT32 right;
+	UINT32 bottom;
+} xfResizeMargins;
+
 struct xf_app_window
 {
 	xfContext* xfc;
@@ -119,6 +129,10 @@ struct xf_app_window
 	/* Omitted fields do not advertise zero margins (notably Server 2016 dialogs). */
 	BOOL resizeMarginXKnown;
 	BOOL resizeMarginYKnown;
+	/* The last visible state the server reported, and the last margins it sent for each state.
+	 * They only tell if an omitted value is unchanged, see xf_rail_set_margin_state(). */
+	UINT32 marginState;
+	xfResizeMargins stateMargins[3];
 	BOOL unknownMarginWarning;
 	UINT64 lastUnknownMarginReconcile;
 	/* Local bounds before the last restore, and attempts not granted by the WM since. */
@@ -176,6 +190,8 @@ struct xf_app_window
 	BOOL minimized;
 	/* Do not echo a show-state configure before its server bounds arrive. */
 	BOOL stateGeometryPending;
+	/* The WM changed the state and chose the bounds, the server did not. */
+	BOOL stateGeometryLocal;
 	UINT64 stateGeometryDeadline;
 	BOOL rail_ignore_configure;
 	BOOL rail_fullscreen_normalizing;
@@ -276,6 +292,7 @@ HANDLE xf_rail_geometry_event(xfContext* xfc);
 WINPR_ATTR_NODISCARD
 DWORD xf_rail_geometry_timeout(xfContext* xfc, DWORD timeout);
 void xf_rail_begin_state_transition(xfContext* xfc, xfAppWindow* appWindow);
+void xf_rail_begin_local_state_transition(xfContext* xfc, xfAppWindow* appWindow);
 void xf_rail_schedule_geometry(xfContext* xfc, xfAppWindow* appWindow, UINT32 delayMs);
 void xf_rail_cancel_geometry(xfContext* xfc, xfAppWindow* appWindow);
 void xf_rail_flush_configure_geometry(xfContext* xfc);

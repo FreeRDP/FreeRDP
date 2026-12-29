@@ -1068,6 +1068,7 @@ static BOOL test_move_end_ordering(xfContext* xfc)
 			const unsigned sentBefore = moves;
 			appWindow.is_mapped = TRUE;
 			appWindow.rail_state = WINDOW_SHOW;
+			appWindow.showState = WINDOW_SHOW;
 			appWindow.dwStyle = 0;
 			appWindow.localMoveGeometryTime = 0;
 			appWindow.windowMovePending = FALSE;
@@ -1975,6 +1976,7 @@ static BOOL prepare_fixed_frame(xfContext* xfc)
 {
 	xf_rail_cancel_geometry(xfc, &appWindow);
 	appWindow.rail_state = WINDOW_SHOW;
+	appWindow.showState = WINDOW_SHOW;
 	appWindow.local_move.state = LMS_NOT_ACTIVE;
 	appWindow.resizeMarginLeft = appWindow.resizeMarginRight = 0;
 	appWindow.resizeMarginTop = appWindow.resizeMarginBottom = 0;
@@ -2186,6 +2188,7 @@ static BOOL test_state_transition_deadline(xfContext* xfc)
 	appWindow.windowGeometryPending = FALSE;
 	appWindow.serverConfigure = FALSE;
 	appWindow.rail_state = WINDOW_SHOW;
+	appWindow.showState = WINDOW_SHOW;
 	appWindow.dwStyle = WS_VISIBLE;
 	appWindow.is_mapped = TRUE;
 	appWindow.resizeCapabilityKnown = appWindow.canResize = TRUE;
@@ -3110,6 +3113,7 @@ static BOOL test_signed_visibility_offsets(xfContext* xfc)
 	appWindow.localMoveGeometryTime = 0;
 	appWindow.visibilityShapeDeferred = FALSE;
 	appWindow.rail_state = WINDOW_SHOW;
+	appWindow.showState = WINDOW_SHOW;
 	appWindow.dwStyle = WS_VISIBLE | WS_SIZEBOX;
 	appWindow.windowWidth = (UINT32)appWindow.width;
 	appWindow.windowHeight = (UINT32)appWindow.height;
