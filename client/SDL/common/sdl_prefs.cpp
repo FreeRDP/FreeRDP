@@ -175,6 +175,11 @@ void SdlPref::print_config_file_help(int version)
 	std::cout << std::endl;
 	std::cout << "  The following configuration options are supported:" << std::endl;
 	std::cout << std::endl;
+	std::cout << "    SDL_Theme" << std::endl;
+	std::cout << "      The appearance of the client's own windows and dialogs." << std::endl;
+	std::cout << "      Default system, which follows the desktop." << std::endl;
+	std::cout << "      One of the strings system, light or dark" << std::endl;
+	std::cout << std::endl;
 	std::cout << "    SDL_KeyModMask" << std::endl;
 	std::cout << "      Defines the key combination required for SDL client shortcuts."
 	          << std::endl;

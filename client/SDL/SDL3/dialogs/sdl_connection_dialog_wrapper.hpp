@@ -60,6 +60,10 @@ class SdlConnectionDialogWrapper
 	[[nodiscard]] bool isRunning() const;
 	[[nodiscard]] bool isVisible() const;
 
+	/** SDL's thread: no connection dialog while another dialog asks something */
+	void suspend();
+	void resume();
+
 	[[nodiscard]] bool handleEvent(const SDL_Event& event);
 
 	WINPR_ATTR_FORMAT_ARG(2, 3)

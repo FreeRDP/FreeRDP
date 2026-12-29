@@ -35,5 +35,4 @@ class SDLConnectionDialogHider
 
   private:
 	SdlContext* _sdl = nullptr;
-	bool _visible = false;
 };

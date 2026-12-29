@@ -17,36 +17,53 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 #pragma once
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <SDL3/SDL.h>
 
-#include "sdl_widget_list.hpp"
-#include "sdl_input_widget_pair.hpp"
-#include "sdl_buttons.hpp"
+#include "sdl_ui.hpp"
 
-class SdlInputWidgetPairList : public SdlWidgetList
+#if defined(_MSC_VER)
+#include <BaseTsd.h>
+typedef SSIZE_T ssize_t;
+#endif
+
+/** A dialog that asks for a few lines of text, such as a user name and a password. */
+class SdlInputWidgetPairList
 {
   public:
+	enum
+	{
+		SDL_INPUT_MASK = 1,    /**< a secret: shown as dots */
+		SDL_INPUT_READONLY = 2 /**< shown, not edited */
+	};
+
+	/** @param selected the last line that is already filled in, the one after it is edited
+	 * first. Less than 0 to start with the first line. */
 	SdlInputWidgetPairList(const std::string& title, const std::vector<std::string>& labels,
 	                       const std::vector<std::string>& initial,
 	                       const std::vector<Uint32>& flags, ssize_t selected = -1);
 	SdlInputWidgetPairList(const SdlInputWidgetPairList& other) = delete;
 	SdlInputWidgetPairList(SdlInputWidgetPairList&& other) = delete;
 
-	~SdlInputWidgetPairList() override;
+	~SdlInputWidgetPairList();
 
 	SdlInputWidgetPairList& operator=(const SdlInputWidgetPairList& other) = delete;
 	SdlInputWidgetPairList& operator=(SdlInputWidgetPairList&& other) = delete;
 
+	/** What the dialog says above its lines, the title when this is not called.
+	 * @param accept the label of the button that accepts */
+	void describe(sdl::ui::Icon icon, const std::string& heading, const std::string& message,
+	              const std::string& accept = "OK");
+
+	/** @return more than 0 when accepted, result then holds one text per line */
 	[[nodiscard]] int run(std::vector<std::string>& result);
 	void parent(SDL_Window* parent);
-
-  protected:
-	[[nodiscard]] bool updateInternal() override;
-	[[nodiscard]] ssize_t get_index(const SDL_MouseButtonEvent& button);
 
   private:
 	enum
@@ -55,10 +72,18 @@ class SdlInputWidgetPairList : public SdlWidgetList
 		INPUT_BUTTON_CANCEL = -2
 	};
 
-	[[nodiscard]] ssize_t next(ssize_t current, bool backward = false);
-	[[nodiscard]] bool valid(ssize_t current) const;
-	[[nodiscard]] std::shared_ptr<SdlInputWidgetPair> get(ssize_t index);
+	[[nodiscard]] bool readonly(size_t index) const;
+	[[nodiscard]] ssize_t first() const;
+	[[nodiscard]] float measure(sdl::ui::Ui& ui) const;
+	[[nodiscard]] std::optional<int> draw(sdl::ui::Ui& ui);
 
-	std::vector<std::shared_ptr<SdlInputWidgetPair>> m_list;
-	ssize_t m_currentActiveTextInput = -1;
+	std::unique_ptr<sdl::ui::Window> _window;
+	std::vector<std::string> _labels;
+	std::vector<std::string> _values;
+	std::vector<Uint32> _flags;
+	ssize_t _selected = -1;
+	sdl::ui::Icon _icon = sdl::ui::Icon::Key;
+	std::string _heading;
+	std::string _message;
+	std::string _accept = "OK";
 };

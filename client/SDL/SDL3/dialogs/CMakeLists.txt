@@ -24,34 +24,18 @@ set(SRCS
     sdl_ui.cpp
     sdl_ui_dialog.hpp
     sdl_ui_dialog.cpp
-    sdl_button.hpp
-    sdl_button.cpp
-    sdl_buttons.hpp
-    sdl_buttons.cpp
     sdl_dialogs.cpp
     sdl_dialogs.hpp
-    sdl_widget.hpp
-    sdl_widget.cpp
-    sdl_widget_list.hpp
-    sdl_widget_list.cpp
-    sdl_input_widget.hpp
-    sdl_input_widget.cpp
-    sdl_input_widget_pair.hpp
-    sdl_input_widget_pair.cpp
+    sdl_message_dialog.hpp
+    sdl_message_dialog.cpp
     sdl_input_widget_pair_list.hpp
     sdl_input_widget_pair_list.cpp
-    sdl_select.hpp
-    sdl_select.cpp
     sdl_select_list.hpp
     sdl_select_list.cpp
-    sdl_selectable_widget.cpp
-    sdl_selectable_widget.hpp
     sdl_connection_dialog.cpp
     sdl_connection_dialog.hpp
     sdl_connection_dialog_wrapper.cpp
     sdl_connection_dialog_wrapper.hpp
-    sdl_blend_mode_guard.cpp
-    sdl_blend_mode_guard.hpp
 )
 
 list(APPEND LIBS sdl3_client_res winpr)

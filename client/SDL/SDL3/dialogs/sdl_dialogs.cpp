@@ -29,9 +29,8 @@
 
 #include "../sdl_context.hpp"
 #include "sdl_dialogs.hpp"
-#include "sdl_input_widget_pair.hpp"
 #include "sdl_input_widget_pair_list.hpp"
-#include "sdl_select.hpp"
+#include "sdl_message_dialog.hpp"
 #include "sdl_select_list.hpp"
 #include "sdl_connection_dialog.hpp"
 
@@ -477,42 +476,46 @@ DWORD sdl_verify_certificate_ex(freerdp* instance, const char* host, UINT16 port
 	return rc;
 }
 
+/* The window a dialog belongs to: the one the user is working in */
+static SDL_Window* sdl_dialog_parent()
+{
+	auto parent = SDL_GetMouseFocus();
+	if (!parent)
+		parent = SDL_GetKeyboardFocus();
+	return parent;
+}
+
 BOOL sdl_cert_dialog_show(const char* title, const char* message)
 {
-	int buttonid = -1;
 	enum
 	{
 		BUTTONID_CERT_ACCEPT_PERMANENT = 23,
 		BUTTONID_CERT_ACCEPT_TEMPORARY = 24,
 		BUTTONID_CERT_DENY = 25
 	};
-	const SDL_MessageBoxButtonData buttons[] = {
-		{ 0, BUTTONID_CERT_ACCEPT_PERMANENT, "permanent" },
-		{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, BUTTONID_CERT_ACCEPT_TEMPORARY, "temporary" },
-		{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, BUTTONID_CERT_DENY, "cancel" }
+	const std::vector<sdl::ui::DialogButton> buttons = {
+		{ BUTTONID_CERT_DENY, "Cancel", sdl::ui::ButtonStyle::Secondary },
+		{ BUTTONID_CERT_ACCEPT_PERMANENT, "Always trust", sdl::ui::ButtonStyle::Secondary },
+		{ BUTTONID_CERT_ACCEPT_TEMPORARY, "Trust once", sdl::ui::ButtonStyle::Primary }
 	};
 
-	const SDL_MessageBoxData data = { SDL_MESSAGEBOX_WARNING, nullptr, title,  message,
-		                              ARRAYSIZE(buttons),     buttons, nullptr };
-	const int rc = SDL_ShowMessageBox(&data, &buttonid);
+	SdlMessageDialog dialog(title ? title : "", message ? message : "", sdl::ui::Icon::Lock,
+	                        sdl::ui::Tone::Warning, buttons, BUTTONID_CERT_ACCEPT_TEMPORARY,
+	                        BUTTONID_CERT_DENY);
+	dialog.parent(sdl_dialog_parent());
 
-	Sint32 value = -1;
-	if (rc < 0)
-		value = 0;
-	else
+	Sint32 value = 0;
+	switch (dialog.run())
 	{
-		switch (buttonid)
-		{
-			case BUTTONID_CERT_ACCEPT_PERMANENT:
-				value = 1;
-				break;
-			case BUTTONID_CERT_ACCEPT_TEMPORARY:
-				value = 2;
-				break;
-			default:
-				value = 0;
-				break;
-		}
+		case BUTTONID_CERT_ACCEPT_PERMANENT:
+			value = 1;
+			break;
+		case BUTTONID_CERT_ACCEPT_TEMPORARY:
+			value = 2;
+			break;
+		default:
+			value = 0;
+			break;
 	}
 
 	return sdl_push_user_event(SDL_EVENT_USER_CERT_RESULT, value);
@@ -520,60 +523,53 @@ BOOL sdl_cert_dialog_show(const char* title, const char* message)
 
 BOOL sdl_message_dialog_show(const char* title, const char* message, Sint32 flags)
 {
-	int buttonid = -1;
 	enum
 	{
 		BUTTONID_SHOW_ACCEPT = 24,
 		BUTTONID_SHOW_DENY = 25
 	};
-	const SDL_MessageBoxButtonData buttons[] = {
-		{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, BUTTONID_SHOW_ACCEPT, "accept" },
-		{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, BUTTONID_SHOW_DENY, "cancel" }
-	};
 
-	const int button_cnt = (flags & SHOW_DIALOG_ACCEPT_REJECT) ? 2 : 1;
-	const SDL_MessageBoxData data = {
-		SDL_MESSAGEBOX_WARNING, nullptr, title, message, button_cnt, buttons, nullptr
-	};
-	const int rc = SDL_ShowMessageBox(&data, &buttonid);
-
-	Sint32 value = -1;
-	if (rc < 0)
-		value = 0;
-	else
+	std::vector<sdl::ui::DialogButton> buttons;
+	if (flags & SHOW_DIALOG_ACCEPT_REJECT)
 	{
-		switch (buttonid)
-		{
-			case BUTTONID_SHOW_ACCEPT:
-				value = 1;
-				break;
-			default:
-				value = 0;
-				break;
-		}
+		buttons.push_back({ BUTTONID_SHOW_DENY, "Decline", sdl::ui::ButtonStyle::Secondary });
+		buttons.push_back({ BUTTONID_SHOW_ACCEPT, "Accept", sdl::ui::ButtonStyle::Primary });
 	}
+	else
+		buttons.push_back({ BUTTONID_SHOW_ACCEPT, "OK", sdl::ui::ButtonStyle::Primary });
 
+	/* with a single button there is nothing to decline: closing the window accepts too */
+	const int cancel =
+	    (flags & SHOW_DIALOG_ACCEPT_REJECT) ? BUTTONID_SHOW_DENY : BUTTONID_SHOW_ACCEPT;
+	SdlMessageDialog dialog(title ? title : "", message ? message : "", sdl::ui::Icon::Info,
+	                        sdl::ui::Tone::Accent, buttons, BUTTONID_SHOW_ACCEPT, cancel);
+	dialog.parent(sdl_dialog_parent());
+
+	const Sint32 value = (dialog.run() == BUTTONID_SHOW_ACCEPT) ? 1 : 0;
 	return sdl_push_user_event(SDL_EVENT_USER_SHOW_RESULT, value);
 }
 
 BOOL sdl_auth_dialog_show(const SDL_UserAuthArg* args)
 {
-	const std::vector<std::string> auth = { "Username:        ", "Domain:          ",
-		                                    "Password:        " };
-	const std::vector<std::string> authPin = { "Device:       ", "PIN:        " };
-	const std::vector<std::string> fidoPin = { "FIDO2 PIN:    " };
-	const std::vector<std::string> gw = { "GatewayUsername: ", "GatewayDomain:   ",
-		                                  "GatewayPassword: " };
+	const std::vector<std::string> auth = { "Username", "Domain", "Password" };
+	const std::vector<std::string> authPin = { "Device", "PIN" };
+	const std::vector<std::string> fidoPin = { "FIDO2 PIN" };
 	std::vector<std::string> prompt;
 	Sint32 rc = -1;
 
+	auto icon = sdl::ui::Icon::User;
+	const char* heading = "Enter your credentials";
 	switch (args->result)
 	{
 		case AUTH_SMARTCARD_PIN:
 			prompt = authPin;
+			icon = sdl::ui::Icon::Card;
+			heading = "Enter your smartcard PIN";
 			break;
 		case AUTH_FIDO_PIN:
 			prompt = fidoPin;
+			icon = sdl::ui::Icon::Key;
+			heading = "Enter your security key PIN";
 			break;
 		case AUTH_RDSTLS:
 		case AUTH_TLS:
@@ -584,7 +580,8 @@ BOOL sdl_auth_dialog_show(const SDL_UserAuthArg* args)
 		case GW_AUTH_HTTP:
 		case GW_AUTH_RDG:
 		case GW_AUTH_RPC:
-			prompt = gw;
+			prompt = auth;
+			heading = "Enter your gateway credentials";
 			break;
 		default:
 			break;
@@ -592,25 +589,23 @@ BOOL sdl_auth_dialog_show(const SDL_UserAuthArg* args)
 
 	std::vector<std::string> result;
 
-	auto parent = SDL_GetMouseFocus();
-	if (!parent)
-		parent = SDL_GetKeyboardFocus();
+	auto parent = sdl_dialog_parent();
 
 	if (!prompt.empty())
 	{
 		std::vector<std::string> initial{ args->user ? args->user : "Smartcard", "" };
-		std::vector<Uint32> flags = { SdlInputWidgetPair::SDL_INPUT_READONLY,
-			                          SdlInputWidgetPair::SDL_INPUT_MASK };
+		std::vector<Uint32> flags = { SdlInputWidgetPairList::SDL_INPUT_READONLY,
+			                          SdlInputWidgetPairList::SDL_INPUT_MASK };
 		if (args->result == AUTH_FIDO_PIN)
 		{
 			initial = { "" };
-			flags = { SdlInputWidgetPair::SDL_INPUT_MASK };
+			flags = { SdlInputWidgetPairList::SDL_INPUT_MASK };
 		}
 		else if (args->result != AUTH_SMARTCARD_PIN)
 		{
 			initial = { args->user ? args->user : "", args->domain ? args->domain : "",
 				        args->password ? args->password : "" };
-			flags = { 0, 0, SdlInputWidgetPair::SDL_INPUT_MASK };
+			flags = { 0, 0, SdlInputWidgetPairList::SDL_INPUT_MASK };
 		}
 
 		ssize_t selected = -1;
@@ -621,15 +616,15 @@ BOOL sdl_auth_dialog_show(const SDL_UserAuthArg* args)
 			case AUTH_FIDO_PIN:
 				break;
 			default:
-				if (args->user)
-				{
-					selected++;
-					if (args->domain)
-						selected++;
-				}
+				/* the account is known: what is left to enter is the password, a domain
+				 * is part of the user name more often than not */
+				if (args->user && (args->user[0] != '\0'))
+					selected = 1;
 				break;
 		}
-		SdlInputWidgetPairList ilist(args->title, prompt, initial, flags, selected);
+		SdlInputWidgetPairList ilist(args->title ? args->title : "", prompt, initial, flags,
+		                             selected);
+		ilist.describe(icon, heading, args->title ? args->title : "", "Continue");
 		ilist.parent(parent);
 		rc = ilist.run(result);
 	}

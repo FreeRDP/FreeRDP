@@ -21,8 +21,8 @@ static int auth_dialogs(void)
 	std::vector<std::string> result;
 
 	std::vector<std::string> initial{ "Smartcard", "abc", "def" };
-	std::vector<Uint32> flags = { SdlInputWidgetPair::SDL_INPUT_READONLY,
-		                          SdlInputWidgetPair::SDL_INPUT_MASK, 0 };
+	std::vector<Uint32> flags = { SdlInputWidgetPairList::SDL_INPUT_READONLY,
+		                          SdlInputWidgetPairList::SDL_INPUT_MASK, 0 };
 
 	const std::vector<std::string>& labels{ "foo", "bar", "gaga" };
 

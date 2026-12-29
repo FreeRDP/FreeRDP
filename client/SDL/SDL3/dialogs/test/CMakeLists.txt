@@ -1,5 +1,5 @@
-set(NAMES "TestSDLDialogInput;TestSDLDialogSelectList")
+set(NAMES "TestSDLDialogInput;TestSDLDialogSelectList;TestSDLDialogGallery")
 foreach(NAME ${NAMES})
   add_executable(${NAME} ${NAME}.cpp)
-  target_link_libraries(${NAME} PRIVATE sdl3-dialogs freerdp-client freerdp)
+  target_link_libraries(${NAME} PRIVATE sdl3-dialogs freerdp-client freerdp winpr ${SDL3_LIBRARIES} SDL3_ttf::SDL3_ttf)
 endforeach()

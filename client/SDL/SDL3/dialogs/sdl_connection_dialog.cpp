@@ -17,20 +17,64 @@
  * limitations under the License.
  */
 #include <cassert>
+
+#include <algorithm>
+#include <atomic>
 #include <thread>
 
 #include "sdl_connection_dialog.hpp"
+#include "sdl_ui_dialog.hpp"
 #include "../sdl_utils.hpp"
 #include "../sdl_context.hpp"
-#include "res/sdl3_resource_manager.hpp"
 
-static const SDL_Color textcolor = { 0xd1, 0xcf, 0xcd, 0xff };
-static const SDL_Color infocolor = { 0x43, 0xe0, 0x0f, 0x60 };
-static const SDL_Color warncolor = { 0xcd, 0xca, 0x35, 0x60 };
-static const SDL_Color errorcolor = { 0xf7, 0x22, 0x30, 0x60 };
+using sdl::ui::ButtonStyle;
+using sdl::ui::DialogButton;
+using sdl::ui::dialogButtonHeight;
+using sdl::ui::dialogButtons;
+using sdl::ui::dialogHeader;
+using sdl::ui::dialogHeaderHeight;
+using sdl::ui::Icon;
+using sdl::ui::maxDialogHeight;
+using sdl::ui::Tone;
+using sdl::ui::Ui;
+using sdl::ui::Window;
+using sdl::ui::withAlpha;
+namespace metrics = sdl::ui::metrics;
 
-static const Uint32 vpadding = 5;
-static const Uint32 hpadding = 5;
+namespace
+{
+	constexpr float dialogWidth = 460.0f;
+	constexpr float headerGap = 22.0f;
+	constexpr Uint32 tickMs = 33;
+	constexpr int buttonId = 1;
+
+	/* a frame of the progress animation is on its way to the main loop */
+	std::atomic<bool> s_tickQueued{ false };
+} // namespace
+
+/* "Please wait..." comes after an empty line, which is too much air in a small window */
+static std::string compact(const std::string& msg)
+{
+	std::string out;
+	bool lastBreak = true;
+	for (const char c : msg)
+	{
+		if (c == '\r')
+			continue;
+		if (c == '\n')
+		{
+			if (!lastBreak)
+				out += c;
+			lastBreak = true;
+			continue;
+		}
+		out += c;
+		lastBreak = false;
+	}
+	while (!out.empty() && (out.back() == '\n'))
+		out.pop_back();
+	return out;
+}
 
 SDLConnectionDialog::SDLConnectionDialog(rdpContext* context) : _context(context)
 {
@@ -111,52 +155,117 @@ bool SDLConnectionDialog::updateMsg(SdlConnectionDialogWrapper::MsgType type)
 		case SdlConnectionDialogWrapper::MSG_WARN:
 		case SdlConnectionDialogWrapper::MSG_ERROR:
 			_type_active = type;
-			if (!createWindow())
+			_wanted = true;
+			if ((_suspended == 0) && !createWindow())
 				return false;
 			break;
 		case SdlConnectionDialogWrapper::MSG_DISCARD:
+			_wanted = false;
 			resetTimer();
 			destroyWindow();
 			break;
 		default:
-			if (_window)
+			if (_window && _window->valid())
 			{
-				SDL_SetWindowTitle(_window.get(), _title.c_str());
+				SDL_SetWindowTitle(_window->handle(), _title.c_str());
+				if (draw())
+					abort();
 			}
 			break;
 	}
 	return true;
 }
 
-bool SDLConnectionDialog::setModal()
+void SDLConnectionDialog::setModal()
 {
-	if (_window)
-	{
-		auto sdl = get_context(_context);
-		auto parent = sdl->getFirstWindow();
-		if (!parent)
-			return true;
+	if (!_window || !_window->valid())
+		return;
 
-		if (!SDL_SetWindowParent(_window.get(), parent->window()))
-			return false;
-		if (!SDL_SetWindowModal(_window.get(), true))
-			return false;
-		if (!SDL_RaiseWindow(_window.get()))
-			return false;
-	}
-	return true;
+	auto sdl = get_context(_context);
+	auto first = sdl->getFirstWindow();
+	if (!first)
+		return;
+
+	/* The session window comes after the dialog. Attach to it once it is there. */
+	auto parent = first->window();
+	if (!parent || (parent == _parent))
+		return;
+	_parent = parent;
+	_window->setParent(parent);
+	SDL_RaiseWindow(_window->handle());
 }
 
-bool SDLConnectionDialog::updateInternal()
+void SDLConnectionDialog::resize()
 {
-	std::scoped_lock lock(_mux);
-	for (auto& btn : _list)
-	{
-		if (!btn.widget.update_text(_msg))
-			return false;
-	}
+	auto& ui = _window->ui();
+	const float width = dialogWidth - 2.0f * metrics::padding;
+	const float h = metrics::padding + dialogHeaderHeight(ui, _title, compact(_msg), width) +
+	                headerGap + dialogButtonHeight + metrics::padding;
+	_window->setSize(dialogWidth, std::min(h, maxDialogHeight()));
+}
 
-	return true;
+bool SDLConnectionDialog::draw()
+{
+	if (!_window || !_window->valid())
+		return false;
+
+	bool pressed = false;
+	_window->frame(
+	    [&](Ui& ui)
+	    {
+		    auto& p = ui.painter();
+		    const auto& t = ui.theme();
+		    const float x = metrics::padding;
+		    const float width = ui.width() - 2.0f * metrics::padding;
+		    const auto msg = compact(_msg);
+
+		    Icon icon = Icon::None;
+		    Tone tone = Tone::Accent;
+		    const char* label = "Cancel";
+		    switch (_type_active)
+		    {
+			    case SdlConnectionDialogWrapper::MSG_WARN:
+				    icon = Icon::Warning;
+				    tone = Tone::Warning;
+				    break;
+			    case SdlConnectionDialogWrapper::MSG_ERROR:
+				    icon = Icon::Error;
+				    tone = Tone::Danger;
+				    label = "Close";
+				    break;
+			    default:
+				    break;
+		    }
+
+		    float y = metrics::padding;
+		    const float h = dialogHeader(ui, x, y, width, icon, tone, _title, msg);
+		    if (icon == Icon::None)
+		    {
+			    /* still working: a ring that turns once a second */
+			    const SDL_FPoint center = { x + 20.0f, y + 20.0f };
+			    const SDL_FRect tile = { x, y, 40.0f, 40.0f };
+			    p.fillRoundRect(tile, 10.0f, t.accentSubtle);
+			    p.strokeRoundRect({ center.x - 10.0f, center.y - 10.0f, 20.0f, 20.0f }, 10.0f, 2.5f,
+			                      withAlpha(t.accentText, 0x40));
+			    const float turns = static_cast<float>((ui.now() - _since) % 1000) / 1000.0f;
+			    p.spinner(center, 10.0f, 2.5f, turns, t.accentText);
+		    }
+		    y += h + headerGap;
+
+		    const std::vector<DialogButton> buttons = { { buttonId, label,
+			                                              ButtonStyle::Secondary } };
+		    if (dialogButtons(ui, x, y, width, buttons))
+			    pressed = true;
+		    if (ui.takeKey(SDLK_ESCAPE) || ui.takeKey(SDLK_RETURN) || ui.takeKey(SDLK_KP_ENTER))
+			    pressed = true;
+	    });
+	return pressed;
+}
+
+void SDLConnectionDialog::abort()
+{
+	freerdp_abort_connect_context(_context);
+	std::ignore = sdl_push_quit();
 }
 
 bool SDLConnectionDialog::wait(bool ignoreRdpContext)
@@ -175,283 +284,121 @@ bool SDLConnectionDialog::wait(bool ignoreRdpContext)
 
 bool SDLConnectionDialog::handle(const SDL_Event& event)
 {
-	Uint32 windowID = 0;
-	if (_window)
-	{
-		windowID = SDL_GetWindowID(_window.get());
-	}
-
 	switch (event.type)
 	{
 		case SDL_EVENT_USER_RETRY_DIALOG:
 		{
 			std::scoped_lock lock(_mux);
+			s_tickQueued = false;
 			auto type = static_cast<SdlConnectionDialogWrapper::MsgType>(event.user.code);
 			return updateMsg(type);
 		}
 		case SDL_EVENT_QUIT:
+		{
+			std::scoped_lock lock(_mux);
 			resetTimer();
 			destroyWindow();
 			return false;
-		case SDL_EVENT_KEY_DOWN:
-		case SDL_EVENT_KEY_UP:
-			if (visible())
-			{
-				auto& ev = reinterpret_cast<const SDL_KeyboardEvent&>(event);
-				if (!update())
-					return false;
-				switch (event.key.key)
-				{
-					case SDLK_RETURN:
-					case SDLK_RETURN2:
-					case SDLK_ESCAPE:
-					case SDLK_KP_ENTER:
-						if (event.type == SDL_EVENT_KEY_UP)
-						{
-							freerdp_abort_connect_context(_context);
-							std::ignore = sdl_push_quit();
-						}
-						break;
-					case SDLK_TAB:
-						if (!_buttons.set_highlight_next())
-							return false;
-						break;
-					default:
-						break;
-				}
-
-				return windowID == ev.windowID;
-			}
-			return false;
-		case SDL_EVENT_MOUSE_MOTION:
-			if (visible())
-			{
-				auto& ev = reinterpret_cast<const SDL_MouseMotionEvent&>(event);
-
-				_buttons.set_mouseover(event.button.x, event.button.y);
-				if (!update())
-					return false;
-				return windowID == ev.windowID;
-			}
-			return false;
-		case SDL_EVENT_MOUSE_BUTTON_DOWN:
-		case SDL_EVENT_MOUSE_BUTTON_UP:
-			if (visible())
-			{
-				auto& ev = reinterpret_cast<const SDL_MouseButtonEvent&>(event);
-				if (!update())
-					return false;
-
-				auto button = _buttons.get_selected(event.button);
-				if (button)
-				{
-					if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
-					{
-						freerdp_abort_connect_context(_context);
-						std::ignore = sdl_push_quit();
-					}
-				}
-
-				return windowID == ev.windowID;
-			}
-			return false;
-		case SDL_EVENT_MOUSE_WHEEL:
-			if (visible())
-			{
-				auto& ev = reinterpret_cast<const SDL_MouseWheelEvent&>(event);
-				if (!update())
-					return false;
-				return windowID == ev.windowID;
-			}
-			return false;
-		case SDL_EVENT_FINGER_UP:
-		case SDL_EVENT_FINGER_DOWN:
-			if (visible())
-			{
-				auto& ev = reinterpret_cast<const SDL_TouchFingerEvent&>(event);
-				if (!update())
-					return false;
-				return windowID == ev.windowID;
-			}
-			return false;
+		}
 		default:
-			if ((event.type >= SDL_EVENT_WINDOW_FIRST) && (event.type <= SDL_EVENT_WINDOW_LAST))
-			{
-				auto& ev = reinterpret_cast<const SDL_WindowEvent&>(event);
-				switch (ev.type)
-				{
-					case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-						if (windowID == ev.windowID)
-						{
-							freerdp_abort_connect_context(_context);
-							std::ignore = sdl_push_quit();
-						}
-						break;
-					default:
-						if (!update())
-							return false;
-						if (!setModal())
-							return false;
-						break;
-				}
-
-				return windowID == ev.windowID;
-			}
-			return false;
+			break;
 	}
+
+	std::scoped_lock lock(_mux);
+	if (!_window || !_window->valid())
+		return false;
+
+	const bool isWindowEvent =
+	    (event.type >= SDL_EVENT_WINDOW_FIRST) && (event.type <= SDL_EVENT_WINDOW_LAST);
+	if (isWindowEvent)
+		setModal();
+
+	if (!_window->dispatch(event))
+		return false;
+
+	if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+	{
+		abort();
+		return true;
+	}
+
+	/* the frame takes the input in, the one after it shows what the input changed */
+	bool pressed = draw();
+	if (!pressed && (_window->ui().timeout() == 0))
+		pressed = draw();
+	if (pressed)
+		abort();
+	return true;
 }
 
 bool SDLConnectionDialog::visible() const
 {
 	std::scoped_lock lock(_mux);
-	return SdlWidgetList::visible();
+	if (!_window || !_window->valid())
+		return false;
+
+	auto flags = SDL_GetWindowFlags(_window->handle());
+	return (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
+}
+
+void SDLConnectionDialog::suspend()
+{
+	std::scoped_lock lock(_mux);
+	_suspended++;
+	destroyWindow();
+}
+
+void SDLConnectionDialog::resume()
+{
+	std::scoped_lock lock(_mux);
+	if (_suspended > 0)
+		_suspended--;
+	if ((_suspended == 0) && _wanted)
+		std::ignore = createWindow();
 }
 
 bool SDLConnectionDialog::createWindow()
 {
-	destroyWindow();
-
-	const size_t widget_height = 50;
-	const size_t widget_width = 600;
-	/* Wrapped connection text is set in a plain UI size and rendered at its
-	 * natural size; the window height follows the measured text instead of a
-	 * fixed 300px box that a 64pt texture was squeezed into. */
-	constexpr int text_font_ptSize = 22;
-
-#if defined(WITH_SDL_IMAGE_DIALOGS)
-	const auto text_x = static_cast<float>(widget_width) / 4.0f;
-	const auto text_w = static_cast<float>(widget_width) * 3.0f / 4.0f;
-#else
-	const auto text_x = static_cast<float>(hpadding);
-	const auto text_w = static_cast<float>(widget_width) - 2.0f * static_cast<float>(hpadding);
-#endif
-	/* SdlWidget adds its own 10px padding on both sides of wrapped text. */
-	const size_t wrap_width = static_cast<size_t>(text_w) - 20;
-
-	int measured_width = 0;
-	int measured_height = 0;
-	std::ignore = SdlWidget::measure_wrapped_text(_msg, wrap_width, text_font_ptSize,
-	                                              measured_width, measured_height);
-	std::ignore = measured_width;
-	size_t text_height = measured_height > 0 ? static_cast<size_t>(measured_height) : 120;
-
-	/* Cap the window at three quarters of the primary display's usable height;
-	 * longer text is scaled down uniformly by the widget instead. */
-	size_t max_total_height = 480;
-	if (const auto display = SDL_GetPrimaryDisplay(); display != 0)
+	const bool fresh = !_window || !_window->valid();
+	if (fresh)
 	{
-		SDL_Rect usable{};
-		if (SDL_GetDisplayUsableBounds(display, &usable) && usable.h > 0)
-			max_total_height = static_cast<size_t>(usable.h) * 3 / 4;
-	}
-	const size_t vertical_chrome = widget_height + 3 * static_cast<size_t>(vpadding);
-	const size_t max_text_height =
-	    max_total_height > vertical_chrome ? max_total_height - vertical_chrome : text_height;
-	text_height = std::min(text_height, max_text_height);
-	/* Keep even a one-line message from collapsing to a sliver. */
-	const size_t min_text_height = 60;
-	if (text_height < min_text_height && max_text_height >= min_text_height)
-		text_height = min_text_height;
-
-	const size_t total_height =
-	    static_cast<size_t>(vpadding) + text_height + vpadding + widget_height + vpadding;
-
-	if (!reset(_title, widget_width, total_height))
-		return false;
-
-	if (!setModal())
-		return false;
-
-	SDL_Color res_bgcolor;
-	switch (_type_active)
-	{
-		case SdlConnectionDialogWrapper::MSG_INFO:
-			res_bgcolor = infocolor;
-			break;
-		case SdlConnectionDialogWrapper::MSG_WARN:
-			res_bgcolor = warncolor;
-			break;
-		case SdlConnectionDialogWrapper::MSG_ERROR:
-			res_bgcolor = errorcolor;
-			break;
-		case SdlConnectionDialogWrapper::MSG_DISCARD:
-		default:
-			res_bgcolor = _backgroundcolor;
-			break;
+		_parent = nullptr;
+		_since = SDL_GetTicks();
+		_window = std::make_unique<Window>(_title, dialogWidth, 160.0f);
+		if (!_window->valid())
+		{
+			_window.reset();
+			return false;
+		}
 	}
 
-#if defined(WITH_SDL_IMAGE_DIALOGS)
-	std::string res_name;
-	switch (_type_active)
+	SDL_SetWindowTitle(_window->handle(), _title.c_str());
+	resize();
+	setModal();
+	if (fresh)
+		_window->show();
+
+	/* only a connection in progress moves */
+	const bool moving = (_type_active == SdlConnectionDialogWrapper::MSG_INFO);
+	if (moving && (_ticker == 0))
+		_ticker = SDL_AddTimer(tickMs, &SDLConnectionDialog::tick, nullptr);
+	else if (!moving && (_ticker != 0))
 	{
-		case SdlConnectionDialogWrapper::MSG_INFO:
-			res_name = "icon_info.svg";
-			break;
-		case SdlConnectionDialogWrapper::MSG_WARN:
-			res_name = "icon_warning.svg";
-			break;
-		case SdlConnectionDialogWrapper::MSG_ERROR:
-			res_name = "icon_error.svg";
-			break;
-		case SdlConnectionDialogWrapper::MSG_DISCARD:
-		default:
-			res_name = "";
-			break;
+		SDL_RemoveTimer(_ticker);
+		_ticker = 0;
 	}
 
-	const auto height = text_height > vpadding ? static_cast<float>(text_height - vpadding) / 2.0f
-	                                           : static_cast<float>(text_height) / 2.0f;
-	SDL_FRect iconRect{ hpadding, vpadding, widget_width / 4.0f - 2.0f * hpadding, height };
-	widget_cfg_t icon{ textcolor,
-		               res_bgcolor,
-		               { _renderer, iconRect,
-		                 SDL3ResourceManager::get(SDLResourceManager::typeImages(), res_name) } };
-	_list.emplace_back(std::move(icon));
-
-	iconRect.y += height;
-
-	widget_cfg_t logo{ textcolor,
-		               _backgroundcolor,
-		               { _renderer, iconRect,
-		                 SDL3ResourceManager::get(SDLResourceManager::typeImages(),
-		                                          "FreeRDP_Icon.svg") } };
-	_list.emplace_back(std::move(logo));
-
-#endif
-
-	const SDL_FRect rect = { text_x, static_cast<float>(vpadding), text_w,
-	                         static_cast<float>(text_height) };
-
-	widget_cfg_t w{ textcolor, _backgroundcolor, { _renderer, rect, text_font_ptSize } };
-	if (!w.widget.set_wrap(true, wrap_width))
-		return false;
-	_list.emplace_back(std::move(w));
-
-	const std::vector<int> buttonids = { 1 };
-	const std::vector<std::string> buttonlabels = { "cancel" };
-	if (!_buttons.populate(_renderer, buttonlabels, buttonids, widget_width,
-	                       static_cast<Sint32>(static_cast<size_t>(vpadding) + text_height +
-	                                           static_cast<size_t>(vpadding)),
-	                       static_cast<Sint32>(widget_width / 2),
-	                       static_cast<Sint32>(widget_height)))
-		return false;
-	if (!_buttons.set_highlight(0))
-		return false;
-
-	if (!SDL_ShowWindow(_window.get()))
-		return false;
-	if (!SDL_RaiseWindow(_window.get()))
-		return false;
-
+	std::ignore = draw();
 	return true;
 }
 
 void SDLConnectionDialog::destroyWindow()
 {
-	_buttons.clear();
-	_list.clear();
-	_renderer = nullptr;
-	_window = nullptr;
+	if (_ticker != 0)
+		SDL_RemoveTimer(_ticker);
+	_ticker = 0;
+	_window.reset();
+	_parent = nullptr;
 }
 
 bool SDLConnectionDialog::show(SdlConnectionDialogWrapper::MsgType type, const char* fmt,
@@ -518,4 +465,14 @@ Uint32 SDLConnectionDialog::timeout(void* pvthis, [[maybe_unused]] SDL_TimerID t
 	std::ignore = self->hide();
 	self->_running = false;
 	return 0;
+}
+
+Uint32 SDLConnectionDialog::tick([[maybe_unused]] void* unused,
+                                 [[maybe_unused]] SDL_TimerID timerID, Uint32 intervalMS)
+{
+	/* One frame at a time: when the main thread is busy the ticks do not pile up. */
+	if (!s_tickQueued.exchange(true))
+		std::ignore =
+		    sdl_push_user_event(SDL_EVENT_USER_RETRY_DIALOG, SdlConnectionDialogWrapper::MSG_NONE);
+	return intervalMS;
 }
