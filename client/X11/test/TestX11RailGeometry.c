@@ -2744,7 +2744,7 @@ static BOOL test_context_lifecycle(xfContext* xfc)
 		CHECK(other.xfRail && other.xfRail != xfc->xfRail);
 		CHECK(other.rail == &rail && rail.custom == &other);
 		CHECK(other.xfRail->windows && other.xfRail->iconCache);
-		CHECK(!other.xfRail->geometryPending);
+		CHECK(!other.xfRail->inputWatches && !other.xfRail->geometryPending);
 		CHECK(!other.xfRail->activeWindowId && !other.xfRail->localMoveWindowId);
 		CHECK(!other.xfRail->geometryGeneration);
 		xfRailContext* context = other.xfRail;

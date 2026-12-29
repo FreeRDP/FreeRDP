@@ -554,6 +554,14 @@ BOOL xf_generic_ButtonEvent_(xfContext* xfc, int x, int y, int button, Window wi
 			{
 				/* make sure window exists */
 				xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, window, FALSE);
+				if (appWindow && down && appWindow->inputHandle &&
+				    (window == appWindow->inputHandle))
+				{
+					/* An input-only margin has no WM focus policy of its own. */
+					const Atom active = XInternAtom(xfc->display, "_NET_ACTIVE_WINDOW", False);
+					xf_SendClientEvent(xfc, appWindow->handle, active, 3, 1,
+					                   (int)xfc->lastInputTime, None);
+				}
 				xf_rail_return_window(appWindow, FALSE, FALSE);
 				if (!appWindow)
 					return TRUE;
@@ -614,6 +622,7 @@ static BOOL xf_grab_kbd(xfContext* xfc)
 
 static BOOL xf_event_ButtonPress(xfContext* xfc, const XButtonEvent* event, BOOL app)
 {
+	xfc->lastInputTime = event->time;
 	xf_grab_mouse(xfc);
 
 	if (xfc->xi_event || xfc->xi_rawevent || (xfc->common.mouse_grabbed && xf_use_rel_mouse(xfc)))
@@ -627,6 +636,7 @@ static BOOL xf_event_ButtonPress(xfContext* xfc, const XButtonEvent* event, BOOL
 
 static BOOL xf_event_ButtonRelease(xfContext* xfc, const XButtonEvent* event, BOOL app)
 {
+	xfc->lastInputTime = event->time;
 	xf_grab_mouse(xfc);
 
 	if (xfc->xi_event || xfc->xi_rawevent || (xfc->common.mouse_grabbed && xf_use_rel_mouse(xfc)))
@@ -1010,6 +1020,7 @@ static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 			appWindow->is_mapped = TRUE;
 			if (appWindow->stateGeometryPending)
 				xf_rail_schedule_geometry(xfc, appWindow, 0);
+			xf_UpdateWindowInputRegion(xfc, appWindow);
 			if (appWindow->surfaceStale)
 			{
 				const UINT64 windowId = appWindow->windowId;
@@ -1041,6 +1052,7 @@ static BOOL xf_event_UnmapNotify(xfContext* xfc, const XUnmapEvent* event, BOOL 
 		if (appWindow)
 		{
 			appWindow->is_mapped = FALSE;
+			xf_UpdateWindowInputRegion(xfc, appWindow);
 		}
 		xf_rail_return_window(appWindow, FALSE, FALSE);
 	}
@@ -1060,6 +1072,14 @@ static BOOL xf_event_PropertyNotify(xfContext* xfc, const XPropertyEvent* event,
 	{
 		if (xfc->remote_app && xfc->rail)
 			return xf_rail_schedule_workarea(xfc);
+	}
+	/* A WM can keep unmanaged windows on top when it raises a window. Then a
+	 * margin helper covers a window which is above the owner of the helper. */
+	if ((event->window == root) && (event->atom == xfc->NET_CLIENT_LIST_STACKING))
+	{
+		if (xfc->remote_app)
+			xf_RestackWindowInputRegions(xfc);
+		return TRUE;
 	}
 
 	/*
@@ -1357,6 +1377,9 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 	rdpSettings* settings = xfc->common.context.settings;
 	WINPR_ASSERT(settings);
 
+	if (xfc->remote_app && xfc->xfRail && xfc->xfRail->windows &&
+	    xf_WindowInputAncestorEvent(xfc, event))
+		return TRUE;
 	if (xfc->remote_app && xfc->xfRail && xfc->xfRail->localMoveWindowId)
 	{
 		BOOL handled = FALSE;
@@ -1401,6 +1424,15 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 
 		if (appWindow)
 		{
+			if (appWindow->inputHandle && (target == appWindow->inputHandle) &&
+			    (event->type != MotionNotify) && (event->type != ButtonPress) &&
+			    (event->type != ButtonRelease) && (event->type != EnterNotify) &&
+			    (event->type != LeaveNotify))
+			{
+				/* Auxiliary mapping/configure events are not application geometry. */
+				xf_rail_return_window(appWindow, FALSE, TRUE);
+				return TRUE;
+			}
 			/* Update "current" window for cursor change orders */
 			xfc->appWindow = appWindow;
 
@@ -1511,6 +1543,16 @@ BOOL xf_event_process(freerdp* instance, const XEvent* event)
 
 		case UnmapNotify:
 			status = xf_event_UnmapNotify(xfc, &event->xunmap, xfc->remote_app);
+			break;
+
+		case ReparentNotify:
+			if (xfc->remote_app)
+			{
+				xfAppWindow* owner = xf_AppWindowFromX11Window(xfc, event->xreparent.window, TRUE);
+				if (owner)
+					xf_UpdateWindowInputRegion(xfc, owner);
+				xf_rail_return_window(owner, FALSE, TRUE);
+			}
 			break;
 
 		case MappingNotify:

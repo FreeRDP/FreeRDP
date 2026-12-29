@@ -154,6 +154,11 @@ struct xf_app_window
 	GC gc;
 	int shmid;
 	Window handle;
+	/* Input-only ring for the server's transparent, hit-testable margins. */
+	Window inputHandle;
+	Window inputAncestors[64];
+	size_t inputAncestorCount;
+	BOOL inputMapped;
 	Window* xfwin;
 	BOOL fullscreen;
 	BOOL decorations;
@@ -188,6 +193,7 @@ typedef struct
 	wHashTable* windows;
 	XContext windowContext;
 	xfRailIconCache* iconCache;
+	struct xf_input_watch* inputWatches;
 	UINT64 geometryGeneration;
 	HANDLE geometryEvent;
 	xfAppWindow* geometryPending;

@@ -332,6 +332,7 @@ static BOOL xf_rail_apply_configure_geometry(xfContext* xfc, xfAppWindow* appWin
 	if (appWindow->configureGeometryPending)
 		xf_rail_schedule_geometry(xfc, appWindow, 50);
 	xf_UpdateWindowVisibilityRects(xfc, appWindow);
+	xf_UpdateWindowInputRegion(xfc, appWindow);
 	return rc;
 }
 
@@ -372,6 +373,7 @@ BOOL xf_rail_update_configure_geometry(xfContext* xfc, xfAppWindow* appWindow,
 			 * current root position and size, never a new position + old event size. */
 			appWindow->configureGeometryPending = TRUE;
 			xf_rail_schedule_geometry(xfc, appWindow, 0);
+			xf_UpdateWindowInputRegion(xfc, appWindow);
 			WLog_Print(xfc->log, WLOG_DEBUG,
 			           "[rail-geometry] defer child configure windowId=0x%08" PRIx64
 			           " event=%d,%d %dx%d until end of X11 event batch",
@@ -1727,6 +1729,7 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 	{
 	    xf_SetWindowRects(xfc, appWindow, appWindow->windowRects, appWindow->numWindowRects);
 	}*/
+	xf_UpdateWindowInputRegion(xfc, appWindow);
 	rc = TRUE;
 fail:
 	xf_rail_return_window(appWindow, FALSE, FALSE);
@@ -2536,10 +2539,11 @@ int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 		xfc->rail = nullptr;
 	}
 
-	/* Window destructors still use the context to cancel queued work.
-	 * Free it only after their cleanup. */
+	/* Window destructors still use the context to cancel queued work and
+	 * release shared ancestor watches. Free it only after their cleanup. */
 	HashTable_Free(context->windows);
 	context->windows = nullptr;
+	xf_ClearWindowInputWatches(xfc);
 	RailIconCache_Free(context->iconCache);
 	xfc->appWindow = nullptr;
 	xfc->xfRail = nullptr;

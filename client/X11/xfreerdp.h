@@ -239,6 +239,7 @@ struct xf_context
 	Atom NET_NUMBER_OF_DESKTOPS;
 	Atom NET_CURRENT_DESKTOP;
 	Atom NET_WORKAREA;
+	Atom NET_CLIENT_LIST_STACKING;
 
 	Atom NET_SUPPORTED;
 	Atom NET_SUPPORTING_WM_CHECK;
@@ -309,6 +310,7 @@ struct xf_context
 
 	/* value to be sent over wire for each logical client mouse button */
 	button_map button_map[NUM_BUTTONS_MAPPED];
+	Time lastInputTime;
 	BYTE savedMaximizedState;
 	UINT32 locked;
 	BOOL wasRightCtrlAlreadyPressed;
