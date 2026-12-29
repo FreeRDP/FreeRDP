@@ -193,6 +193,8 @@ typedef struct
 	xfAppWindow* geometryPending;
 	UINT32 activeWindowId;
 	UINT64 localMoveWindowId;
+	/* A retired pointer gesture was still held: its later release is not new input. */
+	BOOL retiredPointerHeld;
 #if defined(WITH_VERBOSE_WINPR_ASSERT)
 	BOOL windowsLocked;
 	const char* whereFkt;
@@ -242,8 +244,8 @@ WINPR_ATTR_NODISCARD
 BOOL xf_rail_handle_local_move(xfContext* xfc, int type, int detail, BOOL positioned, int rootX,
                                int rootY, BOOL* handled);
 
-/* The window's X11 drawable was unmapped or destroyed: forget its gesture and
- * discard geometry work that needs the drawable. */
+/* The window's X11 drawable was unmapped or destroyed: finish its pointer
+ * gesture once and discard geometry work that needs the drawable. */
 void xf_rail_window_withdrawn(xfContext* xfc, xfAppWindow* appWindow, BOOL unmapped);
 
 /* The WM reported geometry while a server-initiated gesture was starting. */

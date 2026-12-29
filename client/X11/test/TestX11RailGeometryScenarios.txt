@@ -15,4 +15,5 @@ mouse-modifiers
 invalid-mode
 context-lifecycle
 focus-during-move
+hidden-move-release
 key-dispatch
