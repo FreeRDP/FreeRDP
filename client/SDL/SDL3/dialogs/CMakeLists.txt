@@ -16,6 +16,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 set(SRCS
+    sdl_ui_theme.hpp
+    sdl_ui_theme.cpp
+    sdl_ui_painter.hpp
+    sdl_ui_painter.cpp
+    sdl_ui.hpp
+    sdl_ui.cpp
+    sdl_ui_dialog.hpp
+    sdl_ui_dialog.cpp
     sdl_button.hpp
     sdl_button.cpp
     sdl_buttons.hpp
