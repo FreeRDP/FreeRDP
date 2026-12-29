@@ -95,8 +95,10 @@ struct S_FREERDP_AV1_CONTEXT
 	int webcodecs; /* VideoDecoder handle, 0 if unused */
 #endif
 #if defined(WITH_AV1_VIDEOTOOLBOX)
-	AV1_VT* vt;    /* nullptr without a hardware AV1 decoder */
-	bool vtStream; /* the current stream is VideoToolbox's (else the software decoder's) */
+	AV1_VT* vt;       /* nullptr without a hardware AV1 decoder */
+	bool vtStream;    /* the current stream is VideoToolbox's (else the software decoder's) */
+	bool hwPicture;   /* FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE */
+	bool unconverted; /* the last picture is VideoToolbox's and was not converted */
 #endif
 	BYTE* yuvdata[3];
 	UINT32 yuvWidth;
@@ -228,6 +230,14 @@ static BOOL av1_aom_damage(const FREERDP_AV1_CONTEXT* av1, const RECTANGLE_16* r
 BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option,
                                     UINT32 value)
 {
+	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
+	{
+#if defined(WITH_AV1_VIDEOTOOLBOX)
+		av1->hwPicture = value != 0;
+#endif
+		/* only a request, the other decoders have no such pictures */
+		return !av1->encoder;
+	}
 #if defined(WITH_LIBAOM)
 	switch (option)
 	{
@@ -301,6 +311,10 @@ BOOL freerdp_av1_context_set_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEX
 
 UINT32 freerdp_av1_context_get_option(FREERDP_AV1_CONTEXT* av1, FREERDP_AV1_CONTEXT_OPTION option)
 {
+#if defined(WITH_AV1_VIDEOTOOLBOX)
+	if (option == FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE)
+		return av1->hwPicture ? 1 : 0;
+#endif
 #if defined(WITH_LIBAOM)
 	switch (option)
 	{
@@ -735,6 +749,56 @@ static INT32 av1_dav1d_drain_one(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD
 }
 #endif
 
+#if defined(WITH_AV1_VIDEOTOOLBOX)
+static INT32 av1_convert_vt_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData, DWORD DstFormat,
+                                    UINT32 nDstStep, UINT32 nDstWidth, UINT32 nDstHeight,
+                                    const RECTANGLE_16* regionRects, UINT32 numRegionRect)
+{
+	AV1_VT_PICTURE pic = WINPR_C_ARRAY_INIT;
+	if (!av1_vt_get_planes(av1->vt, &pic))
+		return -1;
+	return av1_convert_planar(av1, pic.i444, pic.planes, pic.strides, pic.width, pic.height,
+	                          pDstData, DstFormat, nDstStep, nDstWidth, nDstHeight, regionRects,
+	                          numRegionRect);
+}
+#endif
+
+void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
+{
+#if defined(WITH_AV1_VIDEOTOOLBOX)
+	if (av1 && av1->unconverted)
+		return av1_vt_get_image(av1->vt);
+#endif
+	return nullptr;
+}
+
+BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
+                                         WINPR_ATTR_UNUSED BYTE* pDstData,
+                                         WINPR_ATTR_UNUSED DWORD DstFormat,
+                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
+                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
+                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
+{
+#if defined(WITH_AV1_VIDEOTOOLBOX)
+	if (av1 && av1->unconverted && pDstData)
+		return av1_convert_vt_picture(av1, pDstData, DstFormat, nDstStep, av1->yuvWidth,
+		                              av1->yuvHeight, regionRects, numRegionRects) == TRUE;
+#endif
+	return FALSE;
+}
+
+#if defined(WITH_DAV1D) || defined(WITH_LIBAOM)
+static void av1_software_decoded(FREERDP_AV1_CONTEXT* av1, BOOL picture)
+{
+	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
+#if defined(WITH_AV1_VIDEOTOOLBOX)
+	/* until then the last one of VideoToolbox can still be converted */
+	if (picture)
+		av1->unconverted = false;
+#endif
+}
+#endif
+
 BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
                                          FREERDP_DECODE_RESULT* result)
 {
@@ -769,13 +833,16 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
 	if (av1->vt && av1->vtStream)
 	{
 		av1->lastDecode.backend = "VideoToolbox";
-		AV1_VT_PICTURE pic = WINPR_C_ARRAY_INIT;
-		const INT32 vrc = av1_vt_decode(av1->vt, pSrcData, SrcSize, &pic);
+		const INT32 vrc = av1_vt_decode(av1->vt, pSrcData, SrcSize);
 		if (vrc == TRUE)
 		{
-			const INT32 crc = av1_convert_planar(av1, pic.i444, pic.planes, pic.strides, pic.width,
-			                                     pic.height, pDstData, DstFormat, nDstStep,
-			                                     nDstWidth, nDstHeight, regionRects, numRegionRect);
+			/* the caller converts what it needs, see freerdp_av1_context_get_picture */
+			av1->unconverted = av1->hwPicture && (av1_vt_get_image(av1->vt) != nullptr);
+			const INT32 crc =
+			    av1->unconverted
+			        ? TRUE
+			        : av1_convert_vt_picture(av1, pDstData, DstFormat, nDstStep, nDstWidth,
+			                                 nDstHeight, regionRects, numRegionRect);
 			if (crc >= 0)
 				av1->lastDecode.status = FREERDP_DECODE_PICTURE;
 			return crc;
@@ -877,7 +944,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
 		picture = TRUE;
 	}
 
-	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
+	av1_software_decoded(av1, picture);
 	return TRUE;
 #elif defined(WITH_LIBAOM)
 	BOOL picture = FALSE;
@@ -964,7 +1031,7 @@ INT32 freerdp_av1_decompress(FREERDP_AV1_CONTEXT* av1, const BYTE* pSrcData, UIN
 		picture = TRUE;
 	}
 
-	av1->lastDecode.status = picture ? FREERDP_DECODE_PICTURE : FREERDP_DECODE_NO_PICTURE;
+	av1_software_decoded(av1, picture);
 	return TRUE;
 #endif
 }
@@ -1023,6 +1090,7 @@ BOOL freerdp_av1_context_reset(FREERDP_AV1_CONTEXT* av1, UINT32 width, UINT32 he
 		}
 		else
 			av1_vt_reset(av1->vt);
+		av1->unconverted = false;
 		av1->vtStream = (av1->vt != nullptr);
 #endif
 #if defined(WITH_AV1_WEBCODECS)
@@ -1259,5 +1327,20 @@ FREERDP_AV1_CONTEXT* freerdp_av1_context_new(BOOL Compressor)
 	ctx->Compressor = Compressor;
 	ctx->log = WLog_Get(TAG);
 	return ctx;
+}
+
+void* freerdp_av1_context_get_picture(WINPR_ATTR_UNUSED const FREERDP_AV1_CONTEXT* av1)
+{
+	return nullptr;
+}
+
+BOOL freerdp_av1_context_convert_picture(WINPR_ATTR_UNUSED FREERDP_AV1_CONTEXT* av1,
+                                         WINPR_ATTR_UNUSED BYTE* pDstData,
+                                         WINPR_ATTR_UNUSED DWORD DstFormat,
+                                         WINPR_ATTR_UNUSED UINT32 nDstStep,
+                                         WINPR_ATTR_UNUSED const RECTANGLE_16* regionRects,
+                                         WINPR_ATTR_UNUSED UINT32 numRegionRects)
+{
+	return FALSE;
 }
 #endif

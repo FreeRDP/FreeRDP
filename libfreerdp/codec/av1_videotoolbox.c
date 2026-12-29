@@ -60,16 +60,16 @@ struct S_AV1_VT
 	CMVideoFormatDescriptionRef format;
 	BYTE* seq; /* the sequence header OBU the session was made for */
 	size_t seqSize;
-	BOOL i444;
 	BOOL decoded; /* a frame of the session's stream came out */
 
 	BYTE* sample; /* the temporal unit without temporal delimiters and padding */
 	size_t sampleCapacity;
 
-	OSStatus outStatus;         /* of the last output callback */
-	CVImageBufferRef pending;   /* the output of the last decode */
-	CVPixelBufferRef handedOut; /* locked, its planes are in the caller's AV1_VT_PICTURE */
-	BYTE* chroma[2];            /* Cb and Cr of a bi-planar picture, apart */
+	OSStatus outStatus;       /* of the last output callback */
+	CVImageBufferRef pending; /* the output of the last decode */
+	CVPixelBufferRef picture; /* the last picture */
+	BOOL locked;              /* the planes of picture are in the caller's AV1_VT_PICTURE */
+	BYTE* chroma[2];          /* Cb and Cr of a bi-planar picture, apart */
 	size_t chromaSize;
 };
 
@@ -252,22 +252,23 @@ static BOOL av1_vt_parse_sequence_header(const BYTE* p, size_t size, AV1_VT_SEQ*
 
 static void av1_vt_release_picture(AV1_VT* vt)
 {
-	if (vt->handedOut)
-	{
-		CVPixelBufferUnlockBaseAddress(vt->handedOut, kCVPixelBufferLock_ReadOnly);
-		CVPixelBufferRelease(vt->handedOut);
-		vt->handedOut = nullptr;
-	}
-	if (vt->pending)
-	{
-		CVPixelBufferRelease(vt->pending);
-		vt->pending = nullptr;
-	}
+	if (vt->locked)
+		CVPixelBufferUnlockBaseAddress(vt->picture, kCVPixelBufferLock_ReadOnly);
+	CVPixelBufferRelease(vt->picture);
+	vt->picture = nullptr;
+	vt->locked = FALSE;
 }
 
+static void av1_vt_release_pending(AV1_VT* vt)
+{
+	CVPixelBufferRelease(vt->pending);
+	vt->pending = nullptr;
+}
+
+/* The last picture stays, it doesn't depend on the session */
 static void av1_vt_close(AV1_VT* vt)
 {
-	av1_vt_release_picture(vt);
+	av1_vt_release_pending(vt);
 	if (vt->session)
 	{
 		VTDecompressionSessionInvalidate(vt->session);
@@ -370,8 +371,21 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
 		                          : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 	SInt32 pf = WINPR_ASSERTING_INT_CAST(SInt32, pixelFormat);
 	CFNumberRef pfNumber = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pf);
-	CFDictionaryRef attributes =
-	    pfNumber ? av1_vt_dictionary(kCVPixelBufferPixelFormatTypeKey, pfNumber) : nullptr;
+	CFDictionaryRef surface =
+	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
+		                   &kCFTypeDictionaryValueCallBacks);
+	CFDictionaryRef attributes = nullptr;
+	if (pfNumber && surface)
+	{
+		/* the last two let Metal read the pictures */
+		const void* keys[] = { kCVPixelBufferPixelFormatTypeKey,
+		                       kCVPixelBufferIOSurfacePropertiesKey,
+		                       kCVPixelBufferMetalCompatibilityKey };
+		const void* values[] = { pfNumber, surface, kCFBooleanTrue };
+		attributes =
+		    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
+			                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	}
 	CFDictionaryRef specification = av1_vt_dictionary(
 	    kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
 
@@ -413,7 +427,6 @@ static INT32 av1_vt_open(AV1_VT* vt, const BYTE* obu, size_t obuSize, const BYTE
 	}
 	memcpy(vt->seq, obu, obuSize);
 	vt->seqSize = obuSize;
-	vt->i444 = i444;
 	WLog_Print(vt->log, WLOG_DEBUG,
 	           "VideoToolbox AV1 session: profile %" PRIu32 " level %" PRIu32 " %s %" PRIu32
 	           "x%" PRIu32 " %s range",
@@ -426,6 +439,8 @@ out:
 		CFRelease(specification);
 	if (attributes)
 		CFRelease(attributes);
+	if (surface)
+		CFRelease(surface);
 	if (pfNumber)
 		CFRelease(pfNumber);
 	if (extensions)
@@ -466,22 +481,39 @@ static BOOL av1_vt_reserve(AV1_VT* vt, size_t size)
 	return TRUE;
 }
 
-/* Hand the decoded picture to the caller: lock it, split a bi-planar CbCr plane. */
-static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
+void* av1_vt_get_image(const AV1_VT* vt)
 {
-	CVPixelBufferRef buffer = vt->pending;
-	vt->pending = nullptr;
-	if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+	WINPR_ASSERT(vt);
+	if (!vt->picture)
+		return nullptr;
+	switch (CVPixelBufferGetPixelFormatType(vt->picture))
 	{
-		CVPixelBufferRelease(buffer);
-		return -1;
+		case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+		case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+			return vt->picture;
+		default:
+			return nullptr;
 	}
-	vt->handedOut = buffer;
+}
+
+/* Lock the last picture, split a bi-planar CbCr plane. */
+BOOL av1_vt_get_planes(AV1_VT* vt, AV1_VT_PICTURE* pic)
+{
+	WINPR_ASSERT(vt);
+	WINPR_ASSERT(pic);
+
+	CVPixelBufferRef buffer = vt->picture;
+	if (!buffer)
+		return FALSE;
+	if (!vt->locked &&
+	    (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess))
+		return FALSE;
+	vt->locked = TRUE;
 
 	const size_t planes = CVPixelBufferGetPlaneCount(buffer);
 	pic->width = WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetWidth(buffer));
 	pic->height = WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetHeight(buffer));
-	pic->i444 = vt->i444;
+	pic->i444 = CVPixelBufferGetWidthOfPlane(buffer, 1) == CVPixelBufferGetWidth(buffer);
 	pic->planes[0] = CVPixelBufferGetBaseAddressOfPlane(buffer, 0);
 	pic->strides[0] =
 	    WINPR_ASSERTING_INT_CAST(UINT32, CVPixelBufferGetBytesPerRowOfPlane(buffer, 0));
@@ -499,7 +531,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
 	if (planes != 2)
 	{
 		WLog_Print(vt->log, WLOG_ERROR, "VideoToolbox picture with %" PRIuz " planes", planes);
-		return -1;
+		return FALSE;
 	}
 
 	const size_t cw = CVPixelBufferGetWidthOfPlane(buffer, 1);
@@ -507,7 +539,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
 	const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
 	const BYTE* cbcr = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
 	if (!cbcr || (stride < 2 * cw))
-		return -1;
+		return FALSE;
 	if (cw * ch > vt->chromaSize)
 	{
 		for (size_t i = 0; i < 2; i++)
@@ -517,7 +549,7 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
 		}
 		vt->chromaSize = (vt->chroma[0] && vt->chroma[1]) ? cw * ch : 0;
 		if (vt->chromaSize == 0)
-			return -1;
+			return FALSE;
 	}
 	for (size_t y = 0; y < ch; y++)
 	{
@@ -536,13 +568,10 @@ static INT32 av1_vt_picture(AV1_VT* vt, AV1_VT_PICTURE* pic)
 	return TRUE;
 }
 
-INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PICTURE* pic)
+INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize)
 {
 	WINPR_ASSERT(vt);
 	WINPR_ASSERT(pSrcData || (SrcSize == 0));
-	WINPR_ASSERT(pic);
-
-	av1_vt_release_picture(vt);
 
 	/* First check the whole temporal unit, so that bad input changes nothing, and see whether
 	 * it carries a frame at all (a temporal unit may hold a sequence header only). */
@@ -645,7 +674,7 @@ INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PIC
 
 	if (status != noErr)
 	{
-		av1_vt_release_picture(vt);
+		av1_vt_release_pending(vt);
 		if (!vt->decoded)
 		{
 			/* The first frame of the stream: a software decoder can take over from here. */
@@ -662,13 +691,18 @@ INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PIC
 	if (!vt->pending)
 		return FALSE;
 	vt->decoded = TRUE;
-	return av1_vt_picture(vt, pic);
+	av1_vt_release_picture(vt);
+	vt->picture = vt->pending;
+	vt->pending = nullptr;
+	return TRUE;
 }
 
 void av1_vt_reset(AV1_VT* vt)
 {
-	if (vt)
-		av1_vt_close(vt);
+	if (!vt)
+		return;
+	av1_vt_close(vt);
+	av1_vt_release_picture(vt);
 }
 
 AV1_VT* av1_vt_new(wLog* log)
@@ -692,7 +726,7 @@ void av1_vt_free(AV1_VT* vt)
 {
 	if (!vt)
 		return;
-	av1_vt_close(vt);
+	av1_vt_reset(vt);
 	for (size_t i = 0; i < 2; i++)
 		winpr_aligned_free(vt->chroma[i]);
 	free(vt->sample);

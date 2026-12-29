@@ -51,7 +51,9 @@ extern "C"
 		FREERDP_AV1_CONTEXT_OPTION_CQ_LEVEL, /**< the quality of FREERDP_AV1_Q and FREERDP_AV1_CQ,
 		                                          1 to 63 (lower is better); 0 leaves libaom's */
 		FREERDP_AV1_CONTEXT_OPTION_THREADS,  /**< encoder threads, 0 for up to 4 */
-		FREERDP_AV1_CONTEXT_OPTION_SPEED     /**< libaom's cpu-used, 0 (slowest) to 12 */
+		FREERDP_AV1_CONTEXT_OPTION_SPEED,    /**< libaom's cpu-used, 0 (slowest) to 12 */
+		FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE /**< see H264_CONTEXT_OPTION_HW_PICTURE,
+		                                           @since version 3.36.0 */
 	} FREERDP_AV1_CONTEXT_OPTION;
 
 	WINPR_ATTR_NODISCARD
@@ -91,6 +93,25 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	FREERDP_API BOOL freerdp_av1_context_get_last_decode(const FREERDP_AV1_CONTEXT* av1,
 	                                                     FREERDP_DECODE_RESULT* result);
+
+	/** @brief Get the last picture of freerdp_av1_decompress() as the platform's own object, see
+	 *  h264_context_get_picture()
+	 *
+	 *  @since version 3.36.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API void* freerdp_av1_context_get_picture(const FREERDP_AV1_CONTEXT* av1);
+
+	/** @brief Convert parts of the picture of freerdp_av1_context_get_picture() to RGB, see
+	 *  h264_context_convert_picture()
+	 *
+	 *  @since version 3.36.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API BOOL freerdp_av1_context_convert_picture(FREERDP_AV1_CONTEXT* av1, BYTE* pDstData,
+	                                                     DWORD DstFormat, UINT32 nDstStep,
+	                                                     const RECTANGLE_16* regionRects,
+	                                                     UINT32 numRegionRects);
 
 	FREERDP_API void freerdp_av1_context_free(FREERDP_AV1_CONTEXT* av1);
 
