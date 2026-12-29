@@ -1742,6 +1742,35 @@ static BOOL shadow_client_send_avc444(rdpShadowClient* client, const BYTE* pSrcD
 	return TRUE;
 }
 
+/* rect: what the encoder skipped, in the coordinates of the client's desktop */
+WINPR_ATTR_NODISCARD
+static BOOL shadow_client_hold_skipped(rdpShadowClient* client, const RECTANGLE_16* rect)
+{
+	WINPR_ASSERT(client);
+	WINPR_ASSERT(client->server);
+	WINPR_ASSERT(client->encoder);
+	WINPR_ASSERT(rect);
+
+	RECTANGLE_16 damage = *rect;
+	if (client->server->shareSubRect)
+	{
+		const RECTANGLE_16* sub = &client->server->subRect;
+		damage.left += sub->left;
+		damage.top += sub->top;
+		damage.right += sub->left;
+		damage.bottom += sub->top;
+	}
+
+	EnterCriticalSection(&(client->lock));
+	const BOOL rc =
+	    region16_union_rect(&(client->invalidRegion), &(client->invalidRegion), &damage);
+	LeaveCriticalSection(&(client->lock));
+
+	client->encoder->gfxHeld = TRUE;
+	client->encoder->skippedTick = GetTickCount64();
+	return rc;
+}
+
 WINPR_ATTR_NODISCARD
 static BOOL shadow_client_send_avc420(rdpShadowClient* client, const BYTE* pSrcData,
                                       UINT32 nSrcStep, UINT32 SrcFormat, UINT16 nWidth,
@@ -1783,14 +1812,10 @@ static BOOL shadow_client_send_avc420(rdpShadowClient* client, const BYTE* pSrcD
 
 	if (rc == 2)
 	{
-		/* Rate control deferred this input. Put the damage back into the
-		 * surface region: capture backends treat a non-empty region as pending
-		 * work and publish another frame even when the desktop itself does not
-		 * change again. The caller holds the surface lock while encoding. */
-		rdpShadowSurface* surface =
-		    client->inLobby ? client->server->lobby : client->server->surface;
-		if (surface &&
-		    !region16_union_rect(&(surface->invalidRegion), &(surface->invalidRegion), &regionRect))
+		/* Rate control deferred this input. Keep the damage in the client's own region: the
+		 * capture backends clear the one of the surface once every client had the frame. It goes
+		 * out with the next frame, or on its own when the desktop does not change again. */
+		if (!shadow_client_hold_skipped(client, &regionRect))
 			return FALSE;
 	}
 	else if (rc > 0)
@@ -3328,6 +3353,9 @@ static void shadow_client_sound_thread_stop(rdpShadowClient* client)
  * one that stops reading for longer than TcpAckTimeout (9 s) is disconnected by TCP anyway. */
 #define SHADOW_GFX_ACK_STALL_MS 2000u
 
+/* How often it is checked whether held damage can go out */
+#define SHADOW_GFX_HELD_INTERVAL_MS 100u
+
 /* GFX flow control: TRUE when this round's frame must wait. The server sent every damaged frame
  * however far the client was behind, and on a slow link the frames queued up in TCP for seconds:
  * the client showed old pictures, the sound and the pointer came late. Like xrdp, at most
@@ -3591,7 +3619,7 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 #endif
 
 		/* a frame that waits for an acknowledgement also goes out after a stall */
-		DWORD timeout = MIN(client->encoder->gfxHeld ? 100 : INFINITE,
+		DWORD timeout = MIN(client->encoder->gfxHeld ? SHADOW_GFX_HELD_INTERVAL_MS : INFINITE,
 		                    shadow_client_autodetect_timeout(client));
 		/* With a UDP tunnel on offer the channel manager is checked every second: it moves
 		 * the channels to the tunnel once it has waited long enough for the client's answers
@@ -3662,12 +3690,12 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 							WLog_ERR(TAG, "Failed to resize the graphics pipeline");
 							break;
 						}
+						client->encoder->gfxHeld = FALSE;
 						if (!shadow_client_send_surface_update(client, &gfxstatus))
 						{
 							WLog_ERR(TAG, "Failed to send surface update");
 							break;
 						}
-						client->encoder->gfxHeld = FALSE;
 					}
 					/* Screen size changed, do resize */
 					else if (!shadow_client_send_resize(client, &gfxstatus))
@@ -3691,12 +3719,12 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 				else
 				{
 					/* Send frame */
+					client->encoder->gfxHeld = FALSE;
 					if (!shadow_client_send_surface_update(client, &gfxstatus))
 					{
 						WLog_ERR(TAG, "Failed to send surface update");
 						break;
 					}
-					client->encoder->gfxHeld = FALSE;
 				}
 			}
 			else
@@ -3821,17 +3849,19 @@ static DWORD WINAPI shadow_client_thread(LPVOID arg)
 #endif
 
 		/* an acknowledgement (or a stall), or the output that drained, let the waiting damage
-		 * go: one frame of the surface as it is now, not the frames that were skipped */
+		 * go: one frame of the surface as it is now, not the frames that were skipped. What the
+		 * encoder skipped waits a moment before it is tried again. */
 		if (client->encoder->gfxHeld && client->activated && !client->suppressOutput &&
+		    (GetTickCount64() - client->encoder->skippedTick >= SHADOW_GFX_HELD_INTERVAL_MS) &&
 		    !shadow_client_output_blocked(client) &&
 		    !shadow_client_gfx_must_wait(client, &gfxstatus))
 		{
+			client->encoder->gfxHeld = FALSE;
 			if (!shadow_client_send_surface_update(client, &gfxstatus))
 			{
 				WLog_ERR(TAG, "Failed to send surface update");
 				goto fail;
 			}
-			client->encoder->gfxHeld = FALSE;
 		}
 		if (client->activated)
 			shadow_client_gfx_stats(client);
