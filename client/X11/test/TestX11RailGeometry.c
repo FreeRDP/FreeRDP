@@ -446,6 +446,20 @@ static BOOL acknowledge_window_request(xfContext* xfc)
 	return xf_rail_update_configure_geometry(xfc, &appWindow, &accepted);
 }
 
+/* The WM has not answered a request of this order yet. */
+static BOOL send_server_update(xfContext* xfc, const WINDOW_ORDER_INFO* info,
+                               const WINDOW_STATE_ORDER* state)
+{
+	return xfc->common.context.update->window->WindowUpdate(&xfc->common.context, info, state);
+}
+
+static BOOL is_requested(int x, int y, int width, int height)
+{
+	const xfWindowGeometry* requested = &appWindow.requestedGeometry;
+	return appWindow.windowGeometryPending && requested->x == x && requested->y == y &&
+	       requested->width == width && requested->height == height;
+}
+
 static BOOL apply_server_update(rdpContext* context, const WINDOW_ORDER_INFO* info,
                                 const WINDOW_STATE_ORDER* state)
 {
@@ -3175,6 +3189,131 @@ out:
 	return result;
 }
 
+/* A mouse move has just ended at 725,343. The server sized the window to 624x473 during the
+ * move, its last position of the window is an older one. */
+static BOOL drop_server_sized(xfContext* xfc)
+{
+	reset_completion_fixture(xfc, 0);
+	appWindow.localMoveGeometryTime = 0;
+	appWindow.rail_state = appWindow.showState = WINDOW_SHOW;
+	appWindow.resizeMarginLeft = appWindow.resizeMarginRight = 10;
+	appWindow.resizeMarginBottom = 10;
+	appWindow.x = appWindow.windowOffsetX = 645;
+	appWindow.y = appWindow.windowOffsetY = 275;
+	appWindow.width = appWindow.windowWidth = 415;
+	appWindow.height = appWindow.windowHeight = 315;
+	appWindow.local_move = (xfLocalMove){ .state = LMS_ACTIVE,
+		                                  .direction = NET_WM_MOVERESIZE_MOVE,
+		                                  .window_x = 645,
+		                                  .window_y = 275,
+		                                  .window_width = 415,
+		                                  .window_height = 315,
+		                                  .positionGeneration = appWindow.serverPositionGeneration,
+		                                  .sizeGeneration = appWindow.serverSizeGeneration };
+	queuedGeometryValid = FALSE;
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
+		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
+		                                           WINDOW_ORDER_FIELD_WND_SIZE };
+	const WINDOW_STATE_ORDER state = {
+		.windowOffsetX = 652, .windowOffsetY = 278, .windowWidth = 624, .windowHeight = 473
+	};
+	CHECK(send_server_update(xfc, &info, &state));
+	const XConfigureEvent local = {
+		.send_event = True, .x = 725, .y = 343, .width = 415, .height = 315
+	};
+	CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &local));
+	CHECK(xf_rail_end_local_move(xfc, &appWindow));
+	CHECK(appWindow.windowGeometryPending && appWindow.width == 415);
+	return is_requested(725, 343, 624, 473);
+out:
+	return FALSE;
+}
+
+/* Orders of the server arrive before the WM has answered the request at the end of a move. A
+ * field which is not in the order is not a new decision of the server. */
+static BOOL test_server_size_before_ack(xfContext* xfc)
+{
+	const UINT32 offset = WINDOW_ORDER_FIELD_WND_OFFSET;
+	const UINT32 size = WINDOW_ORDER_FIELD_WND_SIZE;
+	const struct
+	{
+		UINT32 fields;
+		int order[4];
+		int expected[4];
+	} cases[] = {
+		{ size, { 0, 0, 624, 473 }, { 725, 343, 624, 473 } },
+		{ size, { 0, 0, 640, 480 }, { 725, 343, 640, 480 } },
+		{ offset, { 729, 346, 0, 0 }, { 729, 346, 624, 473 } },
+		{ offset | size, { 700, 300, 600, 400 }, { 700, 300, 600, 400 } },
+		{ WINDOW_ORDER_FIELD_VIS_OFFSET, { 0 }, { 725, 343, 624, 473 } },
+	};
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		const int* order = cases[i].order;
+		const int* expected = cases[i].expected;
+		CHECK(drop_server_sized(xfc));
+		const unsigned before = moves;
+		const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
+			                             .fieldFlags = cases[i].fields };
+		const WINDOW_STATE_ORDER state = { .windowOffsetX = order[0],
+			                               .windowOffsetY = order[1],
+			                               .windowWidth = (UINT32)order[2],
+			                               .windowHeight = (UINT32)order[3],
+			                               .visibleOffsetX = appWindow.visibleOffsetX,
+			                               .visibleOffsetY = appWindow.visibleOffsetY };
+		CHECK(send_server_update(xfc, &info, &state));
+		CHECK(is_requested(expected[0], expected[1], expected[2], expected[3]));
+		CHECK(acknowledge_window_request(xfc) && moves == before);
+		CHECK(appWindow.x == expected[0] && appWindow.y == expected[1]);
+		CHECK(appWindow.width == expected[2] && appWindow.height == expected[3]);
+	}
+
+	/* The same for the size: a request with the local size is still in flight. */
+	reset_completion_fixture(xfc, 0);
+	appWindow.localMoveGeometryTime = 0;
+	queuedGeometryValid = FALSE;
+	CHECK(!xf_MoveWindow(xfc, &appWindow, 100, 90, 500, 400));
+	CHECK(is_requested(100, 90, 500, 400));
+	const WINDOW_ORDER_INFO moved = { .windowId = wire_id(&appWindow), .fieldFlags = offset };
+	const WINDOW_STATE_ORDER position = { .windowOffsetX = 110, .windowOffsetY = 95 };
+	CHECK(send_server_update(xfc, &moved, &position));
+	CHECK(is_requested(110, 95, 500, 400));
+
+	/* The WM refuses the size, or tiles the window before it answers. Its bounds are reported
+	 * after the bounded wait, the older position of the server does not come back. */
+	const int finals[][4] = { { 725, 343, 415, 315 }, { 0, 0, 960, 1040 } };
+	for (size_t i = 0; i < ARRAYSIZE(finals); i++)
+	{
+		const int* last = finals[i];
+		CHECK(drop_server_sized(xfc));
+		const unsigned before = moves;
+		const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow), .fieldFlags = size };
+		const WINDOW_STATE_ORDER state = { .windowWidth = 624, .windowHeight = 473 };
+		CHECK(send_server_update(xfc, &info, &state));
+		rootX = last[0];
+		rootY = last[1];
+		currentWidth = last[2];
+		currentHeight = last[3];
+		const UINT64 start = winpr_GetTickCount64NS();
+		while ((moves == before) && (winpr_GetTickCount64NS() - start < 1500ULL * 1000000ULL))
+		{
+			CHECK(wait_geometry_deadline(xfc, 1500));
+			xf_rail_flush_configure_geometry(xfc);
+		}
+		CHECK(moves == before + 1 && appWindow.x == last[0] && appWindow.y == last[1]);
+		CHECK(lastMove.left == last[0] - 10 && lastMove.top == last[1]);
+		CHECK(lastMove.right == last[0] + last[2] + 10);
+		CHECK(lastMove.bottom == last[1] + last[3] + 10);
+	}
+	rootX = 700;
+	rootY = 245;
+	return TRUE;
+out:
+	rootX = 700;
+	rootY = 245;
+	return FALSE;
+}
+
 /* A release outside of all X11 windows can stay invisible: the pointer query keeps
  * returning the pressed button. The server must get the new size nevertheless, without
  * an invented release, because a resting user looks the same. */
@@ -3345,6 +3484,82 @@ out:
 	rootX = savedX;
 	rootY = savedY;
 	return result;
+}
+
+/* The server sends another size during a mouse move, for example the scaled one after a
+ * reconnect. Requests wait until the move ends, then the old X11 size must not win. */
+static BOOL test_server_size_during_move(xfContext* xfc)
+{
+	const struct
+	{
+		int direction;
+		int width; /* of the X11 window at the end */
+		DWORD style;
+		BOOL serverSize;
+	} cases[] = {
+		{ NET_WM_MOVERESIZE_MOVE, 415, 0, TRUE },
+		{ NET_WM_MOVERESIZE_MOVE, 960, 0, FALSE }, /* tiled by the WM */
+		{ NET_WM_MOVERESIZE_MOVE, 415, WS_MAXIMIZE, FALSE },
+		{ NET_WM_MOVERESIZE_SIZE_RIGHT, 415, 0, FALSE },
+	};
+	const WINDOW_ORDER_INFO info = { .windowId = wire_id(&appWindow),
+		                             .fieldFlags = WINDOW_ORDER_FIELD_WND_OFFSET |
+		                                           WINDOW_ORDER_FIELD_WND_SIZE };
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		reset_completion_fixture(xfc, 0);
+		appWindow.localMoveGeometryTime = 0;
+		appWindow.rail_state = appWindow.showState = WINDOW_SHOW;
+		appWindow.dwStyle |= cases[i].style;
+		appWindow.resizeMarginLeft = appWindow.resizeMarginRight = 10;
+		appWindow.resizeMarginBottom = 10;
+		appWindow.x = appWindow.windowOffsetX = 645;
+		appWindow.y = appWindow.windowOffsetY = 275;
+		appWindow.width = appWindow.windowWidth = 415;
+		appWindow.height = appWindow.windowHeight = 315;
+		appWindow.local_move =
+		    (xfLocalMove){ .state = LMS_ACTIVE,
+			               .direction = cases[i].direction,
+			               .window_x = 645,
+			               .window_y = 275,
+			               .window_width = 415,
+			               .window_height = 315,
+			               .positionGeneration = appWindow.serverPositionGeneration,
+			               .sizeGeneration = appWindow.serverSizeGeneration };
+		const unsigned before = moves;
+		const unsigned requests = xMoves;
+		WINDOW_STATE_ORDER state = {
+			.windowOffsetX = 652, .windowOffsetY = 278, .windowWidth = 624, .windowHeight = 473
+		};
+		CHECK(apply_server_update(&xfc->common.context, &info, &state));
+		CHECK(xMoves == requests && appWindow.width == 415);
+		const XConfigureEvent local = {
+			.send_event = True, .x = 725, .y = 343, .width = cases[i].width, .height = 315
+		};
+		CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &local));
+		CHECK(xf_rail_end_local_move(xfc, &appWindow));
+		CHECK(xMoves == requests + cases[i].serverSize);
+		if (!cases[i].serverSize)
+			continue;
+		CHECK(moves == before && acknowledge_window_request(xfc));
+		CHECK(appWindow.x == 725 && appWindow.y == 343);
+		CHECK(appWindow.width == 624 && appWindow.height == 473);
+		const RAIL_LOCALMOVESIZE_ORDER end = { .windowId = (UINT32)appWindow.windowId,
+			                                   .moveSizeType = RAIL_WMSZ_MOVE,
+			                                   .posX = 729,
+			                                   .posY = 346 };
+		CHECK(complete_server_move(xfc, &end) == CHANNEL_RC_OK);
+		CHECK(xMoves == requests + 1 && moves == before);
+		/* The position still differs. The report has the size of the server. */
+		appWindow.localMoveGeometryTime -= 60ULL * 1000000ULL;
+		(void)xf_rail_adjust_position(xfc, &appWindow, nullptr);
+		CHECK(moves == before + 1);
+		CHECK(lastMove.left == 715 && lastMove.top == 343);
+		CHECK(lastMove.right == 1359 && lastMove.bottom == 826);
+	}
+	return TRUE;
+out:
+	return FALSE;
 }
 
 /* The backing of a resting resize cannot be allocated. Its retries see the same bounds again,
@@ -3824,6 +4039,8 @@ int main(int argc, char* argv[])
 			{ "focus-during-move", test_focus_during_move },
 			{ "hidden-move-release", test_hidden_move_release },
 			{ "signed-visibility", test_signed_visibility_offsets },
+			{ "server-size-during-move", test_server_size_during_move },
+			{ "server-size-before-ack", test_server_size_before_ack },
 			{ "missing-move-end", test_missing_move_end },
 			{ "resting-resize", test_resting_resize },
 			{ "resting-resize-failures", test_resting_resize_failures },

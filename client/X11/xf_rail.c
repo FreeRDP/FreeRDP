@@ -1457,6 +1457,13 @@ BOOL xf_rail_end_local_move(xfContext* xfc, xfAppWindow* appWindow)
 	                                     (appWindow->height != (INT64)appWindow->windowHeight));
 	const BOOL snapped = localResize && xf_rail_window_can_resize(appWindow) &&
 	                     xf_rail_can_use_window_move(appWindow);
+	/* A mouse move does not change the size. If only the server changed it during the gesture,
+	 * for example after a reconnect at another scale, the X11 size is the old one. */
+	const BOOL serverSized =
+	    snapshot && !resized && !appWindow->local_move.reconcileOnEnd &&
+	    (appWindow->local_move.direction == NET_WM_MOVERESIZE_MOVE) &&
+	    (appWindow->serverSizeGeneration != appWindow->local_move.sizeGeneration) &&
+	    !(appWindow->dwStyle & WS_MAXIMIZE);
 	UINT moveStatus = CHANNEL_RC_OK;
 	BOOL reported = FALSE;
 	if (!appWindow->local_move.reconcileOnEnd &&
@@ -1492,6 +1499,18 @@ BOOL xf_rail_end_local_move(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->completionGeometry = (xfWindowGeometry){
 		.x = appWindow->x, .y = appWindow->y, .width = appWindow->width, .height = appWindow->height
 	};
+	if (serverSized)
+	{
+		/* Requests are not sent during the gesture. Keep the position of the WM and take
+		 * the size of the server, otherwise the old size would be reported back. */
+		appWindow->completionGeometry.width = WINPR_ASSERTING_INT_CAST(int, appWindow->windowWidth);
+		appWindow->completionGeometry.height =
+		    WINPR_ASSERTING_INT_CAST(int, appWindow->windowHeight);
+		if (xf_MoveWindow(xfc, appWindow, appWindow->x, appWindow->y,
+		                  appWindow->completionGeometry.width,
+		                  appWindow->completionGeometry.height))
+			appWindow->surfaceStale = TRUE;
+	}
 	appWindow->supersededGeometry = appWindow->completionGeometry;
 	xf_rail_schedule_geometry(xfc, appWindow, 0);
 	xf_keyboard_reconcile(xfc);
@@ -1949,13 +1968,33 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		}
 		if (appWindow->local_move.state != LMS_NOT_ACTIVE)
 			appWindow->serverGeometryPending = TRUE;
+		/* A field which is not in this order is no new decision of the server. Its last value
+		 * can be older than a request still in flight or than a move which has just ended. */
+		xfWindowGeometry target = { .x = appWindow->windowOffsetX,
+			                        .y = appWindow->windowOffsetY,
+			                        .width = WINPR_ASSERTING_INT_CAST(int, appWindow->windowWidth),
+			                        .height =
+			                            WINPR_ASSERTING_INT_CAST(int, appWindow->windowHeight) };
+		if (appWindow->windowGeometryPending || appWindow->localMoveGeometryTime)
+		{
+			const BOOL pending = appWindow->windowGeometryPending;
+			const xfWindowGeometry* requested = &appWindow->requestedGeometry;
+			if ((fieldFlags & WINDOW_ORDER_FIELD_WND_OFFSET) == 0)
+			{
+				target.x = pending ? requested->x : appWindow->x;
+				target.y = pending ? requested->y : appWindow->y;
+			}
+			if ((fieldFlags & WINDOW_ORDER_FIELD_WND_SIZE) == 0)
+			{
+				target.width = pending ? requested->width : appWindow->width;
+				target.height = pending ? requested->height : appWindow->height;
+			}
+		}
 		/* An older request still in flight would replace bounds that only match
 		 * for now. xf_MoveWindow supersedes it or skips a duplicate. */
-		const BOOL replaceRequest =
-		    appWindow->windowGeometryPending &&
-		    !xf_rail_is_geometry(&appWindow->requestedGeometry, appWindow->windowOffsetX,
-		                         appWindow->windowOffsetY, appWindow->windowWidth,
-		                         appWindow->windowHeight);
+		const BOOL replaceRequest = appWindow->windowGeometryPending &&
+		                            !xf_rail_is_geometry(&appWindow->requestedGeometry, target.x,
+		                                                 target.y, target.width, target.height);
 		/*
 		 * The rail server like to set the window to a small size when it is minimized even though
 		 * it is hidden in some cases this can cause the window not to restore back to its original
@@ -1966,10 +2005,9 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		{
 			const BOOL maximized = (appWindow->dwStyle & WS_MAXIMIZE) != 0;
 			/* Leave maximized windows to the WM, which honors the work area. */
-			if (maximized || (!replaceRequest && appWindow->x == (INT64)appWindow->windowOffsetX &&
-			                  appWindow->y == (INT64)appWindow->windowOffsetY &&
-			                  appWindow->width == (INT64)appWindow->windowWidth &&
-			                  appWindow->height == (INT64)appWindow->windowHeight))
+			if (maximized ||
+			    (!replaceRequest && xf_rail_is_geometry(&target, appWindow->x, appWindow->y,
+			                                            appWindow->width, appWindow->height)))
 			{
 				if (xf_UpdateWindowArea(xfc, appWindow, 0, 0,
 				                        WINPR_ASSERTING_INT_CAST(int, appWindow->windowWidth),
@@ -1978,10 +2016,7 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 			}
 			else if (!localState)
 			{
-				if (xf_MoveWindow(xfc, appWindow, appWindow->windowOffsetX,
-				                  appWindow->windowOffsetY,
-				                  WINPR_ASSERTING_INT_CAST(int, appWindow->windowWidth),
-				                  WINPR_ASSERTING_INT_CAST(int, appWindow->windowHeight)))
+				if (xf_MoveWindow(xfc, appWindow, target.x, target.y, target.width, target.height))
 					redraw = TRUE;
 			}
 

@@ -20,6 +20,8 @@ context-lifecycle
 focus-during-move
 hidden-move-release
 signed-visibility
+server-size-during-move
+server-size-before-ack
 missing-move-end
 resting-resize
 resting-resize-failures
