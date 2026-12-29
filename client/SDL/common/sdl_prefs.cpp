@@ -229,6 +229,14 @@ void SdlPref::print_config_file_help(int version)
 		             "allowCommandlineToOverride is disabled."
 		          << std::endl;
 		std::cout << std::endl;
+		std::cout << "    SDL_ConnectionManager" << std::endl;
+		std::cout << "      Started without arguments, the client shows the connection manager "
+		             "with the saved connections in place of the dialog to open a RDP file."
+		          << std::endl;
+		std::cout << "      Default false. /sdl-connection-manager shows it in any case unless "
+		             "allowCommandlineToOverride is disabled."
+		          << std::endl;
+		std::cout << std::endl;
 		std::cout << "    SDL_Info" << std::endl;
 		std::cout << "      Shows and hides the stats and info overlay (+sdl-info shows it from "
 		             "the start)."
