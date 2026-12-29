@@ -713,6 +713,16 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 	 * lose its SDL window (deleted, displaced, or under one of those) releases it here, deepest
 	 * child first, before any entry is destroyed below. */
 	std::vector<std::pair<size_t, SdlRailWindow*>> release;
+	/* Fullscreen popups that became application windows get a new SDL window in that role. The
+	 * SDL windows below them go with it, but their entries stay: the next pass re-creates them. */
+	std::vector<const SdlRailWindow*> recreate;
+	for (auto& [wid, win] : _windows)
+	{
+		if (win.window() && win.takeLeftFullscreen())
+			recreate.push_back(&win);
+	}
+	const auto recreated = [&recreate](const SdlRailWindow* w)
+	{ return std::find(recreate.begin(), recreate.end(), w) != recreate.end(); };
 	for (auto& [wid, win] : _windows)
 	{
 		if (!win.window())
@@ -720,6 +730,7 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 		size_t depth = 0;
 		bool orphan = false;
 		bool ownerDeleted = false;
+		bool reparent = recreated(&win);
 		for (SDL_Window* p = SDL_GetWindowParent(win.window()); p; p = SDL_GetWindowParent(p))
 		{
 			depth++;
@@ -732,10 +743,12 @@ bool SdlRail::paint(SDL_Surface* primary, SDL_PixelFormat fallbackFormat,
 				if (owner->id() == win.owner())
 					ownerDeleted = true;
 			}
+			else if (recreated(owner))
+				reparent = true;
 		}
 		if (orphan && !win.isDeleted() && (ownerDeleted || !win.isPopup()))
 			win.markDeleted();
-		if (orphan || win.isDeleted())
+		if (orphan || win.isDeleted() || reparent)
 			release.emplace_back(depth, &win);
 	}
 	for (auto& [wid, win] : _deadWindows)
