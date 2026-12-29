@@ -64,6 +64,9 @@ extern "C"
 #else
 	    void* reservedHEVC;
 #endif
+		REGION16 pictureRegion; /** where the client draws the last picture and data is out of date,
+		                         *  see pcRdpgfxVideoPicture @since version 3.36.0 */
+		UINT32 pictureCodec;    /** the RDPGFX_CODECID_* of that picture @since version 3.36.0 */
 	};
 	typedef struct gdi_gfx_surface gdiGfxSurface;
 
