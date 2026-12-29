@@ -319,6 +319,8 @@ static BOOL xf_rail_apply_configure_geometry(xfContext* xfc, xfAppWindow* appWin
 	else if ((appWindow->x != x) || (appWindow->y != y) || (appWindow->width != width) ||
 	         (appWindow->height != height))
 		appWindow->serverConfigure = FALSE;
+	/* A retry after a failed backing allocation reads the same size again. */
+	const BOOL sizeChanged = (appWindow->width != width) || (appWindow->height != height);
 	appWindow->windowGeometryPending = pending;
 	appWindow->configureGeometryPending = pending;
 	appWindow->x = x;
@@ -330,6 +332,17 @@ static BOOL xf_rail_apply_configure_geometry(xfContext* xfc, xfAppWindow* appWin
 	    (width == (INT64)appWindow->windowWidth) && (height == (INT64)appWindow->windowHeight))
 		appWindow->restoreAttempts = 0;
 	appWindow->observedGeometryGeneration++;
+	/* Only a button release can get lost, see xf_rail_report_resting_size(). */
+	if (sizeChanged && (appWindow->local_move.state == LMS_ACTIVE) &&
+	    !appWindow->local_move.completionPending &&
+	    (appWindow->local_move.direction != NET_WM_MOVERESIZE_MOVE) &&
+	    (appWindow->local_move.direction != NET_WM_MOVERESIZE_MOVE_KEYBOARD) &&
+	    (appWindow->local_move.direction != NET_WM_MOVERESIZE_SIZE_KEYBOARD))
+	{
+		appWindow->local_move.sizeReportPending = TRUE;
+		appWindow->local_move.sizeReportDeadline = winpr_GetTickCount64NS() + 500ULL * 1000000ULL;
+		xf_rail_schedule_geometry(xfc, appWindow, 500);
+	}
 	const BOOL rc = xf_AppWindowResize(xfc, appWindow);
 	if (!rc)
 		appWindow->configureGeometryPending = TRUE;
@@ -770,6 +783,9 @@ BOOL xf_rail_local_move_key(xfContext* xfc, xfAppWindow* appWindow, KeySym key)
 	return FALSE;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL xf_rail_report_resting_size(xfContext* xfc, xfAppWindow* appWindow);
+
 /* The server did not answer a maximize or restore of the WM, for example because a modal dialog
  * disables the window. A WM ignores new bounds for a maximized window, so also take back the
  * state, in the same way as for a show order. Otherwise input would miss its target. A late
@@ -906,6 +922,12 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 			if (geometry && (window->localMoveGeometryTime || window->decorations ||
 			                 (xfc->focused && !window->rail_ignore_configure)))
 				(void)xf_rail_adjust_position(xfc, window, &redraw);
+			if (geometry && !xf_rail_report_resting_size(xfc, window))
+			{
+				WLog_Print(xfc->log, WLOG_ERROR, "Failed to report the size of a local resize");
+				if (xfc->common.context.rdp)
+					(void)freerdp_abort_connect_context(&xfc->common.context);
+			}
 		}
 		redraw |= window->surfaceStale && window->is_mapped;
 		if (window->is_mapped &&
@@ -918,6 +940,12 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 			                         ? 50
 			                         : MAX(50, window->backingRetryDelay);
 			xf_rail_schedule_geometry(xfc, window, delay);
+		}
+		else if (window->is_mapped && window->local_move.sizeReportPending)
+		{
+			const UINT64 deadline = window->local_move.sizeReportDeadline;
+			const UINT64 wait = deadline > now ? (deadline - now) / 1000000ULL + 1 : 0;
+			xf_rail_schedule_geometry(xfc, window, WINPR_ASSERTING_INT_CAST(UINT32, wait));
 		}
 		const UINT32 surfaceId = window->surfaceId;
 		xf_rail_return_window(window, FALSE, FALSE);
@@ -1076,6 +1104,29 @@ static BOOL xf_rail_send_window_move(xfContext* xfc, xfAppWindow* appWindow, UIN
 	appWindow->lastWindowMoveTime = now;
 	appWindow->windowMovePending = TRUE;
 	return TRUE;
+}
+
+/* Below Xwayland a button release outside of all X11 windows is not reported at all, and
+ * XQueryPointer keeps returning the pressed button until the pointer enters one again. So
+ * the end of a resize can stay unknown for any time. Do not guess it: the user can as well
+ * rest with the button pressed. Only bring the server to the size on the screen, the
+ * gesture stays active. A size which cannot be reported is skipped, the result is FALSE
+ * only if the channel failed. */
+static BOOL xf_rail_report_resting_size(xfContext* xfc, xfAppWindow* appWindow)
+{
+	WINPR_ASSERT(xfc);
+	WINPR_ASSERT(appWindow);
+	if (!appWindow->local_move.sizeReportPending ||
+	    (winpr_GetTickCount64NS() < appWindow->local_move.sizeReportDeadline))
+		return TRUE;
+	appWindow->local_move.sizeReportPending = FALSE;
+	if ((appWindow->local_move.state != LMS_ACTIVE) || appWindow->local_move.completionPending ||
+	    !xf_rail_window_can_resize(appWindow) || !xf_rail_can_use_window_move(appWindow) ||
+	    ((appWindow->width == (INT64)appWindow->windowWidth) &&
+	     (appWindow->height == (INT64)appWindow->windowHeight)))
+		return TRUE;
+	UINT status = CHANNEL_RC_OK;
+	return xf_rail_send_window_move(xfc, appWindow, &status) || (status == CHANNEL_RC_OK);
 }
 
 /* Undo a local move which cannot be reported to the server. Restores are at least 500 ms

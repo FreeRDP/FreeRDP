@@ -1564,6 +1564,7 @@ void xf_StartLocalMoveSize(xfContext* xfc, xfAppWindow* appWindow, int direction
 	xfc->xfRail->localMoveWindowId = appWindow->windowId;
 	appWindow->local_move.state = LMS_STARTING;
 	appWindow->local_move.completionPending = FALSE;
+	appWindow->local_move.sizeReportPending = FALSE;
 	appWindow->local_move.completionTime = 0;
 	appWindow->localMoveGeometryTime = 0;
 	appWindow->local_move.direction = direction;
@@ -1616,6 +1617,7 @@ BOOL xf_EndLocalMoveSize(xfContext* xfc, xfAppWindow* appWindow)
 
 	appWindow->local_move.state = LMS_NOT_ACTIVE;
 	appWindow->local_move.completionPending = FALSE;
+	appWindow->local_move.sizeReportPending = FALSE;
 	/* Window Information and move-end arrive on different channels. After
 	 * local completion, pending bounds may still describe the start of the
 	 * gesture. Updates received while terminating are already applied; later

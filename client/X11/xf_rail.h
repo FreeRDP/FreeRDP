@@ -50,6 +50,9 @@ struct xf_localmove
 	BOOL reconcileOnEnd;
 	/* Retain a received release while the WM geometry is still changing. */
 	BOOL completionPending;
+	/* Report the size of a resting resize once. The gesture stays active. */
+	BOOL sizeReportPending;
+	UINT64 sizeReportDeadline;
 	UINT64 completionTime;
 	int release_x;
 	int release_y;

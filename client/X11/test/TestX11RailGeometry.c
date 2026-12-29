@@ -3175,6 +3175,295 @@ out:
 	return result;
 }
 
+/* A release outside of all X11 windows can stay invisible: the pointer query keeps
+ * returning the pressed button. The server must get the new size nevertheless, without
+ * an invented release, because a resting user looks the same. */
+static BOOL test_resting_resize(xfContext* xfc)
+{
+	reset_completion_fixture(xfc, 0);
+	appWindow.localMoveGeometryTime = 0;
+	appWindow.resizeMarginLeft = appWindow.resizeMarginRight = appWindow.resizeMarginBottom = 7;
+	appWindow.windowOffsetX = 100;
+	appWindow.windowOffsetY = 80;
+	appWindow.windowWidth = 400;
+	appWindow.windowHeight = 300;
+	const int savedX = rootX;
+	const int savedY = rootY;
+	rootX = 100;
+	rootY = 80;
+	pointerSuccess = True;
+	pointerMask = Button1Mask;
+	const int directions[] = { NET_WM_MOVERESIZE_MOVE, NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT };
+	for (size_t i = 0; i < ARRAYSIZE(directions); i++)
+	{
+		const BOOL resize = directions[i] != NET_WM_MOVERESIZE_MOVE;
+		appWindow.width = 400;
+		appWindow.height = 300;
+		appWindow.local_move = (xfLocalMove){ .state = LMS_ACTIVE, .direction = directions[i] };
+		xfc->xfRail->localMoveWindowId = appWindow.windowId;
+		const unsigned before = moves;
+		const unsigned released = releases;
+		const XConfigureEvent grown = {
+			.send_event = True, .x = 100, .y = 80, .width = 460, .height = 340
+		};
+		currentWidth = grown.width;
+		currentHeight = grown.height;
+		CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &grown));
+		/* The size is still changing, nothing is reported yet. */
+		xf_rail_flush_configure_geometry(xfc);
+		CHECK(moves == before && appWindow.local_move.sizeReportPending == resize);
+		CHECK(wait_geometry_deadline(xfc, 1000) == resize);
+		xf_rail_flush_configure_geometry(xfc);
+		CHECK(moves == before + (resize ? 1 : 0));
+		CHECK(appWindow.local_move.state == LMS_ACTIVE && releases == released);
+		CHECK(xfc->xfRail->localMoveWindowId == appWindow.windowId);
+		/* Resting on does not repeat the report. */
+		CHECK(!appWindow.local_move.sizeReportPending && !wait_geometry_deadline(xfc, 700));
+		CHECK(moves == before + (resize ? 1 : 0));
+	}
+	CHECK(lastMove.left == 93 && lastMove.top == 80 && lastMove.right == 567 &&
+	      lastMove.bottom == 427);
+
+	/* The user continues and then releases: the final size and one release follow. */
+	const unsigned before = moves;
+	const unsigned released = releases;
+	const XConfigureEvent last = {
+		.send_event = True, .x = 100, .y = 80, .width = 500, .height = 360
+	};
+	currentWidth = last.width;
+	currentHeight = last.height;
+	CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &last));
+	pointerMask = 0;
+	BOOL handled = FALSE;
+	CHECK(xf_rail_handle_local_move(xfc, ButtonRelease, Button1, TRUE, 599, 439, &handled));
+	CHECK(handled && releases == released + 1 && moves == before + 1);
+	CHECK(lastMove.right == 607 && lastMove.bottom == 447);
+	CHECK(appWindow.local_move.state == LMS_TERMINATING);
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	appWindow.localMoveGeometryTime = 0;
+	xfc->xfRail->localMoveWindowId = 0;
+	rootX = savedX;
+	rootY = savedY;
+	return TRUE;
+out:
+	return FALSE;
+}
+
+/* A local resize to 460x340 which rests long enough to be reported. */
+static BOOL rest_resize(xfContext* xfc)
+{
+	reset_completion_fixture(xfc, 0);
+	appWindow.localMoveGeometryTime = 0;
+	appWindow.windowOffsetX = 100;
+	appWindow.windowOffsetY = 80;
+	appWindow.windowWidth = 400;
+	appWindow.windowHeight = 300;
+	appWindow.rail_state = WINDOW_SHOW;
+	appWindow.showState = WINDOW_SHOW;
+	appWindow.local_move =
+	    (xfLocalMove){ .state = LMS_ACTIVE, .direction = NET_WM_MOVERESIZE_SIZE_BOTTOMRIGHT };
+	xfc->xfRail->localMoveWindowId = appWindow.windowId;
+	pointerMask = Button1Mask;
+	const XConfigureEvent grown = {
+		.send_event = True, .x = rootX, .y = rootY, .width = 460, .height = 340
+	};
+	currentWidth = grown.width;
+	currentHeight = grown.height;
+	CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &grown));
+	CHECK(appWindow.local_move.sizeReportPending);
+	return TRUE;
+out:
+	return FALSE;
+}
+
+static BOOL test_resting_resize_failures(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	freerdp instance = { .context = &xfc->common.context };
+	void* savedRdp = xfc->common.context.rdp;
+	const int savedX = rootX;
+	const int savedY = rootY;
+	xfc->common.context.rdp = (void*)xfc;
+	pointerSuccess = True;
+	rootY = 80;
+	/* 0: the channel fails, 1: unknown margins, 2: a state without confirmation, 3: a rectangle
+	 * outside of the protocol range. Only the first one is an error, none is repeated. */
+	for (unsigned i = 0; i < 4; i++)
+	{
+		rootX = i == 3 ? INT16_MAX - 10 : 100;
+		CHECK(rest_resize(xfc));
+		moveResult = i == 0 ? ERROR_INTERNAL_ERROR : CHANNEL_RC_OK;
+		if (i == 1)
+			appWindow.resizeMarginYKnown = FALSE;
+		if (i == 2)
+			appWindow.showState = WINDOW_SHOW_MAXIMIZED;
+		const unsigned before = moves;
+		const unsigned aborted = aborts;
+		const unsigned released = releases;
+		CHECK(wait_geometry_deadline(xfc, 1000));
+		xf_rail_flush_configure_geometry(xfc);
+		CHECK(moves == before + (i == 0) && aborts == aborted + (i == 0));
+		CHECK(!appWindow.local_move.sizeReportPending && !wait_geometry_deadline(xfc, 600));
+		CHECK(appWindow.local_move.state == LMS_ACTIVE && releases == released);
+		CHECK(moves == before + (i == 0) && aborts == aborted + (i == 0));
+	}
+	moveResult = CHANNEL_RC_OK;
+	rootX = 100;
+
+	/* The window disappears before and after the report: one release, no later report. */
+	for (unsigned reported = 0; reported < 2; reported++)
+	{
+		CHECK(rest_resize(xfc));
+		const unsigned before = moves;
+		const unsigned released = releases;
+		if (reported)
+		{
+			CHECK(wait_geometry_deadline(xfc, 1000));
+			xf_rail_flush_configure_geometry(xfc);
+		}
+		CHECK(moves == before + reported && releases == released);
+		const XEvent unmap = { .xunmap = { .type = UnmapNotify, .window = appWindow.handle } };
+		CHECK(xf_event_process(&instance, &unmap) && !appWindow.is_mapped);
+		CHECK(releases == released + 1 && appWindow.local_move.state == LMS_NOT_ACTIVE);
+		if (wait_geometry_deadline(xfc, 700))
+			xf_rail_flush_configure_geometry(xfc);
+		CHECK(moves == before + reported && releases == released + 1);
+	}
+	result = TRUE;
+out:
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	moveResult = CHANNEL_RC_OK;
+	xfc->common.context.rdp = savedRdp;
+	xfc->xfRail->localMoveWindowId = 0;
+	xfc->xfRail->retiredPointerHeld = FALSE;
+	appWindow.is_mapped = TRUE;
+	appWindow.showState = WINDOW_SHOW;
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	appWindow.localMoveGeometryTime = 0;
+	pointerMask = 0;
+	rootX = savedX;
+	rootY = savedY;
+	return result;
+}
+
+/* The backing of a resting resize cannot be allocated. Its retries see the same bounds again,
+ * that is no new resize: the size is reported once, in time, and the allocation keeps its
+ * backoff. */
+static BOOL test_resting_resize_backing(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	const int savedX = rootX;
+	const int savedY = rootY;
+	rootX = 100;
+	rootY = 80;
+	pointerSuccess = True;
+	CHECK(rest_resize(xfc));
+	appWindow.backingRetryTime = 0;
+	appWindow.backingRetryDelay = 0;
+	pixmapFailure = TRUE;
+	const XConfigureEvent grown = {
+		.send_event = True, .x = 100, .y = 80, .width = 500, .height = 360
+	};
+	currentWidth = grown.width;
+	currentHeight = grown.height;
+	unsigned before = moves;
+	const unsigned released = releases;
+	const UINT64 start = winpr_GetTickCount64NS();
+	CHECK(!xf_rail_update_configure_geometry(xfc, &appWindow, &grown));
+	CHECK(appWindow.local_move.sizeReportPending && appWindow.configureGeometryPending);
+	UINT64 reported = 0;
+	while (winpr_GetTickCount64NS() - start < 2500ULL * 1000000ULL)
+	{
+		const UINT32 delay = appWindow.backingRetryDelay;
+		CHECK(wait_geometry_deadline(xfc, 1500));
+		xf_rail_flush_configure_geometry(xfc);
+		CHECK(appWindow.configureGeometryPending && appWindow.backingRetryDelay >= delay);
+		if (!reported && (moves != before))
+			reported = winpr_GetTickCount64NS() - start;
+	}
+	CHECK(moves == before + 1 && reported && reported < 1500ULL * 1000000ULL);
+	CHECK(lastMove.left == 100 && lastMove.top == 80);
+	CHECK(lastMove.right == 600 && lastMove.bottom == 440);
+	CHECK(!appWindow.local_move.sizeReportPending && releases == released);
+	CHECK(appWindow.local_move.state == LMS_ACTIVE && appWindow.backingRetryDelay > 0);
+
+	/* The allocation succeeds again: no other report. */
+	pixmapFailure = FALSE;
+	while (appWindow.configureGeometryPending)
+	{
+		CHECK(wait_geometry_deadline(xfc, 1500));
+		xf_rail_flush_configure_geometry(xfc);
+	}
+	CHECK(moves == before + 1 && appWindow.width == 500 && appWindow.height == 360);
+	CHECK(!wait_geometry_deadline(xfc, 600) && moves == before + 1 && releases == released);
+
+	/* The user goes on. That is a new size with a report of its own. */
+	XConfigureEvent next = grown;
+	next.width = currentWidth = 520;
+	CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &next));
+	CHECK(appWindow.local_move.sizeReportPending && wait_geometry_deadline(xfc, 1000));
+	xf_rail_flush_configure_geometry(xfc);
+	CHECK(moves == before + 2 && lastMove.right == 620 && releases == released);
+	result = TRUE;
+out:
+	pixmapFailure = FALSE;
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	appWindow.configureGeometryPending = FALSE;
+	appWindow.backingRetryTime = 0;
+	appWindow.backingRetryDelay = 0;
+	xfc->xfRail->localMoveWindowId = 0;
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	appWindow.localMoveGeometryTime = 0;
+	pointerMask = 0;
+	rootX = savedX;
+	rootY = savedY;
+	return result;
+}
+
+/* The end of a keyboard resize is a key press, which cannot get lost like the release of a
+ * button. A pause is not reported, Enter and Escape finish it as before. */
+static BOOL test_resting_keyboard_resize(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	const int savedX = rootX;
+	const int savedY = rootY;
+	rootX = 100;
+	rootY = 80;
+	for (unsigned enter = 0; enter < 2; enter++)
+	{
+		CHECK(rest_resize(xfc));
+		xf_rail_cancel_geometry(xfc, &appWindow);
+		appWindow.local_move.sizeReportPending = FALSE;
+		appWindow.local_move.direction = NET_WM_MOVERESIZE_SIZE_KEYBOARD;
+		const XConfigureEvent grown = {
+			.send_event = True, .x = 100, .y = 80, .width = 480, .height = 350
+		};
+		currentWidth = grown.width;
+		currentHeight = grown.height;
+		const unsigned before = moves;
+		const unsigned released = releases;
+		CHECK(xf_rail_update_configure_geometry(xfc, &appWindow, &grown));
+		CHECK(!appWindow.local_move.sizeReportPending && !wait_geometry_deadline(xfc, 700));
+		CHECK(moves == before && appWindow.local_move.state == LMS_ACTIVE);
+		CHECK(!xf_rail_local_move_key(xfc, &appWindow, enter ? XK_Return : XK_Escape));
+		CHECK(appWindow.local_move.state == LMS_TERMINATING);
+		CHECK(moves == before + enter && releases == released);
+		if (enter)
+			CHECK(lastMove.right == 580 && lastMove.bottom == 430);
+	}
+	result = TRUE;
+out:
+	xf_rail_cancel_geometry(xfc, &appWindow);
+	xfc->xfRail->localMoveWindowId = 0;
+	appWindow.local_move.state = LMS_NOT_ACTIVE;
+	appWindow.localMoveGeometryTime = 0;
+	pointerMask = 0;
+	rootX = savedX;
+	rootY = savedY;
+	return result;
+}
+
 static BOOL test_missing_move_end(xfContext* xfc)
 {
 	const RAIL_LOCALMOVESIZE_ORDER start = { .windowId = (UINT32)appWindow.windowId,
@@ -3536,6 +3825,10 @@ int main(int argc, char* argv[])
 			{ "hidden-move-release", test_hidden_move_release },
 			{ "signed-visibility", test_signed_visibility_offsets },
 			{ "missing-move-end", test_missing_move_end },
+			{ "resting-resize", test_resting_resize },
+			{ "resting-resize-failures", test_resting_resize_failures },
+			{ "resting-resize-backing", test_resting_resize_backing },
+			{ "resting-keyboard-resize", test_resting_keyboard_resize },
 			{ "backing-failure-guard", test_backing_failure_guard },
 			{ "show-backing-failure", test_show_backing_failure },
 			{ "key-dispatch", test_local_move_key_dispatch },

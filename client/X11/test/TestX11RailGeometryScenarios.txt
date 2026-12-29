@@ -21,6 +21,10 @@ focus-during-move
 hidden-move-release
 signed-visibility
 missing-move-end
+resting-resize
+resting-resize-failures
+resting-resize-backing
+resting-keyboard-resize
 backing-failure-guard
 show-backing-failure
 key-dispatch
