@@ -318,8 +318,11 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
 	const BOOL fullRange =
 	    CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo) ==
 	    kCFBooleanTrue;
-	const OSType pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
-	                                     : kCVPixelFormatType_420YpCbCr8Planar;
+	OSType pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8PlanarFullRange
+	                               : kCVPixelFormatType_420YpCbCr8Planar;
+	if (h264->hwPicture)
+		pixelFormat = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+		                        : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 	if (sys->session && (sys->pixelFormat == pixelFormat) &&
 	    VTDecompressionSessionCanAcceptFormatDescription(sys->session, format))
 	{
@@ -332,17 +335,27 @@ static BOOL videotoolbox_ensure_session(H264_CONTEXT *h264, UINT32 ppsId)
 
 	videotoolbox_destroy_session(h264);
 	CFNumberRef pixel = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &pixelFormat);
-	if (!pixel)
+	CFDictionaryRef surface =
+	    CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
+		                   &kCFTypeDictionaryValueCallBacks);
+	if (!pixel || !surface)
 	{
+		if (pixel)
+			CFRelease(pixel);
+		if (surface)
+			CFRelease(surface);
 		CFRelease(format);
 		return FALSE;
 	}
-	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey };
-	const void *values[] = { pixel };
+	/* the last two let Metal read the pictures */
+	const void *keys[] = { kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferIOSurfacePropertiesKey,
+	                       kCVPixelBufferMetalCompatibilityKey };
+	const void *values[] = { pixel, surface, kCFBooleanTrue };
 	CFDictionaryRef attributes =
-	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, ARRAYSIZE(keys),
-	                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	    CFDictionaryCreate(kCFAllocatorDefault, keys, values, h264->hwPicture ? 3 : 1,
+		                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	CFRelease(pixel);
+	CFRelease(surface);
 	if (!attributes)
 	{
 		CFRelease(format);
@@ -399,32 +412,42 @@ static BOOL videotoolbox_map_image(H264_CONTEXT *h264)
 
 	const size_t width = CVPixelBufferGetWidth(image);
 	const size_t height = CVPixelBufferGetHeight(image);
+	const size_t count = CVPixelBufferGetPlaneCount(image);
 	if ((width == 0) || (height == 0) || (width > UINT32_MAX) || (height > UINT32_MAX) ||
 	    (CVPixelBufferGetPixelFormatType(image) != sys->pixelFormat) ||
-	    (CVPixelBufferGetPlaneCount(image) != 3))
+	    (count != (h264->hwPicture ? 2 : 3)))
 		return FALSE;
 	if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return FALSE;
 	sys->imageLocked = TRUE;
-	/* The session decodes to planar 4:2:0 (videotoolbox_ensure_session): the planes are I420
-	 * and read in place until the next picture */
+	/* The session decodes to planar 4:2:0 (videotoolbox_ensure_session): the planes are I420,
+	 * or NV12 for hwPicture, and read in place until the next picture */
 	BYTE *planes[3] = WINPR_C_ARRAY_INIT;
 	UINT32 strides[3] = WINPR_C_ARRAY_INIT;
-	for (size_t x = 0; x < 3; x++)
+	for (size_t x = 0; x < count; x++)
 	{
 		const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, x);
 		const size_t planeWidth = (x == 0) ? width : (width + 1) / 2;
 		const size_t planeHeight = (x == 0) ? height : (height + 1) / 2;
+		const size_t sampleSize = ((x == 1) && (count == 2)) ? 2 : 1;
 		BYTE *data = CVPixelBufferGetBaseAddressOfPlane(image, x);
-		if (!data || (stride < planeWidth) || (stride > UINT32_MAX) ||
+		if (!data || (stride < planeWidth * sampleSize) || (stride > UINT32_MAX) ||
 		    (CVPixelBufferGetWidthOfPlane(image, x) < planeWidth) ||
 		    (CVPixelBufferGetHeightOfPlane(image, x) < planeHeight))
 			return FALSE;
 		planes[x] = data;
 		strides[x] = (UINT32)stride;
 	}
-	h264_set_decoded_i420(h264, planes, strides, WINPR_ASSERTING_INT_CAST(UINT32, width),
-	                      WINPR_ASSERTING_INT_CAST(UINT32, height));
+	if (h264->hwPicture)
+	{
+		h264_set_decoded_nv12(h264, planes[0], strides[0], planes[1], strides[1],
+		                      WINPR_ASSERTING_INT_CAST(UINT32, width),
+		                      WINPR_ASSERTING_INT_CAST(UINT32, height));
+		h264->picture = image;
+	}
+	else
+		h264_set_decoded_i420(h264, planes, strides, WINPR_ASSERTING_INT_CAST(UINT32, width),
+		                      WINPR_ASSERTING_INT_CAST(UINT32, height));
 	return TRUE;
 }
 
@@ -446,7 +469,6 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 	size_t offset = 0;
 	UINT32 ppsId = UINT32_MAX;
 	BOOL idr = FALSE;
-	videotoolbox_release_image(h264);
 	if (size == 0)
 		return 0;
 	while (offset < size)
@@ -541,10 +563,15 @@ static int videotoolbox_decompress(H264_CONTEXT *WINPR_RESTRICT h264,
 		free(str2);
 		goto fail;
 	}
+	/* until here the last picture is still there for h264_context_convert_picture */
+	videotoolbox_release_image(h264);
 	sys->image = output.image;
 	output.image = nullptr;
 	if (!videotoolbox_map_image(h264))
+	{
+		videotoolbox_release_image(h264);
 		goto fail;
+	}
 	sys->needsIdr = FALSE;
 	result = 1;
 fail:
@@ -558,7 +585,6 @@ fail:
 	{
 		/* A skipped/dropped reference picture makes subsequent P pictures unsafe. Keep
 		 * cached parameter sets, but require an IDR rather than displaying stale pixels. */
-		videotoolbox_release_image(h264);
 		videotoolbox_destroy_session(h264);
 	}
 	return result;

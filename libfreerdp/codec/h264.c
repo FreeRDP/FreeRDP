@@ -131,6 +131,7 @@ void h264_set_decoded_i420(H264_CONTEXT* h264, BYTE* const plane[3], const UINT3
 	h264->YUVHeight = height;
 	h264->yuv444 = FALSE;
 	h264->nv12 = FALSE;
+	h264->picture = nullptr;
 }
 
 void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* pUV, UINT32 uvStride,
@@ -149,6 +150,7 @@ void h264_set_decoded_nv12(H264_CONTEXT* h264, BYTE* pY, UINT32 yStride, BYTE* p
 	h264->YUVHeight = height;
 	h264->yuv444 = FALSE;
 	h264->nv12 = TRUE;
+	h264->picture = nullptr;
 }
 
 void h264_clear_decoded(H264_CONTEXT* h264)
@@ -164,6 +166,7 @@ void h264_clear_decoded(H264_CONTEXT* h264)
 	h264->YUVWidth = 0;
 	h264->YUVHeight = 0;
 	h264->nv12 = FALSE;
+	h264->picture = nullptr;
 }
 
 WINPR_ATTR_NODISCARD
@@ -303,6 +306,47 @@ static BOOL yuv444_planes_decode(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDst
 	return TRUE;
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL h264_convert_picture(H264_CONTEXT* h264, DWORD DstFormat, BYTE* pDstData,
+                                 UINT32 nDstStep, const RECTANGLE_16* regionRects,
+                                 UINT32 numRegionRects)
+{
+	WINPR_ASSERT(h264);
+
+	if (h264->yuv444)
+		return yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects,
+		                            numRegionRects);
+
+	if (h264->nv12)
+	{
+		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
+		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
+		return yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
+		                                  pDstData, nDstStep, regionRects, numRegionRects);
+	}
+
+	const BYTE* pYUVData[3] = { h264->pYUVData[0], h264->pYUVData[1], h264->pYUVData[2] };
+	return yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
+	                             pDstData, nDstStep, regionRects, numRegionRects);
+}
+
+void* h264_context_get_picture(const H264_CONTEXT* h264)
+{
+	return h264 ? h264->picture : nullptr;
+}
+
+BOOL h264_context_convert_picture(H264_CONTEXT* h264, BYTE* pDstData, DWORD DstFormat,
+                                  UINT32 nDstStep, const RECTANGLE_16* regionRects,
+                                  UINT32 numRegionRects)
+{
+	if (!h264 || !h264->picture || !pDstData)
+		return FALSE;
+	if (!areRectsValid(h264->log, h264->YUVWidth, h264->YUVHeight, regionRects, numRegionRects) ||
+	    !areRectsValid(h264->log, h264->width, h264->height, regionRects, numRegionRects))
+		return FALSE;
+	return h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects);
+}
+
 /* A failure is what remains unless the decode gets to its end */
 static void h264_last_decode_begin(H264_CONTEXT* h264)
 {
@@ -335,7 +379,6 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
                       UINT32 numRegionRects)
 {
 	int status = 0;
-	const BYTE* pYUVData[3];
 
 	if (!h264)
 		return -1001;
@@ -361,30 +404,9 @@ INT32 h26X_decompress(H264_CONTEXT* h264, const BYTE* pSrcData, UINT32 SrcSize, 
 	if (status < 0)
 		return status;
 
-	if (h264->yuv444)
-	{
-		if (!yuv444_planes_decode(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
-			return -1002;
-		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
-		return 1;
-	}
-
-	if (h264->nv12)
-	{
-		const BYTE* pNV12[2] = { h264->pYUVData[0], h264->pYUVData[1] };
-		const UINT32 nv12Stride[2] = { h264->iStride[0], h264->iStride[1] };
-		if (!yuv420_context_decode_nv12(h264->yuv, pNV12, nv12Stride, h264->YUVHeight, DstFormat,
-		                                pDstData, nDstStep, regionRects, numRegionRects))
-			return -1002;
-		h264->lastDecode.status = FREERDP_DECODE_PICTURE;
-		return 1;
-	}
-
-	pYUVData[0] = h264->pYUVData[0];
-	pYUVData[1] = h264->pYUVData[1];
-	pYUVData[2] = h264->pYUVData[2];
-	if (!yuv420_context_decode(h264->yuv, pYUVData, h264->iStride, h264->YUVHeight, DstFormat,
-	                           pDstData, nDstStep, regionRects, numRegionRects))
+	/* the caller converts what it needs, see h264_context_get_picture */
+	if (!h264->picture &&
+	    !h264_convert_picture(h264, DstFormat, pDstData, nDstStep, regionRects, numRegionRects))
 		return -1002;
 
 	h264->lastDecode.status = FREERDP_DECODE_PICTURE;
@@ -1782,6 +1804,10 @@ BOOL h264_context_set_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option, UIN
 			           hevc444 ? "4:4:4" : "4:2:0");
 			return FALSE;
 		}
+		case H264_CONTEXT_OPTION_HW_PICTURE:
+			/* takes effect with the next h264_context_reset */
+			h264->hwPicture = value != 0;
+			return !h264->Compressor;
 		default:
 			WLog_Print(h264->log, WLOG_WARN, "Unknown H264_CONTEXT_OPTION[0x%08" PRIx32 "]",
 			           option);
@@ -1810,6 +1836,8 @@ UINT32 h264_context_get_option(H264_CONTEXT* h264, H264_CONTEXT_OPTION option)
 			return h264->hevc ? 1 : 0;
 		case H264_CONTEXT_OPTION_HEVC444:
 			return h264->hevc444 ? 1 : 0;
+		case H264_CONTEXT_OPTION_HW_PICTURE:
+			return h264->hwPicture ? 1 : 0;
 		default:
 			WLog_Print(h264->log, WLOG_WARN, "Unknown H264_CONTEXT_OPTION[0x%08" PRIx32 "]",
 			           option);

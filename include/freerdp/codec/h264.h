@@ -72,6 +72,9 @@ extern "C"
 		H264_CONTEXT_OPTION_HEVC444,   /** with H264_CONTEXT_OPTION_HEVC: the stream is HEVC 4:4:4
 		                                  (Range Extensions), select a subsystem that can decode it,
 		                                  fails if none can, decoder only */
+		H264_CONTEXT_OPTION_HW_PICTURE, /** set to get pictures as they come from the decoder, see
+		                                   h264_context_get_picture, decoder only,
+		                                   @since version 3.36.0 */
 	} H264_CONTEXT_OPTION;
 
 	FREERDP_API void free_h264_metablock(RDPGFX_H264_METABLOCK* meta);
@@ -160,6 +163,40 @@ extern "C"
 	WINPR_ATTR_NODISCARD
 	FREERDP_API BOOL h264_context_get_last_decode(const H264_CONTEXT* h264,
 	                                              FREERDP_DECODE_RESULT* result);
+
+	/** @brief Get the last picture of avc420_decompress() as the platform's own object
+	 *
+	 *  With H264_CONTEXT_OPTION_HW_PICTURE set and a decoder that supports it,
+	 *  avc420_decompress() does not write to its destination. The caller uses the picture, or
+	 *  converts it with h264_context_convert_picture(). A decode without a new picture keeps the
+	 *  last one.
+	 *
+	 *  @param h264 The decoder context
+	 *
+	 *  @return With Apple VideoToolbox a CVPixelBufferRef (4:2:0, two planes, readable by the GPU)
+	 *          owned by the context. \b nullptr if avc420_decompress() converted the picture.
+	 *  @since version 3.36.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API void* h264_context_get_picture(const H264_CONTEXT* h264);
+
+	/** @brief Convert parts of the picture of h264_context_get_picture() to RGB
+	 *
+	 *  @param h264 The decoder context
+	 *  @param pDstData The destination, as large as the size set with h264_context_reset()
+	 *  @param DstFormat The color format of the destination
+	 *  @param nDstStep The size of a line in bytes of the destination
+	 *  @param regionRects The parts to convert
+	 *  @param numRegionRects The number of rectangles
+	 *
+	 *  @return \b TRUE for success, \b FALSE without a picture or for invalid rectangles
+	 *  @since version 3.36.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API BOOL h264_context_convert_picture(H264_CONTEXT* h264, BYTE* pDstData,
+	                                              DWORD DstFormat, UINT32 nDstStep,
+	                                              const RECTANGLE_16* regionRects,
+	                                              UINT32 numRegionRects);
 
 	FREERDP_API void h264_context_free(H264_CONTEXT* h264);
 

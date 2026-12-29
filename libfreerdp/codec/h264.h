@@ -102,6 +102,9 @@ extern "C"
 		BOOL nv12;    /**< set by the subsystem: pYUVData holds a 4:2:0 picture as NV12, Y and
 		               *   one plane of interleaved U/V pairs (pYUVData[2] unused), instead of
 		               *   I420 */
+		BOOL hwPicture; /**< H264_CONTEXT_OPTION_HW_PICTURE */
+		void* picture;  /**< set by the subsystem if hwPicture is: the object of the published
+		                 *   picture. It is kept until the next one is decoded */
 		FREERDP_DECODE_RESULT lastDecode;
 	};
 
