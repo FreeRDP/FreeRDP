@@ -300,18 +300,9 @@ struct xf_context
 	xfDispContext* xfDisp;
 
 	RailClientContext* rail;
-	wHashTable* railWindows;
-	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
-	xfRailIconCache* railIconCache;
+	xfRailContext* xfRail;
 	/* gdi's DeleteSurface, wrapped with software GDI to detach RemoteApp windows */
 	pcRdpgfxDeleteSurface gdiDeleteSurface;
-
-#if defined(WITH_VERBOSE_WINPR_ASSERT)
-	BOOL isRailWindowsLocked;
-	const char* whereFkt;
-	const char* whereFile;
-	size_t whereLine;
-#endif
 
 	BOOL xkbAvailable;
 	BOOL xrenderAvailable;

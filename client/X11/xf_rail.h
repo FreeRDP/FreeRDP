@@ -21,9 +21,11 @@
 #define FREERDP_CLIENT_X11_RAIL_H
 
 #include <freerdp/client/rail.h>
+#include <winpr/collections.h>
 
 #include <X11/X.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 
 #include "xf_types.h"
 
@@ -127,6 +129,21 @@ struct xf_app_window
 typedef struct xf_app_window xfAppWindow;
 typedef struct xf_rail_icon_cache xfRailIconCache;
 
+/* X11-owned RAIL resources share the channel lifetime. Per-window geometry
+ * remains in xfAppWindow; the channel's public context stays backend-neutral. */
+typedef struct
+{
+	wHashTable* windows;
+	XContext windowContext;
+	xfRailIconCache* iconCache;
+#if defined(WITH_VERBOSE_WINPR_ASSERT)
+	BOOL windowsLocked;
+	const char* whereFkt;
+	const char* whereFile;
+	size_t whereLine;
+#endif
+} xfRailContext;
+
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_paint(xfContext* xfc, const RECTANGLE_16* rect);
 
@@ -171,13 +188,15 @@ void xf_rail_return_windowFrom(xfAppWindow* window, BOOL alreadyLocked, BOOL kee
 	xf_rail_get_windowFrom((xfc), (id), (alreadyLocked), (haveX11Lock), __FILE__, __func__, \
 	                       __LINE__)
 
-WINPR_ATTR_MALLOC(xf_rail_return_windowFrom, 1)
+/* The table owns the returned window; the caller releases only its lock. */
+WINPR_ATTR_NODISCARD
 xfAppWindow* xf_rail_get_windowFrom(xfContext* xfc, UINT64 id, BOOL alreadyLocked, BOOL haveX11Lock,
                                     const char* file, const char* fkt, size_t line);
 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_del_window(xfContext* xfc, UINT64 id);
 
+WINPR_ATTR_NODISCARD
 int xf_rail_init(xfContext* xfc, RailClientContext* rail);
 
 int xf_rail_uninit(xfContext* xfc, RailClientContext* rail);

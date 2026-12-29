@@ -535,8 +535,8 @@ BOOL xf_rail_paint(xfContext* xfc, const RECTANGLE_16* rect)
 
 	BOOL rc = FALSE;
 	xf_AppWindowsLock(xfc, TRUE);
-	if (xfc->railWindows)
-		rc = HashTable_Foreach(xfc->railWindows, rail_paint_fn, &arg);
+	if (xfc->xfRail && xfc->xfRail->windows)
+		rc = HashTable_Foreach(xfc->xfRail->windows, rail_paint_fn, &arg);
 	xf_AppWindowsUnlock(xfc, TRUE);
 	return rc;
 }
@@ -1047,7 +1047,7 @@ static BOOL xf_rail_window_icon(rdpContext* context, const WINDOW_ORDER_INFO* or
 	WINPR_ASSERT(windowIcon);
 	WINPR_ASSERT(windowIcon->iconInfo);
 	xfRailIcon* icon = RailIconCache_Lookup(
-	    xfc->railIconCache, WINPR_ASSERTING_INT_CAST(UINT8, windowIcon->iconInfo->cacheId),
+	    xfc->xfRail->iconCache, WINPR_ASSERTING_INT_CAST(UINT8, windowIcon->iconInfo->cacheId),
 	    WINPR_ASSERTING_INT_CAST(UINT16, windowIcon->iconInfo->cacheEntry));
 
 	if (!icon)
@@ -1087,7 +1087,7 @@ static BOOL xf_rail_window_cached_icon(rdpContext* context, const WINDOW_ORDER_I
 	WINPR_ASSERT(windowCachedIcon);
 
 	xfRailIcon* icon = RailIconCache_Lookup(
-	    xfc->railIconCache, WINPR_ASSERTING_INT_CAST(UINT8, windowCachedIcon->cachedIcon.cacheId),
+	    xfc->xfRail->iconCache, WINPR_ASSERTING_INT_CAST(UINT8, windowCachedIcon->cachedIcon.cacheId),
 	    WINPR_ASSERTING_INT_CAST(UINT16, windowCachedIcon->cachedIcon.cacheEntry));
 
 	if (!icon)
@@ -1532,14 +1532,41 @@ static void rail_window_free(void* value)
 
 int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 {
-	rdpContext* context = (rdpContext*)xfc;
-
 	if (!xfc || !rail)
 		return 0;
 
 	xf_lock_x11(xfc);
+	if (xfc->xfRail)
+	{
+		xf_unlock_x11(xfc);
+		return 0;
+	}
+	xfRailContext* context = calloc(1, sizeof(*context));
+	if (!context)
+	{
+		xf_unlock_x11(xfc);
+		return 0;
+	}
+	context->windows = HashTable_New(TRUE);
+	if (!context->windows)
+		goto fail;
+
+	if (!HashTable_SetHashFunction(context->windows, rail_window_key_hash))
+		goto fail;
+	HashTable_KeyObject(context->windows)->fnObjectEquals = rail_window_key_equals;
+	HashTable_ValueObject(context->windows)->fnObjectFree = rail_window_free;
+	context->iconCache = RailIconCache_New(xfc->log, xfc->common.context.settings);
+	if (!context->iconCache)
+		goto fail;
+	/* Maps managed X11 handles to their window, see
+	 * xf_AppWindowFromX11WindowFrom. Entries are removed with their X11 windows. */
+	context->windowContext = XUniqueContext();
+
+	/* Publish only initialized resources. Channel callbacks keep their existing
+	 * xfContext binding; backend state belongs to the private RAIL context. */
+	xfc->xfRail = context;
 	xfc->rail = rail;
-	xf_rail_register_update_callbacks(context->update);
+	xf_rail_register_update_callbacks(xfc->common.context.update);
 	rail->custom = (void*)xfc;
 	rail->ServerExecuteResult = xf_rail_server_execute_result;
 	rail->ServerSystemParam = xf_rail_server_system_param;
@@ -1547,66 +1574,50 @@ int xf_rail_init(xfContext* xfc, RailClientContext* rail)
 	rail->ServerMinMaxInfo = xf_rail_server_min_max_info;
 	rail->ServerLanguageBarInfo = xf_rail_server_language_bar_info;
 	rail->ServerGetAppIdResponse = xf_rail_server_get_appid_response;
-	xfc->railWindowContext = XUniqueContext();
-	xfc->railWindows = HashTable_New(TRUE);
-
-	if (!xfc->railWindows)
-		goto fail;
-
-	if (!HashTable_SetHashFunction(xfc->railWindows, rail_window_key_hash))
-		goto fail;
-	{
-		wObject* obj = HashTable_KeyObject(xfc->railWindows);
-		obj->fnObjectEquals = rail_window_key_equals;
-	}
-	{
-		wObject* obj = HashTable_ValueObject(xfc->railWindows);
-		obj->fnObjectFree = rail_window_free;
-	}
-	xfc->railIconCache = RailIconCache_New(xfc->log, xfc->common.context.settings);
-
-	if (!xfc->railIconCache)
-		goto fail;
-
 	xf_unlock_x11(xfc);
 	return 1;
 fail:
+	HashTable_Free(context->windows);
+	RailIconCache_Free(context->iconCache);
+	free(context);
 	xf_unlock_x11(xfc);
-	xf_rail_uninit(xfc, rail);
 	return 0;
 }
 
 int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 {
 	WINPR_UNUSED(rail);
-
+	if (!xfc)
+		return 1;
 	xf_lock_x11(xfc);
+	if (!xfc->xfRail)
+	{
+		xf_unlock_x11(xfc);
+		return 1;
+	}
+
+	xfRailContext* context = xfc->xfRail;
 	if (xfc->rail)
 	{
 		xfc->rail->custom = nullptr;
 		xfc->rail = nullptr;
 	}
 
-	if (xfc->railWindows)
-	{
-		HashTable_Free(xfc->railWindows);
-		xfc->railWindows = nullptr;
-	}
-
-	if (xfc->railIconCache)
-	{
-		RailIconCache_Free(xfc->railIconCache);
-		xfc->railIconCache = nullptr;
-	}
+	/* Window destructors still use the context. Free it only after their cleanup. */
+	HashTable_Free(context->windows);
+	context->windows = nullptr;
+	RailIconCache_Free(context->iconCache);
+	xfc->appWindow = nullptr;
+	xfc->xfRail = nullptr;
+	free(context);
 	xf_unlock_x11(xfc);
-
 	return 1;
 }
 
 xfAppWindow* xf_rail_add_window(xfContext* xfc, UINT64 id, INT32 x, INT32 y, UINT32 width,
                                 UINT32 height, UINT32 surfaceId)
 {
-	if (!xfc)
+	if (!xfc || !xfc->xfRail)
 		return nullptr;
 
 	xfAppWindow* appWindow = (xfAppWindow*)calloc(1, sizeof(xfAppWindow));
@@ -1623,10 +1634,16 @@ xfAppWindow* xf_rail_add_window(xfContext* xfc, UINT64 id, INT32 x, INT32 y, UIN
 	appWindow->height = WINPR_ASSERTING_INT_CAST(int, height);
 
 	xf_AppWindowsLock(xfc, FALSE);
+	if (!xfc->xfRail || !xfc->xfRail->windows)
+	{
+		free(appWindow);
+		xf_AppWindowsUnlock(xfc, FALSE);
+		return nullptr;
+	}
 	if (!xf_AppWindowCreate(xfc, appWindow))
 		goto fail;
 
-	if (!HashTable_Insert(xfc->railWindows, &appWindow->windowId, (void*)appWindow))
+	if (!HashTable_Insert(xfc->xfRail->windows, &appWindow->windowId, (void*)appWindow))
 		goto fail;
 	return appWindow;
 fail:
@@ -1642,8 +1659,8 @@ BOOL xf_rail_del_window(xfContext* xfc, UINT64 id)
 
 	xf_AppWindowsLock(xfc, FALSE);
 	BOOL res = FALSE;
-	if (xfc->railWindows)
-		res = HashTable_Remove(xfc->railWindows, &id);
+	if (xfc->xfRail && xfc->xfRail->windows)
+		res = HashTable_Remove(xfc->xfRail->windows, &id);
 	xf_AppWindowsUnlock(xfc, FALSE);
 	return res;
 }

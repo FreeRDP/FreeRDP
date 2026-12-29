@@ -1140,7 +1140,7 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 		return FALSE;
 
 	/* Allows xf_AppWindowFromX11Window to map the handle back without a scan of all windows */
-	if (XSaveContext(xfc->display, appWindow->handle, xfc->railWindowContext,
+	if (XSaveContext(xfc->display, appWindow->handle, xfc->xfRail->windowContext,
 	                 (XPointer)appWindow) != 0)
 		return FALSE;
 
@@ -1568,7 +1568,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 
 	if (appWindow->handle)
 	{
-		(void)XDeleteContext(xfc->display, appWindow->handle, xfc->railWindowContext);
+		(void)XDeleteContext(xfc->display, appWindow->handle, xfc->xfRail->windowContext);
 		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
 		LogDynAndXDestroyWindow(xfc->log, xfc->display, appWindow->handle);
 	}
@@ -1591,7 +1591,7 @@ void xf_DestroyWindow(xfContext* xfc, xfAppWindow* appWindow)
 static xfAppWindow* get_windowUnlocked(xfContext* xfc, UINT64 id)
 {
 	WINPR_ASSERT(xfc);
-	return HashTable_GetItemValue(xfc->railWindows, &id);
+	return HashTable_GetItemValue(xfc->xfRail->windows, &id);
 }
 
 xfAppWindow* xf_rail_get_windowFrom(xfContext* xfc, UINT64 id, BOOL alreadyLocked, BOOL haveX11Lock,
@@ -1600,11 +1600,14 @@ xfAppWindow* xf_rail_get_windowFrom(xfContext* xfc, UINT64 id, BOOL alreadyLocke
 	if (!xfc)
 		return nullptr;
 
-	if (!xfc->railWindows)
-		return nullptr;
-
 	if (!alreadyLocked)
 		xfAppWindowsLockFrom(xfc, haveX11Lock, file, fkt, line);
+	if (!xfc->xfRail || !xfc->xfRail->windows)
+	{
+		if (!alreadyLocked)
+			xfAppWindowsUnlockFrom(xfc, haveX11Lock, file, fkt, line);
+		return nullptr;
+	}
 
 	xfAppWindow* window = get_windowUnlocked(xfc, id);
 
@@ -1620,14 +1623,17 @@ xfAppWindow* xf_AppWindowFromX11WindowFrom(xfContext* xfc, Window wnd, BOOL have
 	XPointer data = nullptr;
 
 	WINPR_ASSERT(xfc);
-	if (!xfc->railWindows)
-		return nullptr;
-
 	xfAppWindowsLockFrom(xfc, haveX11Lock, file, fkt, line);
+	if (!xfc->xfRail || !xfc->xfRail->windows)
+	{
+		xfAppWindowsUnlockFrom(xfc, haveX11Lock, file, fkt, line);
+		return nullptr;
+	}
 
-	/* Called for every X11 event: look the handle up directly (see xf_AppWindowCreate)
-	 * instead of walking all windows, their number is controlled by the server. */
-	if (XFindContext(xfc->display, wnd, xfc->railWindowContext, &data) == 0)
+	/* Called for every X11 event: look the handle up directly instead of walking all windows,
+	 * their number is controlled by the server. Managed handles map to their window (see
+	 * xf_AppWindowCreate). */
+	if (XFindContext(xfc->display, wnd, xfc->xfRail->windowContext, &data) == 0)
 	{
 		xfAppWindow* appWindow = WINPR_PACKED_ALIGN_CAST(xfAppWindow*, data);
 		if (appWindow)
@@ -1880,15 +1886,18 @@ void xfAppWindowsLockFrom(xfContext* xfc, BOOL haveX11Lock, WINPR_ATTR_UNUSED co
 	if (!haveX11Lock)
 		xf_lock_x11(xfc);
 
-	if (xfc->railWindows)
-		HashTable_Lock(xfc->railWindows);
+	if (xfc->xfRail && xfc->xfRail->windows)
+		HashTable_Lock(xfc->xfRail->windows);
 
 #if defined(WITH_VERBOSE_WINPR_ASSERT)
-	WINPR_ASSERT(!xfc->isRailWindowsLocked);
-	xfc->isRailWindowsLocked = TRUE;
-	xfc->whereFile = file;
-	xfc->whereFkt = fkt;
-	xfc->whereLine = line;
+	if (xfc->xfRail)
+	{
+		WINPR_ASSERT(!xfc->xfRail->windowsLocked);
+		xfc->xfRail->windowsLocked = TRUE;
+		xfc->xfRail->whereFile = file;
+		xfc->xfRail->whereFkt = fkt;
+		xfc->xfRail->whereLine = line;
+	}
 #endif
 }
 
@@ -1902,18 +1911,18 @@ void xfAppWindowsUnlockFrom(xfContext* xfc, BOOL keepX11Lock, WINPR_ATTR_UNUSED 
 	if (WLog_IsLevelActive(xfc->log, level))
 		WLog_PrintTextMessage(xfc->log, level, line, file, fkt, "[rails] unocking [%s]", fkt);
 
-	WINPR_ASSERT(xfc->isRailWindowsLocked);
-
-	/* Reset the lock state while the locks are still held, the next owner checks it. */
-	xfc->isRailWindowsLocked = FALSE;
-	xfc->whereFile = nullptr;
-	xfc->whereFkt = nullptr;
-	xfc->whereLine = 0;
+	if (xfc->xfRail)
+	{
+		WINPR_ASSERT(xfc->xfRail->windowsLocked);
+		xfc->xfRail->windowsLocked = FALSE;
+		xfc->xfRail->whereFile = nullptr;
+		xfc->xfRail->whereFkt = nullptr;
+		xfc->xfRail->whereLine = 0;
+	}
 #endif
 
-	if (xfc->railWindows)
-		HashTable_Unlock(xfc->railWindows);
-
+	if (xfc->xfRail && xfc->xfRail->windows)
+		HashTable_Unlock(xfc->xfRail->windows);
 	if (!keepX11Lock)
 		xf_unlock_x11(xfc);
 }
