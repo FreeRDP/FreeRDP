@@ -16,5 +16,6 @@ invalid-mode
 context-lifecycle
 focus-during-move
 hidden-move-release
+signed-visibility
 missing-move-end
 key-dispatch
