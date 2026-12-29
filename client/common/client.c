@@ -1430,6 +1430,41 @@ cleanup:
 #endif
 }
 
+/* the first delay after a lost connection, doubled with each try up to FreeRDP_TcpConnectTimeout */
+#define RETRY_FIRST_DELAY_MS 1000ull
+
+/* how many of these delays are shorter than the one set, at most 23 */
+WINPR_ATTR_NODISCARD
+static UINT32 client_retry_short_delays(const rdpSettings* settings, const char* what)
+{
+	WINPR_ASSERT(what);
+	if (strcmp(what, "connection") != 0)
+		return 0;
+
+	const UINT32 delay = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
+	UINT32 count = 0;
+	while ((RETRY_FIRST_DELAY_MS << count) < delay)
+		count++;
+	return count;
+}
+
+UINT32 client_common_retry_delay(const rdpSettings* settings, const char* what, size_t current)
+{
+	if (current < client_retry_short_delays(settings, what))
+		return (UINT32)(RETRY_FIRST_DELAY_MS << current);
+	return freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
+}
+
+UINT32 client_common_retry_max(const rdpSettings* settings, const char* what)
+{
+	const UINT32 max = freerdp_settings_get_uint32(settings, FreeRDP_AutoReconnectMaxRetries);
+	/* the tries with a shorter delay come on top, so the client does not give up earlier */
+	const UINT32 more = client_retry_short_delays(settings, what);
+	if ((max == 0) || (max > UINT32_MAX - more))
+		return max;
+	return max + more;
+}
+
 SSIZE_T client_common_retry_dialog(freerdp* instance, const char* what, size_t current,
                                    void* userarg)
 {
@@ -1459,8 +1494,8 @@ SSIZE_T client_common_retry_dialog(freerdp* instance, const char* what, size_t c
 		return -1;
 	}
 
-	const size_t max = freerdp_settings_get_uint32(settings, FreeRDP_AutoReconnectMaxRetries);
-	const size_t delay = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
+	const size_t max = client_common_retry_max(settings, what);
+	const size_t delay = client_common_retry_delay(settings, what, current);
 	if (current >= max)
 	{
 		WLog_ERR(TAG,
@@ -1503,6 +1538,9 @@ WINPR_ATTR_NODISCARD
 static BOOL client_auto_reconnect_do(freerdp* instance, BOOL retry, UINT32 maxRetries)
 {
 	WINPR_ASSERT(instance);
+	WINPR_ASSERT(instance->context);
+	if (maxRetries > 0)
+		maxRetries = client_common_retry_max(instance->context->settings, "connection");
 
 	/* Perform an auto-reconnect. */
 	while (retry)

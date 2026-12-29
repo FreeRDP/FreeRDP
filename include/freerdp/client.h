@@ -385,6 +385,37 @@ extern "C"
 	FREERDP_API BOOL client_auto_reconnect(freerdp* instance);
 
 	/**
+	 * @brief How long a RetryDialog lets pass before the next try
+	 *
+	 * A lost connection ("connection") is tried again after 1, 2, 4, ... s, never more than
+	 * FreeRDP_TcpConnectTimeout, which is the delay for everything else: a server that restarts is
+	 * back in a second or two.
+	 *
+	 * @param settings The settings of the connection
+	 * @param what The \b what of the RetryDialog
+	 * @param current The \b current of the RetryDialog, 0 for the first try
+	 * @return the delay in milliseconds
+	 * @since version 3.36.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API UINT32 client_common_retry_delay(const rdpSettings* settings, const char* what,
+	                                             size_t current);
+
+	/**
+	 * @brief How many tries a RetryDialog allows
+	 *
+	 * FreeRDP_AutoReconnectMaxRetries, and as many more as keep the time before the client gives
+	 * up from getting shorter by the short delays of client_common_retry_delay()
+	 *
+	 * @param settings The settings of the connection
+	 * @param what The \b what of the RetryDialog
+	 * @return the number of tries, 0 when FreeRDP_AutoReconnectMaxRetries is 0
+	 * @since version 3.36.0
+	 */
+	WINPR_ATTR_NODISCARD
+	FREERDP_API UINT32 client_common_retry_max(const rdpSettings* settings, const char* what);
+
+	/**
 	 * @brief Tries to reconnect a session that lost network
 	 *
 	 * @param instance The client instance to reconnect

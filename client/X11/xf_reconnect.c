@@ -64,8 +64,7 @@ SSIZE_T xf_retry_dialog(freerdp* instance, const char* what, size_t current, voi
 		XSetWMProtocols(xfc->display, xfc->reconnectWindow, &xfc->WM_DELETE_WINDOW, 1);
 		XMapRaised(xfc->display, xfc->reconnectWindow);
 	}
-	const UINT32 max =
-	    freerdp_settings_get_uint32(instance->context->settings, FreeRDP_AutoReconnectMaxRetries);
+	const UINT32 max = client_common_retry_max(instance->context->settings, what);
 	if (max)
 		(void)snprintf(xfc->reconnectMessage, sizeof(xfc->reconnectMessage),
 		               "Reconnecting: attempt %zu of %" PRIu32, current + 1, max);
