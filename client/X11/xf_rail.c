@@ -770,6 +770,23 @@ BOOL xf_rail_local_move_key(xfContext* xfc, xfAppWindow* appWindow, KeySym key)
 	return FALSE;
 }
 
+/* The server did not answer a maximize or restore of the WM, for example because a modal dialog
+ * disables the window. A WM ignores new bounds for a maximized window, so also take back the
+ * state, in the same way as for a show order. Otherwise input would miss its target. A late
+ * answer is applied like any other change of the server. */
+WINPR_ATTR_NODISCARD
+static BOOL xf_rail_return_to_server_state(xfContext* xfc, xfAppWindow* appWindow)
+{
+	WLog_Print(xfc->log, WLOG_DEBUG,
+	           "[rail-geometry] no answer to state=%" PRIu8 " windowId=0x%08" PRIx64
+	           ", return to server-state=%" PRIu32,
+	           appWindow->rail_state, appWindow->windowId, appWindow->showState);
+	xf_rail_begin_state_transition(xfc, appWindow);
+	const BOOL redraw =
+	    xf_ShowWindow(xfc, appWindow, WINPR_ASSERTING_INT_CAST(UINT8, appWindow->showState));
+	return xf_rail_reconcile_window(xfc, appWindow) || redraw;
+}
+
 void xf_rail_flush_configure_geometry(xfContext* xfc)
 {
 	WINPR_ASSERT(xfc);
@@ -852,9 +869,14 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 			if (xf_rail_sync_configure_geometry(xfc, window) ||
 			    (observed != window->observedGeometryGeneration))
 			{
+				const BOOL unanswered =
+				    window->stateGeometryLocal && (window->rail_state != window->showState);
 				window->stateGeometryPending = FALSE;
 				window->rail_ignore_configure = FALSE;
-				(void)xf_rail_adjust_position(xfc, window, &redraw);
+				if (unanswered)
+					redraw = xf_rail_return_to_server_state(xfc, window);
+				else
+					(void)xf_rail_adjust_position(xfc, window, &redraw);
 			}
 		}
 		else if (window->local_move.completionPending)

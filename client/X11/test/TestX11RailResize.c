@@ -1260,6 +1260,138 @@ out:
 	return (!window || xf_rail_del_window(xfc, id)) && result;
 }
 
+/* No answer, a late answer, and answers to requests that are no longer the last one. */
+static BOOL wm_state_change_without_answer(xfContext* xfc)
+{
+	BOOL result = FALSE;
+	const UINT64 id = 0x300f1;
+	xfAppWindow* window = state_window(xfc, id);
+	if (!window)
+		return FALSE;
+	xfc->focused = TRUE;
+	CHECK(maximize_locally(xfc, window, measuredMaximize, ARRAYSIZE(measuredMaximize)));
+
+	/* The wait ends by itself. A tile is not reported to a window which can still be maximized,
+	 * and it does not stay: input would go to other positions than the picture shows. */
+	unsigned before = moves;
+	const UINT64 start = winpr_GetTickCount64NS();
+	CHECK(wm_changes_state(xfc, window, FALSE, 0, 0, 600, 740));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(winpr_GetTickCount64NS() - start < 4000ULL * 1000000ULL);
+	CHECK(moves == before && has_bounds(window, serverMaximized));
+	CHECK(window->rail_state == WINDOW_SHOW_MAXIMIZED);
+	/* The WM follows. That is not a new request of the user. */
+	unsigned commands = systemCommands;
+	CHECK(wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 740));
+	CHECK(systemCommands == commands && moves == before && !window->stateGeometryPending);
+
+	/* The answer comes after all: the bounds of the server are applied. */
+	CHECK(send_state_orders(xfc, window, measuredRestore, ARRAYSIZE(measuredRestore), FALSE,
+	                        serverNormal));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before && has_bounds(window, serverNormal));
+	/* The next tile is reported with the right margins. */
+	const XConfigureEvent next = { .send_event = True, .width = 600, .height = 740 };
+	XMoveResizeWindow(xfc->display, window->handle, 0, 0, 600, 740);
+	XSync(xfc->display, False);
+	window->windowGeometryPending = FALSE;
+	CHECK(xf_rail_update_configure_geometry(xfc, window, &next));
+	CHECK(xf_rail_adjust_position(xfc, window, nullptr));
+	CHECK(moves == before + 1 && last_move_is(-7, 0, 607, 747));
+	/* Windows can grant other bounds than requested. They win. */
+	const state_order bounds = { NO_SHOW, TRUE, -1, -1, 0 };
+	const int clamped[] = { 0, 0, 640, 700 };
+	CHECK(send_state_order(xfc, window, &bounds, FALSE, clamped));
+	CHECK(moves == before + 1 && has_bounds(window, clamped));
+	CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+
+	/* A window which is disabled by a modal dialog does not answer a maximize. */
+	before = moves;
+	CHECK(wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 740));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before && has_bounds(window, serverNormal));
+	CHECK(window->rail_state == WINDOW_SHOW);
+	commands = systemCommands;
+	CHECK(wm_changes_state(xfc, window, FALSE, 300, 160, 600, 420));
+	CHECK(systemCommands == commands && moves == before && !window->stateGeometryPending);
+
+	/* Maximize and restore again before any answer: the state is the old one, its margins are
+	 * valid. The delayed answers of both requests must not lead to a wrong report. */
+	before = moves;
+	CHECK(wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 740));
+	CHECK(wm_changes_state(xfc, window, FALSE, 300, 160, 600, 420));
+	CHECK(send_state_orders(xfc, window, measuredMaximize, ARRAYSIZE(measuredMaximize), TRUE,
+	                        serverMaximized));
+	CHECK(send_state_orders(xfc, window, measuredRestore, ARRAYSIZE(measuredRestore), FALSE,
+	                        serverNormal));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before && has_bounds(window, serverNormal));
+	CHECK(window->resizeMarginXKnown && window->resizeMarginYKnown);
+	CHECK(window->resizeMarginLeft == 7 && window->resizeMarginTop == 0);
+
+	/* The reply to an earlier move arrives first, the answer to the restore much later. The
+	 * reply does not end the wait, so the tile is not lost. */
+	CHECK(maximize_locally(xfc, window, measuredMaximize, ARRAYSIZE(measuredMaximize)));
+	before = moves;
+	CHECK(wm_changes_state(xfc, window, FALSE, 0, 0, 600, 740));
+	CHECK(send_state_order(xfc, window, &bounds, TRUE, serverMaximized));
+	Sleep(120);
+	xf_rail_flush_configure_geometry(xfc);
+	CHECK(moves == before && window->stateGeometryPending);
+	CHECK(window->width == 600 && window->height == 740);
+	CHECK(send_state_orders(xfc, window, measuredRestore, ARRAYSIZE(measuredRestore), FALSE,
+	                        serverNormal));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before + 1 && last_move_is(-7, 0, 607, 747));
+	CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+
+	/* The bounds are there, the margins follow later. */
+	const state_order margins = { NO_SHOW, FALSE, 7, 0, 7 };
+	CHECK(maximize_locally(xfc, window, measuredMaximize, ARRAYSIZE(measuredMaximize)));
+	before = moves;
+	CHECK(wm_changes_state(xfc, window, FALSE, 0, 0, 600, 740));
+	CHECK(send_state_order(xfc, window, &measuredRestore[0], FALSE, serverNormal));
+	CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+	Sleep(120);
+	xf_rail_flush_configure_geometry(xfc);
+	CHECK(moves == before && window->stateGeometryPending && window->width == 600);
+	CHECK(send_state_order(xfc, window, &margins, FALSE, serverNormal));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before + 1 && last_move_is(-7, 0, 607, 747));
+	CHECK(send_state_order(xfc, window, &bounds, FALSE, serverNormal));
+
+	/* Restore and maximize again before any answer. The first answer is not the state of the
+	 * WM: its maximized bounds must not become the size of the normal window. */
+	CHECK(maximize_locally(xfc, window, measuredMaximize, ARRAYSIZE(measuredMaximize)));
+	before = moves;
+	CHECK(wm_changes_state(xfc, window, FALSE, 0, 0, 600, 740));
+	CHECK(wm_changes_state(xfc, window, TRUE, 0, 0, 1200, 740));
+	CHECK(send_state_orders(xfc, window, measuredRestore, ARRAYSIZE(measuredRestore), FALSE,
+	                        serverNormal));
+	CHECK(settle_state_change(xfc, window));
+	CHECK(moves == before && has_bounds(window, serverNormal));
+
+	/* A minimized window has margins of its own. They must not be used after the restore. */
+	const state_order minimized = { WINDOW_SHOW_MINIMIZED, FALSE, 7, 0, 0 };
+	const state_order shown = SHOW_ONLY(WINDOW_SHOW);
+	const state_order vertical = { NO_SHOW, FALSE, -1, 0, 7 };
+	CHECK(send_state_order(xfc, window, &minimized, FALSE, serverNormal));
+	CHECK(window->resizeMarginBottom == 0);
+	CHECK(send_state_order(xfc, window, &shown, FALSE, serverNormal));
+	/* The omitted horizontal margins are the ones of the normal state, the others are not. */
+	CHECK(window->resizeMarginXKnown && !window->resizeMarginYKnown);
+	CHECK(send_state_order(xfc, window, &vertical, FALSE, serverNormal));
+	CHECK(window->resizeMarginYKnown && window->resizeMarginBottom == 7);
+	/* Hidden windows keep their margins. */
+	const state_order hidden = SHOW_ONLY(WINDOW_HIDE);
+	CHECK(send_state_order(xfc, window, &hidden, FALSE, serverNormal));
+	CHECK(window->resizeMarginXKnown && window->resizeMarginLeft == 7);
+	result = TRUE;
+out:
+	xfc->focused = FALSE;
+	return xf_rail_del_window(xfc, id) && result;
+}
+
 /* The WM puts the window back whenever the client requests the bounds of the server. */
 static BOOL flush_with_refusing_wm(xfContext* xfc, const xfAppWindow* window,
                                    const XConfigureEvent* bounds)
@@ -1870,6 +2002,7 @@ int main(int argc, char* argv[])
 	if (states)
 	{
 		CHECK(wm_state_change_margins(&xfc));
+		CHECK(wm_state_change_without_answer(&xfc));
 		CHECK(wm_state_change_margin_history(&xfc));
 		CHECK(margins_before_first_show(&xfc));
 		CHECK(wm_state_change_round_trip(&xfc));
