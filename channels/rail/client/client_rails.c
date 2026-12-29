@@ -97,6 +97,9 @@ UINT client_rail_server_start_cmd(RailClientContext* context)
 		exec.RemoteApplicationArguments = RemoteApplicationCmdLine;
 	exec.RemoteApplicationProgram = RemoteApplicationProgram;
 	exec.RemoteApplicationWorkingDir =
-	    freerdp_settings_get_string(settings, FreeRDP_ShellWorkingDirectory);
+	    freerdp_settings_get_string(settings, FreeRDP_RemoteApplicationWorkingDir);
+	if (utils_str_is_empty(exec.RemoteApplicationWorkingDir))
+		exec.RemoteApplicationWorkingDir =
+		    freerdp_settings_get_string(settings, FreeRDP_ShellWorkingDirectory);
 	return context->ClientExecute(context, &exec);
 }
