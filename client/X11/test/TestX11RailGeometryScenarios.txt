@@ -1,0 +1,17 @@
+pending-size
+same-size-snap
+reply-before-tile
+late-reply-before-tile
+late-tile-delivery
+completed-server-move
+keyboard-completion-error
+refused-release
+show-transition
+idle-deadline
+wait-timeout
+earlier-deadline
+desktop-mode-wait
+mouse-modifiers
+invalid-mode
+context-lifecycle
+key-dispatch
