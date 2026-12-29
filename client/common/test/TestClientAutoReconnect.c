@@ -89,10 +89,44 @@ fail:
 	return rc;
 }
 
+/* FreeRDP_AutoReconnectMaxRetries: 0 is unlimited, for the dialog too */
+WINPR_ATTR_NODISCARD
+static BOOL test_dialog_limit(UINT32 max, size_t current, BOOL expected)
+{
+	BOOL rc = FALSE;
+	RDP_CLIENT_ENTRY_POINTS clientEntryPoints = WINPR_C_ARRAY_INIT;
+	clientEntryPoints.Size = sizeof(RDP_CLIENT_ENTRY_POINTS);
+	clientEntryPoints.Version = RDP_CLIENT_INTERFACE_VERSION;
+	clientEntryPoints.ContextSize = sizeof(rdpClientContext);
+
+	rdpContext* context = freerdp_client_context_new(&clientEntryPoints);
+	if (!context)
+		return FALSE;
+
+	rdpSettings* settings = context->settings;
+	if (freerdp_settings_set_bool(settings, FreeRDP_AutoReconnectionEnabled, TRUE) &&
+	    freerdp_settings_set_uint32(settings, FreeRDP_AutoReconnectMaxRetries, max))
+	{
+		const SSIZE_T delay =
+		    client_common_retry_dialog(context->instance, "connection", current, nullptr);
+		rc = ((delay >= 0) == expected);
+		if (!rc)
+			(void)fprintf(stderr, "limit %" PRIu32 ", try %" PRIuz ": delay %" PRIdz "\n", max,
+			              current, delay);
+	}
+	freerdp_client_context_free(context);
+	return rc;
+}
+
 int TestClientAutoReconnect(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+
+	if (!test_dialog_limit(0, 0, TRUE) || !test_dialog_limit(0, 1000, TRUE) ||
+	    !test_dialog_limit(MAX_RETRIES, MAX_RETRIES - 1, TRUE) ||
+	    !test_dialog_limit(MAX_RETRIES, MAX_RETRIES, FALSE))
+		return -1;
 
 	/* A network error keeps retrying until the limit. */
 	if (!test_reconnect(FREERDP_ERROR_CONNECT_FAILED, MAX_RETRIES))
