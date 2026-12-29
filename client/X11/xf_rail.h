@@ -131,6 +131,7 @@ struct xf_app_window
 	BOOL completionGeometryReported;
 	BOOL completionGeometryAcknowledged;
 	xfWindowGeometry completionGeometry;
+	xfWindowGeometry supersededGeometry; /* report replaced by completionGeometry */
 	/* A real reparented ConfigureNotify needs a current root/size snapshot. */
 	BOOL configureGeometryPending;
 	/* Pending work is linked under the connection's X11 lock. */
