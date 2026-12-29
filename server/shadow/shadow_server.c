@@ -1571,6 +1571,14 @@ rdpShadowServer* shadow_server_new(void)
 	server->HEVCRateControlMode = FREERDP_HEVC_VBR;
 #endif
 	server->settings = freerdp_settings_new(FREERDP_SETTINGS_SERVER_MODE);
+	/* The library default asks the client to open a UDP tunnel. Without /multitransport nothing
+	 * listens for it, and the connection waits until the client has given up. */
+	if (!server->settings ||
+	    !freerdp_settings_set_uint32(server->settings, FreeRDP_MultitransportFlags, 0))
+	{
+		shadow_server_free(server);
+		return nullptr;
+	}
 	return server;
 }
 
