@@ -330,7 +330,7 @@ static BOOL xf_rail_apply_configure_geometry(xfContext* xfc, xfAppWindow* appWin
 	if (!rc)
 		appWindow->configureGeometryPending = TRUE;
 	if (appWindow->configureGeometryPending)
-		xf_rail_schedule_geometry(xfc, appWindow, 50);
+		xf_rail_schedule_geometry(xfc, appWindow, MAX(50, appWindow->backingRetryDelay));
 	xf_UpdateWindowVisibilityRects(xfc, appWindow);
 	xf_UpdateWindowInputRegion(xfc, appWindow);
 	return rc;
@@ -735,9 +735,13 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 		         !(window->dwStyle & WS_MINIMIZE) && window->rail_state != WINDOW_SHOW_MINIMIZED)
 		{
 			/* A remap/no-op restore need not produce Window Information.
-			 * Only a stable complete snapshot can retire its bounded guard. */
+			 * Only a stable complete snapshot can retire its bounded guard.
+			 * A recorded snapshot qualifies even if its backing replacement
+			 * failed; that retry follows the allocation backoff instead. */
+			const UINT64 observed = window->observedGeometryGeneration;
 			window->configureGeometryPending = TRUE;
-			if (xf_rail_sync_configure_geometry(xfc, window))
+			if (xf_rail_sync_configure_geometry(xfc, window) ||
+			    (observed != window->observedGeometryGeneration))
 			{
 				window->stateGeometryPending = FALSE;
 				window->rail_ignore_configure = FALSE;
@@ -760,11 +764,18 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 					(void)freerdp_abort_connect_context(&xfc->common.context);
 			}
 		}
-		else if ((!window->configureGeometryPending ||
-		          xf_rail_sync_configure_geometry(xfc, window)) &&
-		         (window->localMoveGeometryTime || window->decorations ||
-		          (xfc->focused && !window->rail_ignore_configure)))
-			(void)xf_rail_adjust_position(xfc, window, &redraw);
+		else
+		{
+			/* A failed backing replacement still records the observed geometry.
+			 * Its bounded retries must not keep the completion guard alive. */
+			const UINT64 observed = window->observedGeometryGeneration;
+			const BOOL geometry = !window->configureGeometryPending ||
+			                      xf_rail_sync_configure_geometry(xfc, window) ||
+			                      (observed != window->observedGeometryGeneration);
+			if (geometry && (window->localMoveGeometryTime || window->decorations ||
+			                 (xfc->focused && !window->rail_ignore_configure)))
+				(void)xf_rail_adjust_position(xfc, window, &redraw);
+		}
 		redraw |= window->surfaceStale && window->is_mapped;
 		if (window->is_mapped &&
 		    (window->configureGeometryPending || window->local_move.completionPending ||
@@ -774,7 +785,7 @@ void xf_rail_flush_configure_geometry(xfContext* xfc)
 			                             window->localMoveGeometryTime ||
 			                             window->stateGeometryPending
 			                         ? 50
-			                         : 50;
+			                         : MAX(50, window->backingRetryDelay);
 			xf_rail_schedule_geometry(xfc, window, delay);
 		}
 		const UINT32 surfaceId = window->surfaceId;
