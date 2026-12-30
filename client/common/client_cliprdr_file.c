@@ -2217,6 +2217,7 @@ static BOOL copy_local_files(CliprdrLocalStream* dst, const CliprdrLocalStream* 
 		CliprdrLocalFile* f = &dst->files[x];
 		f->context = dst->context;
 		f->size = src->files[x].size;
+		f->is_directory = src->files[x].is_directory;
 		f->name = _strdup(src->files[x].name);
 		if (!f->name)
 			return FALSE;

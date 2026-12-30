@@ -7,6 +7,7 @@
 #include <fcntl.h>
 
 static UINT16 response_flags;
+static UINT32 response_size;
 static BYTE response_data[8];
 
 #define CHECK(x)                                                       \
@@ -23,6 +24,9 @@ static UINT response(CliprdrClientContext* c, const CLIPRDR_FILE_CONTENTS_RESPON
 {
 	(void)c;
 	response_flags = r->common.msgFlags;
+	response_size = r->cbRequested;
+	if (r->cbRequested && !r->requestedData)
+		return ERROR_INVALID_DATA;
 	memset(response_data, 0, sizeof(response_data));
 	if (r->requestedData && r->cbRequested <= sizeof(response_data))
 		memcpy(response_data, r->requestedData, r->cbRequested);
@@ -48,6 +52,32 @@ fail:
 	return FALSE;
 }
 
+static BOOL read_directory(CliprdrClientContext* c, BOOL locked, UINT32 id)
+{
+	const UINT64 zero = 0;
+	CLIPRDR_FILE_CONTENTS_REQUEST r = { 0 };
+	r.haveClipDataId = locked;
+	r.clipDataId = id;
+	r.streamId = 1;
+	r.dwFlags = FILECONTENTS_SIZE;
+	r.cbRequested = sizeof(zero);
+	response_flags = 0;
+	CHECK(c->ServerFileContentsRequest(c, &r) == 0);
+	CHECK(response_flags == CB_RESPONSE_OK);
+	CHECK(response_size == sizeof(zero));
+	CHECK(memcmp(response_data, &zero, sizeof(zero)) == 0);
+
+	r.dwFlags = FILECONTENTS_RANGE;
+	r.cbRequested = 4;
+	response_flags = 0;
+	CHECK(c->ServerFileContentsRequest(c, &r) == 0);
+	CHECK(response_flags == CB_RESPONSE_OK);
+	CHECK(response_size == 0);
+	return TRUE;
+fail:
+	return FALSE;
+}
+
 static BOOL lock_data(CliprdrClientContext* c, UINT32 id)
 {
 	CLIPRDR_LOCK_CLIPBOARD_DATA r = { 0 };
@@ -65,6 +95,9 @@ int main(void)
 {
 	char a[] = "/tmp/cliprdr-lock-a-XXXXXX";
 	char b[] = "/tmp/cliprdr-lock-b-XXXXXX";
+	char dir[] = "/tmp/cliprdr-lock-dir-XXXXXX";
+	char* directory = nullptr;
+	char uri[128];
 	char ua[128];
 	char ub[128];
 	int fd = -1;
@@ -118,8 +151,27 @@ int main(void)
 	CHECK(unlock_data(&c, 8));
 	CHECK(read_data(&c, TRUE, 0, nullptr));
 	CHECK(read_data(&c, TRUE, 8, nullptr));
+
+	directory = mkdtemp(dir);
+	CHECK(directory);
+	CHECK(snprintf(uri, sizeof(uri), "file://%s\n", directory) > 0);
+	CHECK(cliprdr_file_context_notify_new_client_format_list(f) == 0);
+	CHECK(lock_data(&c, 9));
+	CHECK(cliprdr_file_context_update_client_data(f, uri, strlen(uri)));
+	CHECK(read_directory(&c, FALSE, 0));
+	CHECK(lock_data(&c, 10));
+	CHECK(cliprdr_file_context_clear(f));
+	/* A directory request must use the snapshot without opening the path. */
+	CHECK(rmdir(directory) == 0);
+	directory = nullptr;
+	CHECK(read_directory(&c, TRUE, 9));
+	CHECK(read_directory(&c, TRUE, 10));
+	CHECK(unlock_data(&c, 9));
+	CHECK(unlock_data(&c, 10));
 	rc = 0;
 fail:
+	if (directory)
+		(void)rmdir(directory);
 	if (f)
 		cliprdr_file_context_free(f);
 	if (fd >= 0)
