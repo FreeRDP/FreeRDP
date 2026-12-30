@@ -706,6 +706,54 @@ out:
 	return rc;
 }
 
+static void reset_test_state(xfContext* xfc)
+{
+	memset(xfc->KeyboardState, 0, sizeof(xfc->KeyboardState));
+	memset(&xfc->deferredAlt, 0, sizeof(xfc->deferredAlt));
+	memset(physical, 0, sizeof(physical));
+	used = 0;
+	trace[0] = '\0';
+	failAlt = FALSE;
+	minimized = FALSE;
+	ungrabs = 0;
+	xfc->wasRightCtrlAlreadyPressed = FALSE;
+	xfc->ungrabKeyboardWithRightCtrl = FALSE;
+	xfc->grab_keyboard = FALSE;
+	xfc->remote_app = FALSE;
+	xfc->deferAlt = FALSE;
+	xfc->detectable_autorepeat = TRUE;
+}
+
+/* Closing the main window via WM_DELETE_WINDOW (for example with a WM shortcut
+ * such as Super+Q) must release all tracked keys before the connection aborts. */
+static BOOL test_wm_delete_releases_held_keys(xfContext* xfc)
+{
+	reset_test_state(xfc);
+	xfc->WM_PROTOCOLS = 100;
+	xfc->WM_DELETE_WINDOW = 101;
+	xfc->deferAlt = TRUE;
+
+	if (!key_event(xfc, XK_Super_L, TRUE) || !key_event(xfc, XK_f, TRUE))
+		return FALSE;
+
+	XEvent closeEvent = WINPR_C_ARRAY_INIT;
+	closeEvent.xclient.type = ClientMessage;
+	closeEvent.xclient.message_type = xfc->WM_PROTOCOLS;
+	closeEvent.xclient.data.l[0] = (long)xfc->WM_DELETE_WINDOW;
+	if (xf_event_process(xfc->common.context.instance, &closeEvent))
+	{
+		(void)fprintf(stderr, "wm_delete: expected FALSE\n");
+		return FALSE;
+	}
+	if ((strcmp(trace, "L+F+F-L-") != 0) || xfc->KeyboardState[133] || xfc->KeyboardState[41])
+	{
+		(void)fprintf(stderr, "wm_delete: expected 'L+F+F-L-', got '%s'\n", trace);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+
 int main(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -828,6 +876,8 @@ int main(int argc, char* argv[])
 	if (strcmp(trace, "C-") != 0)
 		goto out;
 	if (!test_remoteapp_focus_reconcile(&xfc))
+		goto out;
+	if (!test_wm_delete_releases_held_keys(&xfc))
 		goto out;
 	rc = 0;
 out:
