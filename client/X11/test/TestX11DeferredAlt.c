@@ -20,6 +20,7 @@ static const Display* cdisplay_stub;
 static char trace[1024];
 static size_t used;
 static BOOL failAlt;
+static BOOL failRelease;
 static BOOL minimized;
 static unsigned ungrabs;
 static BOOL altGr;
@@ -253,6 +254,8 @@ BOOL freerdp_input_send_keyboard_event_ex(rdpInput* input, BOOL down, BOOL repea
 	WINPR_UNUSED(input);
 	if (failAlt && down &&
 	    ((rdp_scancode == RDP_SCANCODE_LMENU) || (rdp_scancode == RDP_SCANCODE_RMENU)))
+		return FALSE;
+	if (failRelease && !down)
 		return FALSE;
 	for (size_t i = 0; i < ARRAYSIZE(keys); i++)
 	{
@@ -714,6 +717,7 @@ static void reset_test_state(xfContext* xfc)
 	used = 0;
 	trace[0] = '\0';
 	failAlt = FALSE;
+	failRelease = FALSE;
 	minimized = FALSE;
 	ungrabs = 0;
 	xfc->wasRightCtrlAlreadyPressed = FALSE;
@@ -753,6 +757,173 @@ static BOOL test_wm_delete_releases_held_keys(xfContext* xfc)
 	return TRUE;
 }
 
+/* A modifier whose KeyRelease was consumed by a WM shortcut/grab must be released
+ * before forwarding the next plain key, without releasing physically held keys
+ * that XKB hides from event->state or re-pressing a modifier absent from state. */
+static BOOL test_sync_lost_modifier_releases(xfContext* xfc)
+{
+	BOOL rc = FALSE;
+	/* 2 keys per modifier row: Shift(50,62), Lock, Control(37,105), Mod1(64,108),
+	 * Mod2, Mod3, Mod4(133,134), Mod5. */
+	KeyCode map[8 * 2] = {
+		50,  62,  /* Shift */
+		0,   0,   /* Lock */
+		37,  105, /* Control */
+		64,  108, /* Mod1 (Alt) */
+		0,   0,   /* Mod2 */
+		0,   0,   /* Mod3 */
+		133, 134, /* Mod4 (Super) */
+		0,   0    /* Mod5 */
+	};
+	XModifierKeymap modifiers = { .max_keypermod = 2, .modifiermap = map };
+	XModifierKeymap* previous = xfc->modifierMap;
+	xfc->modifierMap = &modifiers;
+	pointer_modifiers = &modifiers;
+
+	/* 1. Lost Ctrl_L release, then plain F -> C+C-F+ */
+	reset_test_state(xfc);
+	if (!key_event(xfc, XK_Control_L, TRUE))
+		goto out;
+	physical[37 / 8] &= (char)~(1U << (37 % 8));
+	if (!key_event(xfc, XK_f, TRUE))
+		goto out;
+	if ((strcmp(trace, "C+C-F+") != 0) || xfc->KeyboardState[37])
+	{
+		(void)fprintf(stderr, "lost Ctrl release: expected 'C+C-F+', got '%s'\n", trace);
+		goto out;
+	}
+
+	/* 2. Both Super_L and Super_R releases lost, then plain F -> L+G+L-G-F+ */
+	reset_test_state(xfc);
+	if (!key_event(xfc, XK_Super_L, TRUE) || !key_event(xfc, XK_Super_R, TRUE))
+		goto out;
+	physical[133 / 8] &= (char)~(1U << (133 % 8));
+	physical[134 / 8] &= (char)~(1U << (134 % 8));
+	if (!key_event(xfc, XK_f, TRUE))
+		goto out;
+	if ((strcmp(trace, "L+G+L-G-F+") != 0) || xfc->KeyboardState[133] || xfc->KeyboardState[134])
+	{
+		(void)fprintf(stderr, "lost both Super releases: expected 'L+G+L-G-F+', got '%s'\n", trace);
+		goto out;
+	}
+
+	/* 3. XKB option (e.g. grp:alt_shift_toggle): Shift physically held, omitted from state */
+	reset_test_state(xfc);
+	if (!key_event(xfc, XK_Alt_L, TRUE) || !key_event(xfc, XK_Shift_L, TRUE))
+		goto out;
+	{
+		XEvent ev = WINPR_C_ARRAY_INIT;
+		ev.xkey.type = KeyPress;
+		ev.xkey.keycode = XKeysymToKeycode(xfc->display, XK_f);
+		ev.xkey.state = Mod1Mask; /* ShiftMask omitted while Shift_L is physically down */
+		if (!xf_event_process(xfc->common.context.instance, &ev))
+			goto out;
+		ev.xkey.type = KeyRelease;
+		if (!xf_event_process(xfc->common.context.instance, &ev))
+			goto out;
+		ev.xkey.type = KeyPress;
+		ev.xkey.keycode = XKeysymToKeycode(xfc->display, XK_m);
+		ev.xkey.state = Mod1Mask;
+		if (!xf_event_process(xfc->common.context.instance, &ev))
+			goto out;
+	}
+	if ((strcmp(trace, "A+S+F+F-N+") != 0) || !xfc->KeyboardState[50])
+	{
+		(void)fprintf(stderr, "XKB hidden Shift: expected 'A+S+F+F-N+', got '%s'\n", trace);
+		goto out;
+	}
+
+	/* 4. Press loop synthesizes Shift present in state, but not Super absent from state */
+	reset_test_state(xfc);
+	{
+		if (!key_event(xfc, XK_Control_L, TRUE))
+			goto out;
+		physical[37 / 8] &= (char)~(1U << (37 % 8));
+		/* Both Shift_L and Super_L are physically down when XQueryKeymap runs,
+		 * while event->state carries only ShiftMask (not Mod4Mask). */
+		physical[50 / 8] |= (char)(1U << (50 % 8));
+		physical[133 / 8] |= (char)(1U << (133 % 8));
+		XEvent ev = WINPR_C_ARRAY_INIT;
+		ev.xkey.type = KeyPress;
+		ev.xkey.keycode = XKeysymToKeycode(xfc->display, XK_f);
+		ev.xkey.state = ShiftMask;
+		if (!xf_event_process(xfc->common.context.instance, &ev))
+			goto out;
+	}
+	if ((strcmp(trace, "C+C-S+F+") != 0) || !xfc->KeyboardState[50] || xfc->KeyboardState[133])
+	{
+		(void)fprintf(stderr, "no press absent from state: expected 'C+C-S+F+', got '%s'\n", trace);
+		goto out;
+	}
+
+	/* 5. Lost Right Ctrl release resets wasRightCtrlAlreadyPressed so next tap ungrabs */
+	reset_test_state(xfc);
+	if (!key_event(xfc, XK_Control_R, TRUE))
+		goto out;
+	physical[105 / 8] &= (char)~(1U << (105 % 8));
+	if (!key_event(xfc, XK_f, TRUE) || !key_event(xfc, XK_f, FALSE))
+		goto out;
+	if (!key_event(xfc, XK_Control_R, TRUE) || !key_event(xfc, XK_Control_R, FALSE))
+		goto out;
+	if ((strcmp(trace, "D+D-F+F-D+D-") != 0) || (ungrabs != 1))
+	{
+		(void)fprintf(stderr, "lost Right Ctrl: expected 'D+D-F+F-D+D-' ungrabs=1, got '%s' %u\n",
+		              trace, ungrabs);
+		goto out;
+	}
+
+	/* 6. Deferred Alt: lost release of pending (unsent) Alt cancels without sending Alt */
+	reset_test_state(xfc);
+	xfc->deferAlt = TRUE;
+	if (!key_event(xfc, XK_Alt_L, TRUE))
+		goto out;
+	physical[64 / 8] &= (char)~(1U << (64 % 8));
+	if (!key_event(xfc, XK_f, TRUE))
+		goto out;
+	if ((strcmp(trace, "F+") != 0) || xfc->KeyboardState[64] || (xfc->deferredAlt.pending != 0))
+	{
+		(void)fprintf(stderr, "lost pending deferAlt: expected 'F+', got '%s'\n", trace);
+		goto out;
+	}
+
+	/* 7. Deferred Alt: lost release of already-sent Alt releases before next plain key */
+	reset_test_state(xfc);
+	xfc->deferAlt = TRUE;
+	if (!key_event(xfc, XK_Alt_L, TRUE) || !key_event(xfc, XK_f, TRUE) ||
+	    !key_event(xfc, XK_f, FALSE))
+		goto out;
+	physical[64 / 8] &= (char)~(1U << (64 % 8));
+	if (!key_event(xfc, XK_m, TRUE))
+		goto out;
+	if ((strcmp(trace, "A+F+F-A-N+") != 0) || xfc->KeyboardState[64] ||
+	    (xfc->deferredAlt.sent != 0))
+	{
+		(void)fprintf(stderr, "lost sent deferAlt: expected 'A+F+F-A-N+', got '%s'\n", trace);
+		goto out;
+	}
+
+	/* 8. Failed release send retains tracked state and suppresses the following key */
+	reset_test_state(xfc);
+	if (!key_event(xfc, XK_Control_L, TRUE))
+		goto out;
+	physical[37 / 8] &= (char)~(1U << (37 % 8));
+	failRelease = TRUE;
+	if (!key_event(xfc, XK_f, TRUE))
+		goto out;
+	if ((strcmp(trace, "C+") != 0) || !xfc->KeyboardState[37] || xfc->KeyboardState[41])
+	{
+		(void)fprintf(stderr, "failed release send: expected 'C+' Ctrl tracked, got '%s' %d\n",
+		              trace, xfc->KeyboardState[37]);
+		goto out;
+	}
+
+	rc = TRUE;
+out:
+	failRelease = FALSE;
+	pointer_modifiers = nullptr;
+	xfc->modifierMap = previous;
+	return rc;
+}
 
 int main(int argc, char* argv[])
 {
@@ -878,6 +1049,8 @@ int main(int argc, char* argv[])
 	if (!test_remoteapp_focus_reconcile(&xfc))
 		goto out;
 	if (!test_wm_delete_releases_held_keys(&xfc))
+		goto out;
+	if (!test_sync_lost_modifier_releases(&xfc))
 		goto out;
 	rc = 0;
 out:

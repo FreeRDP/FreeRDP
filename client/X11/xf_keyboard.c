@@ -941,41 +941,51 @@ BOOL xf_keyboard_flush_deferred_alt(xfContext* xfc)
 
 /* A key that another client has grabbed (for example mutter grabs the bare
  * "locate pointer" modifier, Control_L by default) never reaches this client as
- * a KeyPress event. Modifier state is tracked from the events that do arrive,
- * so a grabbed modifier silently disappears from every combination sent to the
- * remote application: it receives the plain key without the modifier.
+ * a KeyPress event. Likewise, a window manager shortcut or grab can consume a
+ * modifier KeyRelease, leaving it stuck in KeyboardState so the next plain key
+ * arrives at the remote as a shortcut.
  *
- * The X server still reports the physical key state, so compare the modifier
- * mask carried by the event against the modifiers tracked here and forward any
- * modifier that is physically pressed but was never seen pressed. */
-static void xf_keyboard_sync_pressed_modifiers(xfContext* xfc, UINT32 state, KeyCode skip)
+ * Compare the modifier mask carried by the event against the modifiers tracked
+ * here, using XQueryKeymap() to confirm physical key state: release modifiers
+ * that are both absent from the event mask and physically up, and press
+ * modifiers that are both present in the event mask and physically down. */
+static BOOL xf_keyboard_sync_modifiers(xfContext* xfc, UINT32 state, KeyCode skip)
 {
 	static const KeySym keysyms[] = { XK_Shift_L, XK_Shift_R, XK_Control_L, XK_Control_R,
 		                              XK_Alt_L,   XK_Alt_R,   XK_Super_L,   XK_Super_R };
 	char keys[32] = WINPR_C_ARRAY_INIT;
-	int expected = 0;
-	int tracked = 0;
+	UINT32 expected = 0;
+	UINT32 tracked = 0;
 
 	WINPR_ASSERT(xfc);
 
 	if (!xfc->display)
-		return;
+		return TRUE;
 
 	for (size_t i = 0; i < ARRAYSIZE(keysyms); i++)
 	{
-		/* Alt is deferred or forwarded by the deferred Alt logic. */
-		if (xfc->deferAlt && ((keysyms[i] == XK_Alt_L) || (keysyms[i] == XK_Alt_R)))
-			continue;
-
 		WINPR_ASSERT(sizeof(KeyCode) == 1);
 		WINPR_STATIC_ASSERT(ARRAYSIZE(xfc->KeyboardState) == 256);
 		const KeyCode keycode = XKeysymToKeycode(xfc->display, keysyms[i]);
 		if (keycode == 0)
 			continue;
 
-		const int mask = xf_keyboard_get_keymask(xfc, keysyms[i]);
-		if (mask == 0)
+		const int rawMask = xf_keyboard_get_keymask(xfc, keysyms[i]);
+		if (rawMask <= 0)
 			continue;
+		const UINT32 mask = (UINT32)rawMask;
+
+		/* In deferAlt mode, an Alt press is intentionally held locally until
+		 * flushed, so only include Alt in the fast path if we are tracking it. */
+		if (xfc->deferAlt && ((keysyms[i] == XK_Alt_L) || (keysyms[i] == XK_Alt_R)))
+		{
+			if ((keycode != skip) && xfc->KeyboardState[keycode])
+			{
+				expected |= mask;
+				tracked |= mask;
+			}
+			continue;
+		}
 
 		expected |= mask;
 		if ((keycode != skip) && xfc->KeyboardState[keycode])
@@ -983,11 +993,70 @@ static void xf_keyboard_sync_pressed_modifiers(xfContext* xfc, UINT32 state, Key
 	}
 
 	/* Fast path: the modifier state carried by the event matches the tracked keys. */
-	if (((int)state & expected) == tracked)
-		return;
+	if ((state & expected) == tracked)
+		return TRUE;
 
 	if (XQueryKeymap(xfc->display, keys) == 0)
-		return;
+		return TRUE;
+
+	/* Release modifiers whose KeyRelease never arrived before forwarding the next key. */
+	BOOL releaseOk = TRUE;
+	for (size_t i = 0; i < ARRAYSIZE(keysyms); i++)
+	{
+		const KeyCode keycode = XKeysymToKeycode(xfc->display, keysyms[i]);
+		if ((keycode == 0) || (keycode == skip) || !xfc->KeyboardState[keycode])
+			continue;
+
+		const int rawMask = xf_keyboard_get_keymask(xfc, keysyms[i]);
+		if (rawMask <= 0)
+			continue;
+		const UINT32 mask = (UINT32)rawMask;
+		if ((state & mask) != 0)
+			continue;
+
+		/* An XKB option (e.g. grp:alt_shift_toggle) can keep a physically held
+		 * modifier out of event->state; do not release keys that are still down. */
+		if (((unsigned char)keys[keycode / 8] & (1U << (keycode % 8))) != 0)
+			continue;
+
+		if (xfc->deferAlt)
+		{
+			const UINT32 altMask = xf_keyboard_alt_mask(xfc, keycode);
+			if (altMask != 0)
+			{
+				/* Cancel an unsent deferred Alt without turning it into a tap. */
+				xfc->deferredAlt.pending &= ~altMask;
+				if ((xfc->deferredAlt.sent & altMask) != 0)
+				{
+					const DWORD scancode = get_rdp_scancode_from_x11_keycode(xfc, keycode);
+					if ((scancode != 0) && !freerdp_input_send_keyboard_event_ex(
+					                           xfc->common.context.input, FALSE, FALSE, scancode))
+					{
+						releaseOk = FALSE;
+						continue;
+					}
+					xfc->deferredAlt.sent &= ~altMask;
+				}
+				xfc->KeyboardState[keycode] = FALSE;
+				continue;
+			}
+		}
+
+		const DWORD scancode = get_rdp_scancode_from_x11_keycode(xfc, keycode);
+		if ((scancode != 0) && !freerdp_input_send_keyboard_event_ex(xfc->common.context.input,
+		                                                             FALSE, FALSE, scancode))
+		{
+			releaseOk = FALSE;
+			continue;
+		}
+
+		xfc->KeyboardState[keycode] = FALSE;
+		if (keysyms[i] == XK_Control_R)
+			xfc->wasRightCtrlAlreadyPressed = FALSE;
+	}
+
+	if (!releaseOk)
+		return FALSE;
 
 	for (size_t i = 0; i < ARRAYSIZE(keysyms); i++)
 	{
@@ -1002,13 +1071,16 @@ static void xf_keyboard_sync_pressed_modifiers(xfContext* xfc, UINT32 state, Key
 		if (xfc->KeyboardState[keycode])
 			continue;
 
-		const int mask = xf_keyboard_get_keymask(xfc, keysyms[i]);
-		if ((mask != 0) && ((tracked & mask) == mask))
+		const int rawMask = xf_keyboard_get_keymask(xfc, keysyms[i]);
+		if (rawMask <= 0)
+			continue;
+		const UINT32 mask = (UINT32)rawMask;
+		if (((state & mask) == 0) || ((tracked & mask) == mask))
 			continue;
 
 		/* Only the keyboard reports the physical state, the event mask cannot tell
 		 * the left from the right key of the same modifier. */
-		if ((keys[keycode / 8] & (1 << (keycode % 8))) == 0)
+		if (((unsigned char)keys[keycode / 8] & (1U << (keycode % 8))) == 0)
 			continue;
 
 		const DWORD scancode = get_rdp_scancode_from_x11_keycode(xfc, keycode);
@@ -1021,6 +1093,8 @@ static void xf_keyboard_sync_pressed_modifiers(xfContext* xfc, UINT32 state, Key
 		else
 			tracked |= mask;
 	}
+
+	return TRUE;
 }
 
 void xf_keyboard_key_press(xfContext* xfc, const XKeyEvent* event, KeySym keysym)
@@ -1029,7 +1103,8 @@ void xf_keyboard_key_press(xfContext* xfc, const XKeyEvent* event, KeySym keysym
 	WINPR_ASSERT(event);
 	WINPR_ASSERT(event->keycode < ARRAYSIZE(xfc->KeyboardState));
 
-	xf_keyboard_sync_pressed_modifiers(xfc, event->state, (KeyCode)event->keycode);
+	if (!xf_keyboard_sync_modifiers(xfc, event->state, (KeyCode)event->keycode))
+		return;
 
 	const BOOL defer = xfc->deferAlt;
 	const BOOL last = xfc->KeyboardState[event->keycode];
