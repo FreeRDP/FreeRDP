@@ -506,7 +506,21 @@ static int transport_bio_buffered_write(BIO* bio, const char* buf, int num)
 	}
 
 	if (ptr->corked)
+	{
+		/* Corking must not suspend the reply limit: replies written while a
+		 * channel message is corked are still output nobody waits for, and
+		 * the flush below that enforces the limit never runs. */
+		if (ptr->replying && (ptr->replyBytes > BUFFERED_REPLY_LIMIT))
+		{
+			WLog_ERR(TAG,
+			         "the peer does not read, %" PRIuz " bytes of output are pending",
+			         ringbuffer_used(&ptr->xmitBuffer));
+			BIO_clear_flags(bio, BIO_FLAGS_SHOULD_RETRY);
+			return -1; /* fatal error */
+		}
+
 		return ret;
+	}
 
 	nchunks = ringbuffer_peek(&ptr->xmitBuffer, chunks, ringbuffer_used(&ptr->xmitBuffer));
 	next_bio = BIO_next(bio);
