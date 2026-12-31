@@ -3409,8 +3409,13 @@ BOOL cliprdr_file_context_set_local_clipboard_data(CliprdrFileContext* file,
 	BOOL files = FALSE;
 	for (size_t x = 0; x < count; x++)
 	{
-		if (mime_types[x] && (strcmp(mime_types[x], "text/uri-list") == 0))
+		const char* type = mime_types[x];
+		if (type &&
+		    ((strcmp(type, "text/uri-list") == 0) || (strcmp(type, "FileGroupDescriptorW") == 0)))
+		{
 			files = TRUE;
+			break;
+		}
 	}
 	if (!files)
 		return FALSE;

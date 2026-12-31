@@ -15,6 +15,9 @@ set(${MODULE_PREFIX}_TESTS
     TestClientStats.c
     TestClientMonitorScale.c
 )
+if(WITH_CLIPRDR_FILE_WIN32)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestClientClipboardFile.c)
+endif()
 if(BUILD_TESTING_INTERNAL)
   list(APPEND ${MODULE_PREFIX}_TESTS TestClientTouch.c)
 endif()
