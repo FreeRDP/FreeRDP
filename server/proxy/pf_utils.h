@@ -40,6 +40,16 @@ WINPR_ATTR_NODISCARD pf_utils_channel_mode pf_utils_get_channel_mode(const proxy
 WINPR_ATTR_NODISCARD const char* pf_utils_channel_mode_string(pf_utils_channel_mode mode);
 
 /**
+ * @brief pf_config_core_input_allowed Checks if keyboard and mouse input may use the Core Input
+ *          dynamic channel, where the events are not filtered by the proxy.
+ *
+ * @param cfg The proxy configuration to check against. Must NOT be nullptr.
+ * @param module The loaded modules. Must NOT be nullptr.
+ * @return TRUE if neither the configuration nor a module filters input, FALSE otherwise.
+ */
+WINPR_ATTR_NODISCARD BOOL pf_config_core_input_allowed(const proxyConfig* cfg, proxyModule* module);
+
+/**
  * @brief pf_config_static_channel_allowed Checks if the configuration allows forwarding the
  *          static channel identified by 'name' to the target.
  *

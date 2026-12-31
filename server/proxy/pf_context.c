@@ -85,7 +85,9 @@ static BOOL dyn_intercept(pServerContext* ps, const char* name)
 	if (!cfg->DeviceRedirection)
 		return TRUE;
 	/* Input might also arrive via the ainput and rdpeci dynamic channels */
-	if (!cfg->Keyboard || !cfg->Mouse)
+	if (!cfg->Mouse)
+		return TRUE;
+	if (!pf_config_core_input_allowed(cfg, ps->pdata->module))
 		return TRUE;
 	if (!cfg->Multitouch)
 		return TRUE;

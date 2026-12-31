@@ -25,7 +25,8 @@ typedef struct
 {
 	const char* name;
 	BOOL (*configure)(proxyConfig* config);
-	BOOL intercept; /* the proxy must look at the dynamic channels */
+	proxyModuleEntryPoint plugin; /* an additional module, might be nullptr */
+	BOOL intercept;               /* the proxy must look at the dynamic channels */
 	const char* blocked[4];
 	const char* allowed[8];
 } TEST_CASE;
@@ -73,40 +74,77 @@ static BOOL listed_channel(proxyConfig* config)
 	return config->PassthroughIsBlacklist && (config->PassthroughCount == 1);
 }
 
+static BOOL see_event(WINPR_ATTR_UNUSED proxyPlugin* plugin, WINPR_ATTR_UNUSED proxyData* pdata,
+                      WINPR_ATTR_UNUSED void* param)
+{
+	return TRUE;
+}
+
+static BOOL input_plugin(proxyPluginsManager* mgr, WINPR_ATTR_UNUSED void* userdata)
+{
+	const proxyPlugin plugin = { .name = "input", .KeyboardEvent = see_event };
+	return mgr->RegisterPlugin(mgr, &plugin);
+}
+
+static BOOL other_plugin(proxyPluginsManager* mgr, WINPR_ATTR_UNUSED void* userdata)
+{
+	const proxyPlugin plugin = { .name = "other", .ServerPeerLogon = see_event };
+	return mgr->RegisterPlugin(mgr, &plugin);
+}
+
 static const TEST_CASE tests[] = {
 	{ "all enabled",
 	  all_enabled,
+	  nullptr,
 	  FALSE,
 	  { nullptr },
 	  { AUDIN_DVC_CHANNEL_NAME, DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME,
 	    RDPECI_DVC_CHANNEL_NAME, RDPGFX_DVC_CHANNEL_NAME, USB_CHANNEL_NAME, PNP_CHANNEL_NAME } },
 	{ "AudioInput",
 	  no_audio_input,
+	  nullptr,
 	  TRUE,
 	  { AUDIN_DVC_CHANNEL_NAME },
 	  { DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME, RDPECI_DVC_CHANNEL_NAME, USB_CHANNEL_NAME } },
 	{ "DisplayControl",
 	  no_display_control,
+	  nullptr,
 	  TRUE,
 	  { DISP_DVC_CHANNEL_NAME },
 	  { ECHO_DVC_CHANNEL_NAME, RDPECI_DVC_CHANNEL_NAME, USB_CHANNEL_NAME } },
 	{ "DeviceRedirection",
 	  no_device_redirection,
+	  nullptr,
 	  TRUE,
 	  { USB_CHANNEL_NAME, PNP_CHANNEL_NAME, PNP_IO_CHANNEL_NAME },
 	  { DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME, RDPECI_DVC_CHANNEL_NAME } },
 	{ "Keyboard",
 	  no_keyboard,
+	  nullptr,
 	  TRUE,
 	  { RDPECI_DVC_CHANNEL_NAME },
 	  { DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME, USB_CHANNEL_NAME } },
 	{ "Mouse",
 	  no_mouse,
+	  nullptr,
+	  TRUE,
+	  { RDPECI_DVC_CHANNEL_NAME },
+	  { DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME, USB_CHANNEL_NAME } },
+	{ "module without input filter",
+	  all_enabled,
+	  other_plugin,
+	  FALSE,
+	  { nullptr },
+	  { DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME, RDPECI_DVC_CHANNEL_NAME } },
+	{ "module with input filter",
+	  all_enabled,
+	  input_plugin,
 	  TRUE,
 	  { RDPECI_DVC_CHANNEL_NAME },
 	  { DISP_DVC_CHANNEL_NAME, ECHO_DVC_CHANNEL_NAME, USB_CHANNEL_NAME } },
 	{ "Passthrough",
 	  listed_channel,
+	  nullptr,
 	  TRUE,
 	  { ECHO_DVC_CHANNEL_NAME },
 	  { DISP_DVC_CHANNEL_NAME, RDPECI_DVC_CHANNEL_NAME, USB_CHANNEL_NAME } },
@@ -179,6 +217,8 @@ static BOOL run_test(const char* file, const TEST_CASE* test)
 	if (!test->configure(config))
 		goto fail;
 	if (!pf_modules_add(module, pf_config_plugin, config))
+		goto fail;
+	if (test->plugin && !pf_modules_add(module, test->plugin, nullptr))
 		goto fail;
 	pdata->config = config;
 	pdata->module = module;
