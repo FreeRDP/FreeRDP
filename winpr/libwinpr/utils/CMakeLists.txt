@@ -216,7 +216,8 @@ if(WINPR_HAVE_EXECINFO_H)
   endif()
 endif()
 
-if(WINPR_HAVE_UNWIND_H)
+# clang-cl provides unwind.h, but the unwind backend also requires dladdr from dlfcn.h.
+if(WINPR_HAVE_UNWIND_H AND NOT WIN32)
   option(USE_UNWIND "Use unwind.h to generate backtraces" ON)
   if(USE_UNWIND)
     winpr_definition_add(USE_UNWIND)
