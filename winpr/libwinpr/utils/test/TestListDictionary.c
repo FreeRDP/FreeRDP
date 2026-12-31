@@ -134,6 +134,18 @@ int TestListDictionary(int argc, char* argv[])
 		return -1;
 	}
 
+	/* Updating a value and taking a missing key must not change the key count. */
+	ULONG_PTR* keys = nullptr;
+	count = ListDictionary_GetKeys(list, &keys);
+	if ((count != 2) || (count != ListDictionary_Count(list)) || !keys ||
+	    (keys[0] != (ULONG_PTR)key1) || (keys[1] != (ULONG_PTR)key3))
+	{
+		free(keys);
+		return -1;
+	}
+	free(keys);
+	keys = nullptr;
+
 	value = ListDictionary_Take_Head(list);
 	count = ListDictionary_Count(list);
 	if ((strncmp(value, val1, 4) != 0) || (count != 1))
@@ -164,6 +176,12 @@ int TestListDictionary(int argc, char* argv[])
 		return -1;
 
 	ListDictionary_Clear(list);
+
+	if ((ListDictionary_GetKeys(list, &keys) != 0) || keys)
+	{
+		free(keys);
+		return -1;
+	}
 
 	count = ListDictionary_Count(list);
 
