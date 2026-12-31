@@ -18,6 +18,10 @@ set(${MODULE_PREFIX}_TESTS
 if(BUILD_TESTING_INTERNAL)
   list(APPEND ${MODULE_PREFIX}_TESTS TestClientTouch.c)
 endif()
+if(WITH_CLIPRDR_FILE_WIN32)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestClientClipboardOle.c)
+  list(APPEND ${MODULE_PREFIX}_LIBS ole32)
+endif()
 
 set(FUZZERS TestFuzzClientRdpFile.c)
 
