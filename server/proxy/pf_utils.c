@@ -18,11 +18,15 @@
  * limitations under the License.
  */
 
+#include <errno.h>
+#include <stdlib.h>
+
 #include <winpr/assert.h>
 #include <winpr/string.h>
 #include <winpr/wtsapi.h>
 
 #include <freerdp/server/proxy/proxy_log.h>
+#include <freerdp/utils/helpers.h>
 #include "pf_utils.h"
 
 #define TAG PROXY_TAG("utils")
@@ -76,6 +80,72 @@ BOOL pf_utils_is_passthrough(WINPR_ATTR_UNUSED const proxyConfig* config)
 
 	/* TODO: For the time being only passthrough mode is supported. */
 	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL pf_utils_parse_port(const char* str, UINT16* port)
+{
+	/* strtoul accepts spaces and signs */
+	if ((str[0] < '0') || (str[0] > '9'))
+		return FALSE;
+
+	char* end = nullptr;
+	errno = 0;
+	const unsigned long value = strtoul(str, &end, 10);
+	if ((errno != 0) || (*end != '\0') || (value == 0) || (value > UINT16_MAX))
+		return FALSE;
+
+	*port = (UINT16)value;
+	return TRUE;
+}
+
+BOOL pf_utils_parse_target(const char* target, size_t length, char** host, UINT16* port)
+{
+	WINPR_ASSERT(target);
+	WINPR_ASSERT(host);
+	WINPR_ASSERT(port);
+
+	*host = nullptr;
+	*port = 0;
+
+	char* copy = strndup(target, length);
+	if (!copy)
+		return FALSE;
+
+	char* name = copy;
+	char* portstr = nullptr;
+	BOOL valid = FALSE;
+	if (copy[0] == '[')
+	{
+		name++;
+		char* end = strchr(name, ']');
+		if (!end || ((end[1] != ':') && (end[1] != '\0')))
+			goto fail;
+		if (end[1] == ':')
+			portstr = &end[2];
+		*end = '\0';
+		valid = freerdp_is_valid_ipV6(name);
+	}
+	else if (freerdp_is_valid_ipV6(copy))
+		valid = TRUE;
+	else
+	{
+		char* colon = strchr(copy, ':');
+		if (colon)
+		{
+			portstr = &colon[1];
+			*colon = '\0';
+		}
+		valid = winpr_str_is_valid_hostname(name) || freerdp_is_valid_ipV4(name);
+	}
+
+	if (!valid || (portstr && !pf_utils_parse_port(portstr, port)))
+		goto fail;
+
+	*host = _strdup(name);
+fail:
+	free(copy);
+	return *host != nullptr;
 }
 
 const char* pf_utils_channel_mode_string(pf_utils_channel_mode mode)
