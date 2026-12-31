@@ -197,7 +197,7 @@ BOOL xf_disp_sendResize(xfDispContext* xfDisp, BOOL fromTimer)
 	xfDisp->lastSentDate = winpr_GetTickCount64NS();
 
 	const UINT32 mcount = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
-	if (mcount > 1)
+	if (xfc->fullscreen && (mcount > 1))
 	{
 		const rdpMonitor* monitors =
 		    freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray);
@@ -496,6 +496,11 @@ BOOL xf_disp_handle_xevent(xfContext* xfc, const XEvent* event)
 	WLog_DBG(TAG, "RRScreenChangeNotify event");
 
 	xf_detect_monitors(xfc, &maxWidth, &maxHeight);
+
+	/* Outside fullscreen the window size is sent by xf_disp_sendResize() instead */
+	if (!xfc->fullscreen)
+		return TRUE;
+
 	const rdpMonitor* monitors = freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray);
 	const UINT32 mcount = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
 	return xf_disp_sendLayout(xfDisp, disp, monitors, mcount) == CHANNEL_RC_OK;

@@ -78,7 +78,7 @@ const SecPkgInfoA NEGOTIATE_SecPkgInfoA = {
 	0x00083BB3,                    /* fCapabilities */
 	1,                             /* wVersion */
 	0x0009,                        /* wRPCID */
-	0x00002FE0,                    /* cbMaxToken */
+	0x0000BC80,                    /* cbMaxToken */
 	"Negotiate",                   /* Name */
 	"Microsoft Package Negotiator" /* Comment */
 };
@@ -90,7 +90,7 @@ const SecPkgInfoW NEGOTIATE_SecPkgInfoW = {
 	0x00083BB3,                         /* fCapabilities */
 	1,                                  /* wVersion */
 	0x0009,                             /* wRPCID */
-	0x00002FE0,                         /* cbMaxToken */
+	0x0000BC80,                         /* cbMaxToken */
 	NEGOTIATE_SecPkgInfoW_NameBuffer,   /* Name */
 	NEGOTIATE_SecPkgInfoW_CommentBuffer /* Comment */
 };

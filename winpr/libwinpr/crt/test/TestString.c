@@ -282,6 +282,11 @@ static BOOL test_valid_url(void)
 		                                   //{ "192.168.0.1:1234", 16, FALSE },
 		                                   //{ "192.168.0.1:1234/foo/", 21, FALSE },
 		                                   { "192.168.0.1/bar/foo/", 20, TRUE },
+		                                   { "wss://gw.foo/a_b/c~d", 21, TRUE },
+		                                   { "wss://gw.foo:443/a;b=1,2?c_d=e:f@g&h=%20", 41, TRUE },
+		                                   { "wss://gw.foo/!$&'()*+,;=:@?/?", 30, TRUE },
+		                                   { "wss://gw.foo/a b", 17, FALSE },
+		                                   { "wss://gw.foo/a<b>", 18, FALSE },
 		                                   { "[::1]", 5, FALSE },
 		                                   { "[::1]:1234", 8, FALSE },
 		                                   { "[2001:db8:3333:4444:5555:6666:7777:8888]", 40,
@@ -298,12 +303,12 @@ static BOOL test_valid_url(void)
 #if defined(WINPR_HAVE_REGCOMP) || defined(WITH_URIPARSER)
 		if (rc1 != rc2)
 		{
-			(void)fprintf(stderr, "[%.*s] %s is not valid\n", __func__, cur->len, cur->string);
+			(void)fprintf(stderr, "[%s] unexpected result for %s\n", __func__, cur->string);
 			rc = FALSE;
 		}
 		else if (rc1 != cur->isUrl)
 		{
-			(void)fprintf(stderr, "[%.*s] %s is not valid\n", __func__, cur->len, cur->string);
+			(void)fprintf(stderr, "[%s] unexpected result for %s\n", __func__, cur->string);
 			rc = FALSE;
 		}
 #else

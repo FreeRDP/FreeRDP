@@ -173,6 +173,18 @@ int TestListDictionary(int argc, char* argv[])
 		return -1;
 	}
 
+	/* Reuse a cleared list, replace its tail, then drain it in insertion order. */
+	if (!ListDictionary_Add(list, key1, val1) || !ListDictionary_Add(list, key2, val2))
+		return -1;
+	ListDictionary_Remove(list, key2);
+	if (!ListDictionary_Add(list, key3, val3) || (ListDictionary_Take_Head(list) != val1) ||
+	    (ListDictionary_Take_Head(list) != val3))
+		return -1;
+
+	if (!ListDictionary_Add(list, key2, val2) || (ListDictionary_Take(list, key2) != val2) ||
+	    !ListDictionary_Add(list, key1, val1) || (ListDictionary_Take_Head(list) != val1))
+		return -1;
+
 	ListDictionary_Free(list);
 
 	return 0;

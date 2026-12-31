@@ -590,6 +590,24 @@ bool sdlInput::extract(const std::string& token, uint32_t& key, uint32_t& value)
 
 bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 {
+	/* Common sequences are
+	 *
+	 * '<down> <text> <up>'
+	 * '<down> <up> <text>'
+	 * '<text> <down> <up>'
+	 *
+	 * handle the first two here, the last one in text input handler
+	 */
+
+	if (ev.type == SDL_EVENT_KEY_DOWN)
+		_isTextEvent = SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_TEXT_INPUT,
+		                              SDL_EVENT_TEXT_INPUT) > 0;
+	else if (ev.type == SDL_EVENT_KEY_UP)
+		_isTextEvent = false;
+
+	if (_isTextEvent)
+		return true;
+
 	UINT32 rdp_scancode = scancode_to_rdp(ev.scancode);
 #if defined(_WIN32)
 	/* CJK IMEs on Windows may set the extended bit for Right Shift, producing
@@ -702,6 +720,34 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 	                                                                  ev.type == SDL_EVENT_KEY_DOWN,
 	                                                                  ev.repeat, scancode),
 	                             "key event");
+}
+
+bool sdlInput::handleEvent(const SDL_TextInputEvent& ev)
+{
+	// Support '<text> <down> <up>' sequences as well
+	if (!_isTextEvent)
+		_isTextEvent =
+		    SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) > 0;
+	if (!_isTextEvent)
+		return true;
+
+	return sdl::utils::inputSent(
+	    _sdl->context(), _sdl->getWLog(),
+	    freerdp_client_send_key_as_unicode(
+	        _sdl->common(), (ev.type == SDL_EVENT_KEY_DOWN) ? 0 : KBD_FLAGS_RELEASE, ev.text, 0, 0),
+	    "text input event");
+}
+
+bool sdlInput::handleEvent([[maybe_unused]] const SDL_TextEditingEvent& ev)
+{
+	// Ignore these for the time being. We do not support dialog input edit events
+	return true;
+}
+
+bool sdlInput::handleEvent([[maybe_unused]] const SDL_TextEditingCandidatesEvent& ev)
+{
+	// Ignore these for the time being. We do not support dialog input edit events
+	return true;
 }
 
 bool sdlInput::keyboard_grab(Uint32 windowID, bool enable)

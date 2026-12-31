@@ -5,19 +5,19 @@ set(OPTION_SERVER_DEFAULT OFF)
 if(WIN32)
   set(OPTION_CLIENT_DEFAULT OFF)
   set(OPTION_SERVER_DEFAULT OFF)
-  message("Serial redirection not supported on windows")
+  message(WARNING "Serial redirection not supported on windows")
 endif()
 
 if(APPLE)
   set(OPTION_CLIENT_DEFAULT OFF)
   set(OPTION_SERVER_DEFAULT OFF)
-  message("Serial redirection not supported on apple")
+  message(WARNING "Serial redirection not supported on apple")
 endif()
 
 if(ANDROID)
   set(OPTION_CLIENT_DEFAULT OFF)
   set(OPTION_SERVER_DEFAULT OFF)
-  message("Serial redirection not supported on android")
+  message(WARNING "Serial redirection not supported on android")
 endif()
 
 define_channel_options(

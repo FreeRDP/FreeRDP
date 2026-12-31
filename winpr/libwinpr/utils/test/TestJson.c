@@ -7,6 +7,23 @@
 #include <winpr/json.h>
 #include <winpr/path.h>
 
+static BOOL test_error_with_length(void)
+{
+	/* The buffer is not '\0' terminated after the given length */
+	const char data[] = "{\"value\": x}SENTINEL";
+	const size_t length = sizeof(data) - sizeof("SENTINEL");
+
+	WINPR_JSON* json = WINPR_JSON_ParseWithLength(data, length);
+	if (json)
+	{
+		WINPR_JSON_Delete(json);
+		return FALSE;
+	}
+
+	const char* error = WINPR_JSON_GetErrorPtr();
+	return !error || !strstr(error, "SENTINEL");
+}
+
 int TestJson(int argc, char* argv[])
 {
 	static const char jsonData[] = "{\r\n  \"value\": \"test\"\r\n}\r\n";
@@ -17,6 +34,9 @@ int TestJson(int argc, char* argv[])
 
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
+
+	if (!test_error_with_length())
+		goto fail;
 
 	path = GetCombinedPath(TEST_BINARY_PATH, "TestJson-crlf.json");
 	if (!path)

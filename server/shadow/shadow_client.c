@@ -1711,7 +1711,21 @@ static BOOL shadow_client_send_avc444(rdpShadowClient* client, const BYTE* pSrcD
 	/* rc > 0 means new data */
 	if (rc > 0)
 	{
-		avc444.cbAvc420EncodedBitstream1 = rdpgfx_estimate_h264_avc420(&avc444.bitstream[0]);
+		if (avc444.LC == 2)
+		{
+			/* [MS-RDPEGFX] 2.2.4.5 RFX_AVC444_BITMAP_STREAM: a chroma picture without a luma one
+			 * is sent as the first stream, and the size of the luma picture must be 0.
+			 * avc444_compress always returns the chroma picture as the second stream. */
+			const RDPGFX_AVC420_BITMAP_STREAM empty = WINPR_C_ARRAY_INIT;
+
+			free_h264_metablock(&avc444.bitstream[0].meta);
+			avc444.bitstream[0] = avc444.bitstream[1];
+			avc444.bitstream[1] = empty;
+			avc444.cbAvc420EncodedBitstream1 = 0;
+		}
+		else
+			avc444.cbAvc420EncodedBitstream1 = rdpgfx_estimate_h264_avc420(&avc444.bitstream[0]);
+
 		cmd->extra = (void*)&avc444;
 		error =
 		    wrapRdpgfxSurfaceFrameCommand(client->encoder, client->rdpgfx, cmd, cmdstart, cmdend);

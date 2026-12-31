@@ -23,8 +23,15 @@
 #include "freerdp/settings.h"
 #include <openssl/bio.h>
 
+/** @brief get the proxy to use for a connection
+ *
+ *  @param isProxy set to \b TRUE if a proxy must be used, \b FALSE for a direct connection.
+ *  The other output parameters are only updated if a proxy must be used.
+ *  @return \b FALSE if a proxy is configured but can not be used. The connection must fail then,
+ *  do not fall back to a direct one.
+ */
 WINPR_ATTR_NODISCARD
-FREERDP_LOCAL BOOL proxy_prepare(rdpSettings* settings, const char** lpPeerHostname,
+FREERDP_LOCAL BOOL proxy_prepare(rdpSettings* settings, BOOL* isProxy, const char** lpPeerHostname,
                                  UINT16* lpPeerPort, const char** lpProxyUsername,
                                  const char** lpProxyPassword);
 
