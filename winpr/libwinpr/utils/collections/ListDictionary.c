@@ -39,6 +39,7 @@ struct s_wListDictionary
 	CRITICAL_SECTION lock;
 
 	wListDictionaryItem* head;
+	wListDictionaryItem* tail;
 	wObject objectKey;
 	wObject objectValue;
 };
@@ -255,19 +256,11 @@ BOOL ListDictionary_Add(wListDictionary* listDictionary, const void* key, const 
 	if (!item)
 		goto out_error;
 
-	if (!listDictionary->head)
-	{
-		listDictionary->head = item;
-	}
+	if (listDictionary->tail)
+		listDictionary->tail->next = item;
 	else
-	{
-		wListDictionaryItem* lastItem = listDictionary->head;
-
-		while (lastItem->next)
-			lastItem = lastItem->next;
-
-		lastItem->next = item;
-	}
+		listDictionary->head = item;
+	listDictionary->tail = item;
 
 	ret = TRUE;
 out_error:
@@ -305,6 +298,7 @@ void ListDictionary_Clear(wListDictionary* listDictionary)
 		}
 
 		listDictionary->head = nullptr;
+		listDictionary->tail = nullptr;
 	}
 
 	if (listDictionary->synchronized)
@@ -371,6 +365,8 @@ static void* ListDictionary_RemoveOrTake(wListDictionary* listDictionary, const 
 				listDictionary->head = item->next;
 			else
 				prevItem->next = item->next;
+			if (item == listDictionary->tail)
+				listDictionary->tail = prevItem;
 
 			if (take)
 			{
@@ -419,6 +415,8 @@ static void* ListDictionary_Remove_Or_Take_Head(wListDictionary* listDictionary,
 	{
 		item = listDictionary->head;
 		listDictionary->head = listDictionary->head->next;
+		if (!listDictionary->head)
+			listDictionary->tail = nullptr;
 		if (take)
 		{
 			value = item->value;
