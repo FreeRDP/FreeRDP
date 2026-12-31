@@ -45,6 +45,8 @@
 #include <freerdp/channels/tsmf.h>
 #include <freerdp/channels/video.h>
 #include <freerdp/channels/rdpecam.h>
+#include <freerdp/channels/rdpeci.h>
+#include <freerdp/channels/urbdrc.h>
 
 #include "pf_utils.h"
 
@@ -1576,6 +1578,21 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 		else if (strncmp(RDPECAM_CONTROL_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(RDPECAM_CONTROL_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->CameraRedirection;
+		else if (strncmp(DISP_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(DISP_DVC_CHANNEL_NAME)) == 0)
+			accept = cfg->DisplayControl;
+		/* [MS-RDPECI] carries keyboard and mouse events, so neither can be filtered there.
+		 * Without this channel the input stays on the main channel. */
+		else if (strncmp(RDPECI_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(RDPECI_DVC_CHANNEL_NAME)) == 0)
+			accept = cfg->Keyboard && cfg->Mouse;
+		/* [MS-RDPEUSB] 2.1 Transport defines the channel name in uppercase letters */
+		else if (_stricmp(URBDRC_DVC_CHANNEL_NAME, channel->channel_name) == 0)
+			accept = cfg->DeviceRedirection;
+		/* [MS-RDPEPNP] 2.1 Transport, plug and play devices */
+		else if ((strcmp("PNPDR", channel->channel_name) == 0) ||
+		         (strcmp("FileRedirectorChannel", channel->channel_name) == 0))
+			accept = cfg->DeviceRedirection;
 	}
 
 	WLog_DBG(TAG, "%s [0x%04" PRIx16 "]: %s", channel->channel_name, channel->channel_id,
@@ -1610,8 +1627,6 @@ BOOL pf_config_static_channel_allowed(const proxyConfig* cfg, const char* name)
 			accept = cfg->AudioOutput;
 		else if (strncmp(RDPDR_SVC_CHANNEL_NAME, name, sizeof(RDPDR_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->DeviceRedirection;
-		else if (strncmp(DISP_DVC_CHANNEL_NAME, name, sizeof(DISP_DVC_CHANNEL_NAME)) == 0)
-			accept = cfg->DisplayControl;
 		else if (strncmp(RAIL_SVC_CHANNEL_NAME, name, sizeof(RAIL_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->RemoteApp;
 	}

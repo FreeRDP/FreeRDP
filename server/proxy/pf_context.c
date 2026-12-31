@@ -79,14 +79,22 @@ static BOOL dyn_intercept(pServerContext* ps, const char* name)
 		return TRUE;
 	if (!cfg->AudioInput)
 		return TRUE;
-	/* Mouse input might also arrive via the ainput dynamic channel */
-	if (!cfg->Mouse)
+	if (!cfg->DisplayControl)
+		return TRUE;
+	/* USB and plug and play devices are redirected with dynamic channels */
+	if (!cfg->DeviceRedirection)
+		return TRUE;
+	/* Input might also arrive via the ainput and rdpeci dynamic channels */
+	if (!cfg->Keyboard || !cfg->Mouse)
 		return TRUE;
 	if (!cfg->Multitouch)
 		return TRUE;
 	if (!cfg->VideoRedirection)
 		return TRUE;
 	if (!cfg->CameraRedirection)
+		return TRUE;
+	/* The channels listed as blocked might be dynamic ones */
+	if (cfg->PassthroughIsBlacklist && (cfg->PassthroughCount > 0))
 		return TRUE;
 	return FALSE;
 }
