@@ -640,22 +640,38 @@ BOOL freerdp_is_valid_ipV6(const char* ipAddress)
 	return result != 0;
 }
 
+/* The address may be part of a larger string or not terminated, inet_pton needs a copy */
+WINPR_ATTR_NODISCARD
+static BOOL copy_ip_address(char* dst, size_t size, const char* ipAddress, size_t len)
+{
+	if (!ipAddress)
+		return FALSE;
+
+	const size_t alen = strnlen(ipAddress, len);
+	if ((alen == 0) || (alen >= size))
+		return FALSE;
+
+	memcpy(dst, ipAddress, alen);
+	dst[alen] = '\0';
+	return TRUE;
+}
+
 BOOL freerdp_is_valid_ipV4N(const char* ipAddress, size_t len)
 {
-	if (!ipAddress || (len == 0))
+	char address[INET_ADDRSTRLEN] = WINPR_C_ARRAY_INIT;
+
+	if (!copy_ip_address(address, sizeof(address), ipAddress, len))
 		return FALSE;
-	if (strnlen(ipAddress, len) > INET_ADDRSTRLEN)
-		return FALSE;
-	return freerdp_is_valid_ipV4(ipAddress);
+	return freerdp_is_valid_ipV4(address);
 }
 
 BOOL freerdp_is_valid_ipV6N(const char* ipAddress, size_t len)
 {
-	if (!ipAddress || (len == 0))
+	char address[INET6_ADDRSTRLEN] = WINPR_C_ARRAY_INIT;
+
+	if (!copy_ip_address(address, sizeof(address), ipAddress, len))
 		return FALSE;
-	if (strnlen(ipAddress, len) > INET6_ADDRSTRLEN)
-		return FALSE;
-	return freerdp_is_valid_ipV6(ipAddress);
+	return freerdp_is_valid_ipV6(address);
 }
 
 BOOL freerdp_is_valid_ip(const char* ipAddress)
@@ -708,11 +724,7 @@ BOOL utils_compare_ip_strings(const char* ipAddressA, size_t lenA, const char* i
 
 BOOL freerdp_is_valid_ipN(const char* ipAddress, size_t len)
 {
-	if (!ipAddress || (len == 0))
-		return FALSE;
-	if (strnlen(ipAddress, len) > INET6_ADDRSTRLEN)
-		return FALSE;
-	return freerdp_is_valid_ip(ipAddress);
+	return freerdp_is_valid_ipV4N(ipAddress, len) || freerdp_is_valid_ipV6N(ipAddress, len);
 }
 
 WINPR_ATTR_NODISCARD
