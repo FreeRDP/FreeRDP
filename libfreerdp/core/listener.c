@@ -273,6 +273,12 @@ static BOOL freerdp_listener_open_local(freerdp_listener* instance, const char* 
 		return FALSE;
 	}
 
+	if (strnlen(path, sizeof(addr.sun_path)) >= sizeof(addr.sun_path))
+	{
+		WLog_ERR(TAG, "socket path too long: %s", path);
+		return FALSE;
+	}
+
 	sockfd = socket(AF_UNIX, SOCK_STREAM, 0);
 
 	if (sockfd == -1)
