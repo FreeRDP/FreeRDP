@@ -693,12 +693,15 @@ static void pf_client_post_disconnect(freerdp* instance)
 	PubSub_UnsubscribeErrorInfo(instance->context->pubSub, pf_client_on_error_info);
 	gdi_free(instance);
 
-	/* Only close the connection if NLA fallback process is done */
+	/* Only close the connection if NLA fallback process is done, the next attempt still
+	 * needs the client context to receive input and channel data from the server end */
 	if (!pc->allow_next_conn_failure)
+	{
 		proxy_data_abort_connect(pdata);
 
-	/* Ensure no more data is accessed from the server end */
-	proxy_data_set_client_context(pdata, nullptr);
+		/* Ensure no more data is accessed from the server end */
+		proxy_data_set_client_context(pdata, nullptr);
+	}
 }
 
 WINPR_ATTR_NODISCARD
