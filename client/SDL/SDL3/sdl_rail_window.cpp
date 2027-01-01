@@ -1480,17 +1480,48 @@ bool SdlRailWindow::reconcile(SDL_Window* parent, const SDL_Rect& parentRect)
 		/* The usable area below is in points already. */
 		int maxW = toPoints(toOuter(_maxSize.x, padW), density);
 		int maxH = toPoints(toOuter(_maxSize.y, padH), density);
-		/* Wayland: cap to the usable area - an oversized window cannot be dragged into reach. */
-		SDL_Rect usable{};
-		if (!railPlatformCaps().supportsWindowPositions &&
-		    SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable))
+		/* Wayland: cap to the usable area of the whole desktop (all displays) - an oversized
+		 * window cannot be dragged into reach, but it must stay tileable on any display,
+		 * not just the primary one. */
+		if (!railPlatformCaps().supportsWindowPositions)
 		{
-			const int capW = usable.w + bandW;
-			const int capH = usable.h + bandH;
-			if ((maxW == 0) || (maxW > capW))
-				maxW = capW;
-			if ((maxH == 0) || (maxH > capH))
-				maxH = capH;
+			int count = 0;
+			auto* ids = SDL_GetDisplays(&count);
+			SDL_Rect usable{};
+			bool haveArea = false;
+			if (ids != nullptr)
+			{
+				for (int i = 0; i < count; i++)
+				{
+					SDL_Rect b{};
+					if (!SDL_GetDisplayUsableBounds(ids[i], &b))
+						continue;
+					if (!haveArea)
+					{
+						usable = b;
+						haveArea = true;
+					}
+					else
+					{
+						const int x2 = std::max(usable.x + usable.w, b.x + b.w);
+						const int y2 = std::max(usable.y + usable.h, b.y + b.h);
+						usable.x = std::min(usable.x, b.x);
+						usable.y = std::min(usable.y, b.y);
+						usable.w = x2 - usable.x;
+						usable.h = y2 - usable.y;
+					}
+				}
+				SDL_free(ids);
+			}
+			if (haveArea)
+			{
+				const int capW = usable.w + bandW;
+				const int capH = usable.h + bandH;
+				if ((maxW == 0) || (maxW > capW))
+					maxW = capW;
+				if ((maxH == 0) || (maxH > capH))
+					maxH = capH;
+			}
 		}
 		if ((maxW > 0) && (minPtW > maxW))
 			minPtW = maxW;

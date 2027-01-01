@@ -1644,7 +1644,11 @@ void SdlRail::noteDisplaysChanged()
 	for (auto& [wid, win] : _windows)
 	{
 		if (!win.isPopup() && win.window())
+		{
 			win.noteDisplayChange();
+			/* The max size cap depends on the display set: re-apply it on hot-plug. */
+			win.markMinMaxDirty();
+		}
 	}
 	if (!sdl_push_user_event(SDL_EVENT_USER_UPDATE))
 		WLog_WARN(TAG, "sdl_push_user_event failed");
