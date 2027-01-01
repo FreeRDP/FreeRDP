@@ -89,13 +89,67 @@ fail:
 	return rc;
 }
 
+/* 1, 2, 4, ... s up to the delay set, whatever that is; never less time in all than that many
+ * delays as set; everything but "connection" as it is */
+WINPR_ATTR_NODISCARD
+static BOOL test_delays(UINT32 usual, UINT32 shortDelays)
+{
+	BOOL rc = FALSE;
+	rdpSettings* settings = freerdp_settings_new(0);
+	if (!settings)
+		return FALSE;
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, usual))
+		goto fail;
+
+	for (UINT32 x = 0; x < shortDelays + 3; x++)
+	{
+		const UINT32 expected = (x < shortDelays) ? (1000u << x) : usual;
+		const UINT32 delay = client_common_retry_delay(settings, "connection", x);
+		if ((delay != expected) || (delay > usual) ||
+		    (client_common_retry_delay(settings, "arm-transport", x) != usual))
+		{
+			(void)fprintf(stderr, "%" PRIu32 " ms, try %" PRIu32 ": delay %" PRIu32 "\n", usual, x,
+			              delay);
+			goto fail;
+		}
+	}
+
+	const UINT32 retries[] = { 1, 2, 5, 20, 1000, UINT32_MAX };
+	for (size_t x = 0; x < ARRAYSIZE(retries); x++)
+	{
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_AutoReconnectMaxRetries, retries[x]))
+			goto fail;
+		const UINT32 max = client_common_retry_max(settings, "connection");
+		const UINT32 expected = (retries[x] == UINT32_MAX) ? UINT32_MAX : retries[x] + shortDelays;
+		if ((max != expected) || (client_common_retry_max(settings, "arm-transport") != retries[x]))
+		{
+			(void)fprintf(stderr, "%" PRIu32 " ms, %" PRIu32 " retries: %" PRIu32 "\n", usual,
+			              retries[x], max);
+			goto fail;
+		}
+	}
+
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_AutoReconnectMaxRetries, 0) ||
+	    (client_common_retry_max(settings, "connection") != 0))
+		goto fail;
+	rc = TRUE;
+fail:
+	freerdp_settings_free(settings);
+	return rc;
+}
+
 int TestClientAutoReconnect(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
 	WINPR_UNUSED(argv);
 
-	/* A network error keeps retrying until the limit. */
-	if (!test_reconnect(FREERDP_ERROR_CONNECT_FAILED, MAX_RETRIES))
+	if (!test_delays(15000, 4) || !test_delays(8000, 3) || !test_delays(5000, 3) ||
+	    !test_delays(1000, 0) || !test_delays(500, 0) || !test_delays(0, 0) ||
+	    !test_delays(UINT32_MAX, 23))
+		return -1;
+
+	/* A network error keeps retrying until the limit, the short delays' tries on top. */
+	if (!test_reconnect(FREERDP_ERROR_CONNECT_FAILED, MAX_RETRIES + 4))
 		return -1;
 
 	/* Rejected credentials stop after the attempt that got them. */

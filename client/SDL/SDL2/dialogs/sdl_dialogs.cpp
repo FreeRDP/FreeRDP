@@ -211,7 +211,7 @@ SSIZE_T sdl_retry_dialog(freerdp* instance, const char* what, size_t current,
 
 	auto sdl = get_context(instance->context);
 	auto settings = instance->context->settings;
-	const size_t delay = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
+	const size_t delay = client_common_retry_delay(settings, what, current);
 	std::scoped_lock lock(sdl->critical);
 	if (!sdl->connection_dialog)
 		return WINPR_ASSERTING_INT_CAST(SSIZE_T, delay);
@@ -241,7 +241,7 @@ SSIZE_T sdl_retry_dialog(freerdp* instance, const char* what, size_t current,
 		return -1;
 	}
 
-	const size_t max = freerdp_settings_get_uint32(settings, FreeRDP_AutoReconnectMaxRetries);
+	const size_t max = client_common_retry_max(settings, what);
 
 	if (current >= max)
 	{
