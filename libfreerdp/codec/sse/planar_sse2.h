@@ -22,12 +22,24 @@
 
 #include <winpr/crt.h>
 #include <winpr/platform.h>
+#include <winpr/sysinfo.h>
 #include <winpr/wtypes.h>
 
 #include <freerdp/api.h>
 
+#include "../planar_decode.h"
+
 FREERDP_LOCAL void planar_delta_encode(const BYTE* WINPR_RESTRICT src,
                                        const BYTE* WINPR_RESTRICT reference,
                                        BYTE* WINPR_RESTRICT dst, size_t count);
+
+FREERDP_LOCAL void planar_init_sse2_int(PLANAR_DECODE_FUNCTIONS* WINPR_RESTRICT decode);
+static inline void planar_init_sse2(PLANAR_DECODE_FUNCTIONS* WINPR_RESTRICT decode)
+{
+	if (!IsProcessorFeaturePresent(PF_SSE2_INSTRUCTIONS_AVAILABLE))
+		return;
+
+	planar_init_sse2_int(decode);
+}
 
 #endif /* FREERDP_LIB_CODEC_SSE_PLANAR_SSE2_H */

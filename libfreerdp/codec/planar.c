@@ -32,7 +32,9 @@
 #include <freerdp/codec/bitmap.h>
 #include <freerdp/codec/planar.h>
 
+#include "planar_decode.h"
 #include "sse/planar_sse2.h"
+#include "neon/planar_neon.h"
 
 #define TAG FREERDP_TAG("codec")
 
@@ -99,6 +101,8 @@ struct S_BITMAP_PLANAR_CONTEXT
 
 	BOOL bgr;
 	BOOL topdown;
+
+	PLANAR_DECODE_FUNCTIONS decode;
 };
 
 /* Scratch buffers are sized to the bitmap being processed, not to the desktop.
@@ -217,454 +221,105 @@ static inline BYTE* freerdp_bitmap_planar_delta_encode_plane(const BYTE* WINPR_R
                                                              UINT32 width, UINT32 height,
                                                              BYTE* WINPR_RESTRICT outPlane);
 
-static inline INT32 planar_skip_plane_rle(const BYTE* WINPR_RESTRICT pSrcData, UINT32 SrcSize,
-                                          UINT32 nWidth, UINT32 nHeight)
+/* Expands the segments of a plane. A segment is up to 15 raw bytes and up to 15 repetitions of the
+ * last one, or 16 to 47 repetitions alone. Returns where the plane ends in the source, or nullptr
+ * if it is broken.
+ *
+ * Segments are short, so where the source and the buffer up to dstEnd have the room, they are
+ * written in whole blocks, 48 bytes at most, instead of a loop or a call for a few bytes. The bytes
+ * that are too many are those of the segments after it, which write them again. */
+static const BYTE* planar_expand_plane(const BYTE* WINPR_RESTRICT src, const BYTE* srcEnd,
+                                       BYTE* WINPR_RESTRICT dst, const BYTE* dstEnd, UINT32 width,
+                                       UINT32 height)
 {
-	UINT32 used = 0;
+	WINPR_ASSERT(src);
+	WINPR_ASSERT(dst);
 
-	WINPR_ASSERT(pSrcData);
-
-	for (UINT32 y = 0; y < nHeight; y++)
+	for (UINT32 y = 0; y < height; y++)
 	{
-		for (UINT32 x = 0; x < nWidth;)
+		const BYTE* const rowEnd = &dst[width];
+		BYTE last = 0;
+
+		while (dst < rowEnd)
 		{
-			if (used >= SrcSize)
+			if (src >= srcEnd)
 			{
-				WLog_ERR(TAG, "planar plane used %" PRIu32 " exceeds SrcSize %" PRIu32, used,
-				         SrcSize);
-				return -1;
+				WLog_ERR(TAG, "error reading input buffer");
+				return nullptr;
 			}
 
-			const uint8_t controlByte = pSrcData[used++];
-			uint32_t nRunLength = PLANAR_CONTROL_BYTE_RUN_LENGTH(controlByte);
-			uint32_t cRawBytes = PLANAR_CONTROL_BYTE_RAW_BYTES(controlByte);
+			const BYTE controlByte = *src++;
+			size_t run = PLANAR_CONTROL_BYTE_RUN_LENGTH(controlByte);
+			size_t raw = PLANAR_CONTROL_BYTE_RAW_BYTES(controlByte);
 
-			if (nRunLength == 1)
+			if ((run == 1) || (run == 2))
 			{
-				nRunLength = cRawBytes + 16;
-				cRawBytes = 0;
-			}
-			else if (nRunLength == 2)
-			{
-				nRunLength = cRawBytes + 32;
-				cRawBytes = 0;
+				run = raw + run * 16;
+				raw = 0;
 			}
 
-			used += cRawBytes;
-			x += cRawBytes;
-			x += nRunLength;
-
-			if (x > nWidth)
-			{
-				WLog_ERR(TAG, "planar plane x %" PRIu32 " exceeds width %" PRIu32, x, nWidth);
-				return -1;
-			}
-
-			if (used > SrcSize)
-			{
-				WLog_ERR(TAG, "planar plane used %" PRIu32 " exceeds SrcSize %" PRId32, used,
-				         INT32_MAX);
-				return -1;
-			}
-		}
-	}
-
-	if (used > INT32_MAX)
-	{
-		WLog_ERR(TAG, "planar plane used %" PRIu32 " exceeds SrcSize %" PRIu32, used, SrcSize);
-		return -1;
-	}
-	return (INT32)used;
-}
-
-static inline UINT8 clamp(INT16 val)
-{
-	return (UINT8)val;
-}
-
-static inline bool check_source_available(const BYTE* buffer, size_t length, const BYTE* cur,
-                                          size_t required)
-{
-	WINPR_ASSERT(cur >= buffer);
-	const size_t len = WINPR_ASSERTING_INT_CAST(size_t, (cur - buffer));
-
-	if ((SIZE_MAX - len < required) || (len + required > length))
-	{
-		WLog_ERR(TAG, "error reading input buffer");
-		return false;
-	}
-	return true;
-}
-
-static inline INT32 planar_decompress_plane_rle_only(const BYTE* WINPR_RESTRICT pSrcData,
-                                                     UINT32 SrcSize, BYTE* WINPR_RESTRICT pDstData,
-                                                     UINT32 nWidth, UINT32 nHeight)
-{
-	BYTE* previousScanline = nullptr;
-	const BYTE* srcp = pSrcData;
-
-	WINPR_ASSERT(nHeight <= INT32_MAX);
-	WINPR_ASSERT(nWidth <= INT32_MAX);
-
-	for (UINT32 y = 0; y < nHeight; y++)
-	{
-		BYTE* dstp = &pDstData[1ULL * (y)*nWidth];
-		INT16 pixel = 0;
-		BYTE* currentScanline = dstp;
-
-		for (UINT32 x = 0; x < nWidth;)
-		{
-			if (!check_source_available(pSrcData, SrcSize, srcp, 1))
-				return -1;
-
-			const BYTE controlByte = *srcp++;
-
-			UINT32 nRunLength = PLANAR_CONTROL_BYTE_RUN_LENGTH(controlByte);
-			UINT32 cRawBytes = PLANAR_CONTROL_BYTE_RAW_BYTES(controlByte);
-
-			if (nRunLength == 1)
-			{
-				nRunLength = cRawBytes + 16;
-				cRawBytes = 0;
-			}
-			else if (nRunLength == 2)
-			{
-				nRunLength = cRawBytes + 32;
-				cRawBytes = 0;
-			}
-
-			if (((dstp + (cRawBytes + nRunLength)) - currentScanline) > nWidth * 1ll)
+			if (raw + run > (size_t)(rowEnd - dst))
 			{
 				WLog_ERR(TAG, "too many pixels in scanline");
-				return -1;
+				return nullptr;
 			}
 
-			if (!previousScanline)
+			if (((size_t)(srcEnd - src) >= 16) && ((size_t)(dstEnd - dst) >= 48))
 			{
-				if (!check_source_available(pSrcData, SrcSize, srcp, cRawBytes))
-					return -1;
-				/* first scanline, absolute values */
-				while (cRawBytes > 0)
-				{
-					pixel = *srcp++;
-					*dstp = clamp(pixel);
-					dstp++;
-					x++;
-					cRawBytes--;
-				}
-
-				while (nRunLength > 0)
-				{
-					*dstp = clamp(pixel);
-					dstp++;
-					x++;
-					nRunLength--;
-				}
+				memcpy(dst, src, 16);
+				if (raw > 0)
+					last = src[raw - 1];
+				memset(&dst[raw], last, 16);
+				if (run > 16)
+					memset(&dst[raw + 16], last, 32);
 			}
 			else
 			{
-				if (!check_source_available(pSrcData, SrcSize, srcp, cRawBytes))
-					return -1;
-
-				/* delta values relative to previous scanline */
-				while (cRawBytes > 0)
+				if (raw > (size_t)(srcEnd - src))
 				{
-					UINT8 deltaValue = *srcp++;
-
-					if (deltaValue & 1)
-					{
-						deltaValue = deltaValue >> 1;
-						deltaValue = deltaValue + 1;
-						pixel = WINPR_ASSERTING_INT_CAST(int16_t, -1 * (int16_t)deltaValue);
-					}
-					else
-					{
-						deltaValue = deltaValue >> 1;
-						pixel = WINPR_ASSERTING_INT_CAST(INT16, deltaValue);
-					}
-
-					const INT16 delta =
-					    WINPR_ASSERTING_INT_CAST(int16_t, previousScanline[x] + pixel);
-					*dstp = clamp(delta);
-					dstp++;
-					x++;
-					cRawBytes--;
+					WLog_ERR(TAG, "error reading input buffer");
+					return nullptr;
 				}
 
-				while (nRunLength > 0)
-				{
-					const INT16 deltaValue =
-					    WINPR_ASSERTING_INT_CAST(int16_t, previousScanline[x] + pixel);
-					*dstp = clamp(deltaValue);
-					dstp++;
-					x++;
-					nRunLength--;
-				}
+				memcpy(dst, src, raw);
+				if (raw > 0)
+					last = src[raw - 1];
+				memset(&dst[raw], last, run);
 			}
-		}
-
-		previousScanline = currentScanline;
-	}
-
-	return (INT32)(srcp - pSrcData);
-}
-
-static inline INT32 planar_decompress_plane_rle(const BYTE* WINPR_RESTRICT pSrcData, UINT32 SrcSize,
-                                                BYTE* WINPR_RESTRICT pDstData, UINT32 nDstStep,
-                                                UINT32 nXDst, UINT32 nYDst, UINT32 nWidth,
-                                                UINT32 nHeight, UINT32 nChannel, BOOL vFlip)
-{
-	INT32 beg = 0;
-	INT32 end = 0;
-	INT32 inc = 0;
-	BYTE* previousScanline = nullptr;
-	const BYTE* srcp = pSrcData;
-
-	WINPR_ASSERT(nHeight <= INT32_MAX);
-	WINPR_ASSERT(nWidth <= INT32_MAX);
-	WINPR_ASSERT(nDstStep <= INT32_MAX);
-
-	if (vFlip)
-	{
-		beg = (INT32)nHeight - 1;
-		end = -1;
-		inc = -1;
-	}
-	else
-	{
-		beg = 0;
-		end = (INT32)nHeight;
-		inc = 1;
-	}
-
-	for (INT32 y = beg; y != end; y += inc)
-	{
-		const intptr_t off = ((1LL * nYDst + y) * nDstStep) + (4LL * nXDst) + nChannel * 1LL;
-		BYTE* dstp = &pDstData[off];
-		BYTE* currentScanline = dstp;
-		INT16 pixel = 0;
-
-		for (INT32 x = 0; x < (INT32)nWidth;)
-		{
-			if (!check_source_available(pSrcData, SrcSize, srcp, 1))
-				return -1;
-
-			const BYTE controlByte = *srcp++;
-
-			UINT32 nRunLength = PLANAR_CONTROL_BYTE_RUN_LENGTH(controlByte);
-			UINT32 cRawBytes = PLANAR_CONTROL_BYTE_RAW_BYTES(controlByte);
-
-			if (nRunLength == 1)
-			{
-				nRunLength = cRawBytes + 16;
-				cRawBytes = 0;
-			}
-			else if (nRunLength == 2)
-			{
-				nRunLength = cRawBytes + 32;
-				cRawBytes = 0;
-			}
-
-			if (((dstp + (cRawBytes + nRunLength)) - currentScanline) > nWidth * 4ll)
-			{
-				WLog_ERR(TAG, "too many pixels in scanline");
-				return -1;
-			}
-
-			if (!previousScanline)
-			{
-				if (!check_source_available(pSrcData, SrcSize, srcp, cRawBytes))
-					return -1;
-
-				/* first scanline, absolute values */
-				while (cRawBytes > 0)
-				{
-					pixel = *srcp++;
-
-					*dstp = WINPR_ASSERTING_INT_CAST(BYTE, pixel);
-					dstp += 4;
-					x++;
-					cRawBytes--;
-				}
-
-				while (nRunLength > 0)
-				{
-					*dstp = WINPR_ASSERTING_INT_CAST(BYTE, pixel);
-					dstp += 4;
-					x++;
-					nRunLength--;
-				}
-			}
-			else
-			{
-				if (!check_source_available(pSrcData, SrcSize, srcp, cRawBytes))
-					return -1;
-
-				/* delta values relative to previous scanline */
-				while (cRawBytes > 0)
-				{
-					BYTE deltaValue = *srcp++;
-
-					if (deltaValue & 1)
-					{
-						deltaValue = deltaValue >> 1;
-						deltaValue = deltaValue + 1;
-						pixel = WINPR_ASSERTING_INT_CAST(int16_t, -deltaValue);
-					}
-					else
-					{
-						deltaValue = deltaValue >> 1;
-						pixel = deltaValue;
-					}
-
-					const INT16 delta =
-					    WINPR_ASSERTING_INT_CAST(int16_t, previousScanline[4LL * x] + pixel);
-					*dstp = clamp(delta);
-					dstp += 4;
-					x++;
-					cRawBytes--;
-				}
-
-				while (nRunLength > 0)
-				{
-					const INT16 deltaValue =
-					    WINPR_ASSERTING_INT_CAST(int16_t, pixel + previousScanline[4LL * x]);
-					*dstp = clamp(deltaValue);
-					dstp += 4;
-					x++;
-					nRunLength--;
-				}
-			}
-		}
-
-		previousScanline = currentScanline;
-	}
-
-	return (INT32)(srcp - pSrcData);
-}
-
-static inline INT32 planar_set_plane(BYTE bValue, BYTE* pDstData, UINT32 nDstStep, UINT32 nXDst,
-                                     UINT32 nYDst, UINT32 nWidth, UINT32 nHeight, UINT32 nChannel,
-                                     BOOL vFlip)
-{
-	INT32 beg = 0;
-	INT32 end = (INT32)nHeight;
-	INT32 inc = 1;
-
-	WINPR_ASSERT(nHeight <= INT32_MAX);
-	WINPR_ASSERT(nWidth <= INT32_MAX);
-	WINPR_ASSERT(nDstStep <= INT32_MAX);
-
-	if (vFlip)
-	{
-		beg = (INT32)nHeight - 1;
-		end = -1;
-		inc = -1;
-	}
-
-	for (INT32 y = beg; y != end; y += inc)
-	{
-		const intptr_t off = ((1LL * nYDst + y) * nDstStep) + (4LL * nXDst) + nChannel * 1LL;
-		BYTE* dstp = &pDstData[off];
-
-		for (INT32 x = 0; x < (INT32)nWidth; ++x)
-		{
-			*dstp = bValue;
-			dstp += 4;
+			src += raw;
+			dst += raw + run;
 		}
 	}
 
-	return 0;
+	return src;
 }
 
-static inline BOOL writeLine(BYTE** WINPR_RESTRICT ppRgba, UINT32 DstFormat, UINT32 width,
-                             const BYTE** WINPR_RESTRICT ppR, const BYTE** WINPR_RESTRICT ppG,
-                             const BYTE** WINPR_RESTRICT ppB, const BYTE** WINPR_RESTRICT ppA)
-{
-	WINPR_ASSERT(ppRgba);
-	WINPR_ASSERT(ppR);
-	WINPR_ASSERT(ppG);
-	WINPR_ASSERT(ppB);
-
-	switch (DstFormat)
-	{
-		case PIXEL_FORMAT_BGRA32:
-			for (UINT32 x = 0; x < width; x++)
-			{
-				*(*ppRgba)++ = *(*ppB)++;
-				*(*ppRgba)++ = *(*ppG)++;
-				*(*ppRgba)++ = *(*ppR)++;
-				*(*ppRgba)++ = *(*ppA)++;
-			}
-
-			return TRUE;
-
-		case PIXEL_FORMAT_BGRX32:
-			for (UINT32 x = 0; x < width; x++)
-			{
-				*(*ppRgba)++ = *(*ppB)++;
-				*(*ppRgba)++ = *(*ppG)++;
-				*(*ppRgba)++ = *(*ppR)++;
-				*(*ppRgba)++ = 0xFF;
-			}
-
-			return TRUE;
-
-		default:
-			if (ppA)
-			{
-				for (UINT32 x = 0; x < width; x++)
-				{
-					BYTE alpha = *(*ppA)++;
-					UINT32 color =
-					    FreeRDPGetColor(DstFormat, *(*ppR)++, *(*ppG)++, *(*ppB)++, alpha);
-					FreeRDPWriteColor(*ppRgba, DstFormat, color);
-					*ppRgba += FreeRDPGetBytesPerPixel(DstFormat);
-				}
-			}
-			else
-			{
-				const BYTE alpha = 0xFF;
-
-				for (UINT32 x = 0; x < width; x++)
-				{
-					UINT32 color =
-					    FreeRDPGetColor(DstFormat, *(*ppR)++, *(*ppG)++, *(*ppB)++, alpha);
-					FreeRDPWriteColor(*ppRgba, DstFormat, color);
-					*ppRgba += FreeRDPGetBytesPerPixel(DstFormat);
-				}
-			}
-
-			return TRUE;
-	}
-}
-
-static inline BOOL planar_decompress_planes_raw(const BYTE* WINPR_RESTRICT pSrcData[4],
+static inline BOOL planar_decompress_planes_raw(const BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT planar,
+                                                const BYTE* WINPR_RESTRICT pSrcData[4],
                                                 BYTE* WINPR_RESTRICT pDstData, UINT32 DstFormat,
                                                 UINT32 nDstStep, UINT32 nXDst, UINT32 nYDst,
                                                 UINT32 nWidth, UINT32 nHeight, BOOL vFlip,
                                                 UINT32 totalHeight)
 {
-	INT32 beg = 0;
-	INT32 end = 0;
-	INT32 inc = 0;
-	const BYTE* pR = pSrcData[0];
-	const BYTE* pG = pSrcData[1];
-	const BYTE* pB = pSrcData[2];
-	const BYTE* pA = pSrcData[3];
 	const UINT32 bpp = FreeRDPGetBytesPerPixel(DstFormat);
+	const BYTE* planes[4] = { pSrcData[2], pSrcData[1], pSrcData[0], pSrcData[3] }; /* BGRA */
 
-	if (vFlip)
+	switch (DstFormat)
 	{
-		beg = WINPR_ASSERTING_INT_CAST(int32_t, nHeight - 1);
-		end = -1;
-		inc = -1;
-	}
-	else
-	{
-		beg = 0;
-		end = WINPR_ASSERTING_INT_CAST(int32_t, nHeight);
-		inc = 1;
+		case PIXEL_FORMAT_BGRA32:
+			break;
+		case PIXEL_FORMAT_BGRX32:
+			planes[3] = nullptr;
+			break;
+		case PIXEL_FORMAT_RGBA32:
+		case PIXEL_FORMAT_RGBX32:
+			planes[0] = pSrcData[0];
+			planes[2] = pSrcData[2];
+			break;
+		default:
+			WLog_ERR(TAG, "planar planes can't be written as %s",
+			         FreeRDPGetColorFormatName(DstFormat));
+			return FALSE;
 	}
 
 	if (nYDst + nHeight > totalHeight)
@@ -685,24 +340,9 @@ static inline BOOL planar_decompress_planes_raw(const BYTE* WINPR_RESTRICT pSrcD
 		return FALSE;
 	}
 
-	for (INT32 y = beg; y != end; y += inc)
-	{
-		BYTE* pRGB = nullptr;
-
-		if (y > WINPR_ASSERTING_INT_CAST(INT64, nHeight))
-		{
-			WLog_ERR(TAG, "planar plane destination Y %" PRId32 " exceeds height %" PRIu32, y,
-			         nHeight);
-			return FALSE;
-		}
-
-		const intptr_t off = ((1LL * nYDst + y) * nDstStep) + (1LL * nXDst * bpp);
-		pRGB = &pDstData[off];
-
-		if (!writeLine(&pRGB, DstFormat, nWidth, &pR, &pG, &pB, &pA))
-			return FALSE;
-	}
-
+	const size_t top = (size_t)nDstStep * (nYDst + (vFlip ? nHeight - 1 : 0));
+	const ptrdiff_t step = vFlip ? -(ptrdiff_t)nDstStep : (ptrdiff_t)nDstStep;
+	planar->decode.interleave(&pDstData[top + (size_t)nXDst * bpp], step, planes, nWidth, nHeight);
 	return TRUE;
 }
 
@@ -710,7 +350,6 @@ static BOOL planar_subsample_expand(const BYTE* WINPR_RESTRICT plane, size_t pla
                                     UINT32 nWidth, UINT32 nHeight, UINT32 nPlaneWidth,
                                     UINT32 nPlaneHeight, BYTE* WINPR_RESTRICT deltaPlane)
 {
-	size_t pos = 0;
 	WINPR_UNUSED(planeLength);
 
 	WINPR_ASSERT(plane);
@@ -733,11 +372,21 @@ static BOOL planar_subsample_expand(const BYTE* WINPR_RESTRICT plane, size_t pla
 	for (size_t y = 0; y < nHeight; y++)
 	{
 		const BYTE* src = plane + y / 2 * nPlaneWidth;
+		BYTE* dst = &deltaPlane[y * nWidth];
 
-		for (UINT32 x = 0; x < nWidth; x++)
+		if (y % 2)
 		{
-			deltaPlane[pos++] = src[x / 2];
+			memcpy(dst, dst - nWidth, nWidth);
+			continue;
 		}
+
+		for (size_t x = 0; x < nWidth / 2; x++)
+		{
+			dst[2 * x] = src[x];
+			dst[2 * x + 1] = src[x];
+		}
+		if (nWidth % 2)
+			dst[nWidth - 1] = src[nWidth / 2];
 	}
 
 	return TRUE;
@@ -764,8 +413,6 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
                                       UINT32 nDstHeight, BOOL vFlip)
 {
 	BOOL useAlpha = FALSE;
-	INT32 status = 0;
-	INT32 rleSizes[4] = { 0, 0, 0, 0 };
 	UINT32 rawSizes[4] = WINPR_C_ARRAY_INIT;
 	UINT32 rawWidths[4] = WINPR_C_ARRAY_INIT;
 	UINT32 rawHeights[4] = WINPR_C_ARRAY_INIT;
@@ -968,58 +615,36 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 	}
 	else /* RLE */
 	{
-		if (alpha)
+		/* A byte of the source is at most a run of 47 pixels. A source that is too short for the
+		 * planes is refused before there is memory reserved for them. */
+		const UINT64 shortest = (alpha ? 2ull : 1ull) * rawHeights[0] * ((rawWidths[0] + 46) / 47) +
+		                        2ull * rawHeights[1] * ((rawWidths[1] + 46) / 47);
+		if (SrcSize - diff < shortest)
 		{
-			planes[3] = srcp;
-			rleSizes[3] = planar_skip_plane_rle(planes[3], (UINT32)(SrcSize - diff), rawWidths[3],
-			                                    rawHeights[3]); /* AlphaPlane */
+			WLog_ERR(TAG, "Size mismatch %" PRIuz " < %" PRIu64, SrcSize - diff, shortest);
+			return FALSE;
+		}
 
-			if (rleSizes[3] < 0)
+		/* Decode all planes before the destination is touched, and handle them like raw data. They
+		 * are stored in the order they come in, as planar_expand_plane writes past their end. */
+		const size_t planesSize = pixels * (alpha ? 4 : 3);
+		if (!planar_reserve(&planar->rlePlanesBuffer, &planar->rleCapacity, planesSize))
+			return FALSE;
+
+		BYTE* plane = planar->rlePlanesBuffer;
+		const BYTE* planesEnd = &plane[planesSize];
+		for (size_t i = alpha ? 0 : 1; i < 4; i++)
+		{
+			const size_t index = (i + 3) % 4; /* Alpha, LumaOrRed, OrangeOrGreen, GreenOrBlue */
+			srcp = planar_expand_plane(srcp, &pSrcData[SrcSize], plane, planesEnd, rawWidths[index],
+			                           rawHeights[index]);
+			if (!srcp)
 				return FALSE;
 
-			planes[0] = planes[3] + rleSizes[3];
+			planar->decode.deltaDecode(plane, rawWidths[index], rawHeights[index]);
+			planes[index] = plane;
+			plane += rawSizes[index];
 		}
-		else
-			planes[0] = srcp;
-
-		const size_t diff0 = WINPR_ASSERTING_INT_CAST(size_t, (intptr_t)(planes[0] - pSrcData));
-		if (SrcSize < diff0)
-		{
-			WLog_ERR(TAG, "Size mismatch %" PRIu32 " < %" PRIuz, SrcSize, diff0);
-			return FALSE;
-		}
-		rleSizes[0] = planar_skip_plane_rle(planes[0], (UINT32)(SrcSize - diff0), rawWidths[0],
-		                                    rawHeights[0]); /* RedPlane */
-
-		if (rleSizes[0] < 0)
-			return FALSE;
-
-		planes[1] = planes[0] + rleSizes[0];
-
-		const size_t diff1 = WINPR_ASSERTING_INT_CAST(size_t, (intptr_t)(planes[1] - pSrcData));
-		if (SrcSize < diff1)
-		{
-			WLog_ERR(TAG, "Size mismatch %" PRIu32 " < %" PRIuz, SrcSize, diff1);
-			return FALSE;
-		}
-		rleSizes[1] = planar_skip_plane_rle(planes[1], (UINT32)(SrcSize - diff1), rawWidths[1],
-		                                    rawHeights[1]); /* GreenPlane */
-
-		if (rleSizes[1] < 1)
-			return FALSE;
-
-		planes[2] = planes[1] + rleSizes[1];
-		const size_t diff2 = WINPR_ASSERTING_INT_CAST(size_t, (intptr_t)(planes[2] - pSrcData));
-		if (SrcSize < diff2)
-		{
-			WLog_ERR(TAG, "Size mismatch %" PRIu32 " < %" PRIuz, SrcSize, diff);
-			return FALSE;
-		}
-		rleSizes[2] = planar_skip_plane_rle(planes[2], (UINT32)(SrcSize - diff2), rawWidths[2],
-		                                    rawHeights[2]); /* BluePlane */
-
-		if (rleSizes[2] < 1)
-			return FALSE;
 	}
 
 	if (!cll) /* RGB */
@@ -1049,79 +674,12 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 			nYTemp = 0;
 		}
 
-		if (!rle) /* RAW */
-		{
-			if (!planar_decompress_planes_raw(planes, pTempData, TempFormat, nTempStep, nXTemp,
-			                                  nYTemp, nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
-				return FALSE;
-
-			if (alpha)
-				srcp += rawSizes[0] + rawSizes[1] + rawSizes[2] + rawSizes[3];
-			else /* NoAlpha */
-				srcp += rawSizes[0] + rawSizes[1] + rawSizes[2];
-
-			if ((SrcSize - (srcp - pSrcData)) == 1)
-				srcp++; /* pad */
-		}
-		else /* RLE */
-		{
-			if (nYTemp + nSrcHeight > nTotalHeight)
-			{
-				WLog_ERR(TAG,
-				         "planar plane destination Y %" PRIu32 " + height %" PRIu32
-				         " exceeds totalHeight %" PRIu32,
-				         nYTemp, nSrcHeight, nTotalHeight);
-				return FALSE;
-			}
-
-			if ((1ull * nXTemp + nSrcWidth) * 4ull > nTempStep)
-			{
-				WLog_ERR(TAG,
-				         "planar plane destination (X %" PRIu32 " + width %" PRIu32
-				         ") * 4 exceeds stride %" PRIu32,
-				         nXTemp, nSrcWidth, nTempStep);
-				return FALSE;
-			}
-
-			status = planar_decompress_plane_rle(
-			    planes[0], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[0]), pTempData, nTempStep,
-			    nXTemp, nYTemp, nSrcWidth, nSrcHeight, 2, vFlip); /* RedPlane */
-
-			if (status < 0)
-				return FALSE;
-
-			status = planar_decompress_plane_rle(
-			    planes[1], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[1]), pTempData, nTempStep,
-			    nXTemp, nYTemp, nSrcWidth, nSrcHeight, 1, vFlip); /* GreenPlane */
-
-			if (status < 0)
-				return FALSE;
-
-			status = planar_decompress_plane_rle(
-			    planes[2], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[2]), pTempData, nTempStep,
-			    nXTemp, nYTemp, nSrcWidth, nSrcHeight, 0, vFlip); /* BluePlane */
-
-			if (status < 0)
-				return FALSE;
-
-			srcp += rleSizes[0] + rleSizes[1] + rleSizes[2];
-
-			if (useAlpha)
-			{
-				status = planar_decompress_plane_rle(
-				    planes[3], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[3]), pTempData,
-				    nTempStep, nXTemp, nYTemp, nSrcWidth, nSrcHeight, 3, vFlip); /* AlphaPlane */
-			}
-			else
-				status = planar_set_plane(0xFF, pTempData, nTempStep, nXTemp, nYTemp, nSrcWidth,
-				                          nSrcHeight, 3, vFlip);
-
-			if (status < 0)
-				return FALSE;
-
-			if (alpha)
-				srcp += rleSizes[3];
-		}
+		/* Unlike raw planes, RLE planes are not swapped by freerdp_planar_switch_bgr */
+		const UINT32 planeFormat =
+		    !rle ? TempFormat : (useAlpha ? PIXEL_FORMAT_BGRA32 : PIXEL_FORMAT_BGRX32);
+		if (!planar_decompress_planes_raw(planar, planes, pTempData, planeFormat, nTempStep, nXTemp,
+		                                  nYTemp, nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
+			return FALSE;
 
 		if (pTempData != pDstData)
 		{
@@ -1151,99 +709,37 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 			return FALSE;
 		BYTE* pTempData = planar->pTempData;
 
-		if (rle) /* RLE encoded data. Decode and handle it like raw data. */
-		{
-			BYTE* rleBuffer[4] = WINPR_C_ARRAY_INIT;
+		if (cs)
+		{ /* Chroma subsampling for Co and Cg:
+		   * Each pixel contains the value that should be expanded to
+		   * [2x,2y;2x+1,2y;2x+1,2y+1;2x;2y+1] */
+			if (!planar_reserve(&planar->deltaPlanesBuffer, &planar->deltaCapacity, pixels * 2))
+				return FALSE;
+			planar->deltaPlanes[0] = planar->deltaPlanesBuffer;
+			planar->deltaPlanes[1] = planar->deltaPlanesBuffer + pixels;
 
-			if (!planar_reserve(&planar->rlePlanesBuffer, &planar->rleCapacity, pixels * 4))
+			if (!planar_subsample_expand(planes[1], rawSizes[1], nSrcWidth, nSrcHeight,
+			                             rawWidths[1], rawHeights[1], planar->deltaPlanes[0]))
 				return FALSE;
 
-			rleBuffer[3] = planar->rlePlanesBuffer;  /* AlphaPlane */
-			rleBuffer[0] = rleBuffer[3] + planeSize; /* LumaOrRedPlane */
-			rleBuffer[1] = rleBuffer[0] + planeSize; /* OrangeChromaOrGreenPlane */
-			rleBuffer[2] = rleBuffer[1] + planeSize; /* GreenChromaOrBluePlane */
-			if (useAlpha)
-			{
-				status = planar_decompress_plane_rle_only(
-				    planes[3], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[3]), rleBuffer[3],
-				    rawWidths[3], rawHeights[3]); /* AlphaPlane */
+			planes[1] = planar->deltaPlanes[0];
+			rawSizes[1] = planeSize; /* OrangeChromaOrGreenPlane */
+			rawWidths[1] = nSrcWidth;
+			rawHeights[1] = nSrcHeight;
 
-				if (status < 0)
-					return FALSE;
-			}
-
-			if (alpha)
-				srcp += rleSizes[3];
-
-			status = planar_decompress_plane_rle_only(
-			    planes[0], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[0]), rleBuffer[0],
-			    rawWidths[0], rawHeights[0]); /* LumaPlane */
-
-			if (status < 0)
+			if (!planar_subsample_expand(planes[2], rawSizes[2], nSrcWidth, nSrcHeight,
+			                             rawWidths[2], rawHeights[2], planar->deltaPlanes[1]))
 				return FALSE;
 
-			status = planar_decompress_plane_rle_only(
-			    planes[1], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[1]), rleBuffer[1],
-			    rawWidths[1], rawHeights[1]); /* OrangeChromaPlane */
-
-			if (status < 0)
-				return FALSE;
-
-			status = planar_decompress_plane_rle_only(
-			    planes[2], WINPR_ASSERTING_INT_CAST(uint32_t, rleSizes[2]), rleBuffer[2],
-			    rawWidths[2], rawHeights[2]); /* GreenChromaPlane */
-
-			if (status < 0)
-				return FALSE;
-
-			planes[0] = rleBuffer[0];
-			planes[1] = rleBuffer[1];
-			planes[2] = rleBuffer[2];
-			planes[3] = rleBuffer[3];
+			planes[2] = planar->deltaPlanes[1];
+			rawSizes[2] = planeSize; /* GreenChromaOrBluePlane */
+			rawWidths[2] = nSrcWidth;
+			rawHeights[2] = nSrcHeight;
 		}
 
-		/* RAW */
-		{
-			if (cs)
-			{ /* Chroma subsampling for Co and Cg:
-			   * Each pixel contains the value that should be expanded to
-			   * [2x,2y;2x+1,2y;2x+1,2y+1;2x;2y+1] */
-				if (!planar_reserve(&planar->deltaPlanesBuffer, &planar->deltaCapacity, pixels * 2))
-					return FALSE;
-				planar->deltaPlanes[0] = planar->deltaPlanesBuffer;
-				planar->deltaPlanes[1] = planar->deltaPlanesBuffer + pixels;
-
-				if (!planar_subsample_expand(planes[1], rawSizes[1], nSrcWidth, nSrcHeight,
-				                             rawWidths[1], rawHeights[1], planar->deltaPlanes[0]))
-					return FALSE;
-
-				planes[1] = planar->deltaPlanes[0];
-				rawSizes[1] = planeSize; /* OrangeChromaOrGreenPlane */
-				rawWidths[1] = nSrcWidth;
-				rawHeights[1] = nSrcHeight;
-
-				if (!planar_subsample_expand(planes[2], rawSizes[2], nSrcWidth, nSrcHeight,
-				                             rawWidths[2], rawHeights[2], planar->deltaPlanes[1]))
-					return FALSE;
-
-				planes[2] = planar->deltaPlanes[1];
-				rawSizes[2] = planeSize; /* GreenChromaOrBluePlane */
-				rawWidths[2] = nSrcWidth;
-				rawHeights[2] = nSrcHeight;
-			}
-
-			if (!planar_decompress_planes_raw(planes, pTempData, TempFormat, nTempStep, 0, 0,
-			                                  nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
-				return FALSE;
-
-			if (alpha)
-				srcp += rawSizes[0] + rawSizes[1] + rawSizes[2] + rawSizes[3];
-			else /* NoAlpha */
-				srcp += rawSizes[0] + rawSizes[1] + rawSizes[2];
-
-			if ((SrcSize - (srcp - pSrcData)) == 1)
-				srcp++; /* pad */
-		}
+		if (!planar_decompress_planes_raw(planar, planes, pTempData, TempFormat, nTempStep, 0, 0,
+		                                  nSrcWidth, nSrcHeight, vFlip, nTotalHeight))
+			return FALSE;
 
 		WINPR_ASSERT(prims->YCoCgToRGB_8u_AC4R);
 		int rc = prims->YCoCgToRGB_8u_AC4R(
@@ -1256,7 +752,6 @@ BOOL freerdp_bitmap_decompress_planar(BITMAP_PLANAR_CONTEXT* WINPR_RESTRICT plan
 		}
 	}
 
-	WINPR_UNUSED(srcp);
 	return TRUE;
 }
 
@@ -1872,6 +1367,11 @@ BITMAP_PLANAR_CONTEXT* freerdp_bitmap_planar_context_new(DWORD flags, UINT32 max
 
 	if (flags & PLANAR_FORMAT_HEADER_CS)
 		context->AllowColorSubsampling = TRUE;
+
+	context->decode.deltaDecode = planar_delta_decode_scalar;
+	context->decode.interleave = planar_interleave_scalar;
+	planar_init_sse2(&context->decode);
+	planar_init_neon(&context->decode);
 
 	context->ColorLossLevel = flags & PLANAR_FORMAT_HEADER_CLL_MASK;
 
