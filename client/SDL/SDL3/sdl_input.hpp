@@ -86,4 +86,7 @@ class sdlInput
 	uint32_t _hotkeyInfo = 0;
 	FREERDP_REMAP_TABLE* _remapTable = nullptr;
 	bool _isTextEvent = false;
+	// True when the current key press was already sent as a Unicode event
+	// from the text-input handler, so the matching scancode press must be dropped.
+	bool _unicodePressSent = false;
 };

@@ -606,7 +606,18 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 		               (SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_TEXT_INPUT,
 		                               SDL_EVENT_TEXT_INPUT) > 0);
 	else if (ev.type == SDL_EVENT_KEY_UP)
+	{
 		_isTextEvent = false;
+		_unicodePressSent = false;
+	}
+
+	// The text-input handler already sent this key press as a Unicode event
+	// (sequence '<text> <down> <up>'), drop the scancode press.
+	if (ev.type == SDL_EVENT_KEY_DOWN && _unicodePressSent)
+	{
+		_unicodePressSent = false;
+		return true;
+	}
 
 	if (_isTextEvent)
 		return true;
@@ -738,10 +749,14 @@ bool sdlInput::handleEvent(const SDL_TextInputEvent& ev)
 	if (!_isTextEvent)
 		return true;
 
+	// Send the text as a key press (the matching key-up is sent as a scancode
+	// release by the keyboard handler). Remember that this key press was
+	// already sent as Unicode so its scancode press is dropped.
+	_unicodePressSent = true;
 	return sdl::utils::inputSent(
 	    _sdl->context(), _sdl->getWLog(),
 	    freerdp_client_send_key_as_unicode(
-	        _sdl->common(), (ev.type == SDL_EVENT_KEY_DOWN) ? 0 : KBD_FLAGS_RELEASE, ev.text, 0, 0),
+	        _sdl->common(), 0 /* key press */, ev.text, 0, 0),
 	    "text input event");
 }
 
