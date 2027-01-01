@@ -3068,6 +3068,7 @@ static BOOL cliprdr_local_stream_update(CliprdrLocalStream* stream, const char* 
 	while (ptr)
 	{
 		const size_t nLen = strnlen(ptr, size);
+		free(dname);
 		dname = parse_uri_to_local_file(ptr, nLen);
 		if (!dname)
 			goto fail;
