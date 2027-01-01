@@ -134,6 +134,10 @@ extern "C"
 	 * paste, so text types become the native text and a private type still identifies the copy
 	 * when the local clipboard update comes back.
 	 *
+	 * On Windows, either text/uri-list or FileGroupDescriptorW in \b mime_types requests
+	 * the packed FileGroupDescriptorW list from \b fkt immediately. The OLE data object
+	 * fetches file contents on demand as the receiving application reads each stream.
+	 *
 	 * Call this from the thread that handles local clipboard events, where the toolkit would
 	 * be given the data, and without holding locks \b fkt needs.
 	 *
