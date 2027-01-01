@@ -187,6 +187,10 @@ class SdlRailWindow
 	[[nodiscard]] bool hasSizingBorder() const;
 	/* Full-screen popup treated as a top-level window. */
 	[[nodiscard]] bool isFullscreen() const;
+	/* True once when a full-display popup shown as a fullscreen toplevel no longer covers the
+	 * display (the application left its full screen mode). It is an application window from
+	 * then on; the caller releases its SDL window so that it is created again as one. */
+	[[nodiscard]] bool takeLeftFullscreen();
 	/* App window or fullscreen popup without WS_EX_NOACTIVATE (e.g. on-screen keyboards). */
 	[[nodiscard]] bool activatable() const;
 	/* Layered decoration (drop shadow); realized only while anchored to a visible popup. */

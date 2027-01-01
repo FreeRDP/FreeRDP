@@ -673,6 +673,25 @@ bool SdlRailWindow::isFullscreen() const
 	return _fullscreen;
 }
 
+/* UWP applications starting in full screen mode create their main window as a tool-window popup
+ * covering the display and only later give it its real style. The popup classification is made
+ * once, so such a window would stay a fullscreen toplevel after the application left full
+ * screen: the compositor neither moves nor resizes it and local moves are refused for popups. */
+bool SdlRailWindow::takeLeftFullscreen()
+{
+	std::unique_lock lock(_gfxLock);
+	if (!_win || !_fullscreen || !_isPopup || _deleted || isFullDisplaySize())
+		return false;
+	WLog_DBG(TAG,
+	         "id=0x%08" PRIx32 " left full screen (%dx%d style=0x%08" PRIx32 " ex=0x%08" PRIx32
+	         "), app window from now on",
+	         static_cast<uint32_t>(_id), _windowRect.w, _windowRect.h, _style, _exStyle);
+	_isPopup = false;
+	_layered = false;
+	_overlay = false;
+	return true;
+}
+
 bool SdlRailWindow::activatable() const
 {
 	std::unique_lock lock(_gfxLock);
