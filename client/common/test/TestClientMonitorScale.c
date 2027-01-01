@@ -20,6 +20,7 @@
 #include <freerdp/client.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/monitor.h>
+#include <winpr/config.h>
 #include <winpr/crt.h>
 
 #define CHECK(condition)                                                          \
@@ -171,11 +172,13 @@ static BOOL test_settings(void)
 {
 	BOOL rc = FALSE;
 	int status = 0;
-	size_t length = 0;
 	char* json = nullptr;
 	rdpSettings* copy = nullptr;
 	rdpSettings* restored = nullptr;
-	rdpSettings* settings = freerdp_settings_new(0);
+	rdpSettings* settings = nullptr;
+#if defined(WITH_WINPR_JSON)
+	size_t length = 0;
+	settings = freerdp_settings_new(0);
 	CHECK(settings);
 	// Empty settings must also survive JSON round trips.
 	json = freerdp_settings_serialize(settings, FALSE, &length);
@@ -188,6 +191,7 @@ static BOOL test_settings(void)
 	freerdp_settings_free(settings);
 	free(json);
 	json = nullptr;
+#endif
 
 	settings = parse("0:175:140,3", &status);
 	CHECK(settings && (status == 0));
@@ -198,10 +202,16 @@ static BOOL test_settings(void)
 	CHECK(check_entry(copy, 0, 0, 175, 140));
 	CHECK(check_entry(copy, 1, 3, 0, 0));
 
+#if defined(WITH_WINPR_JSON)
 	json = freerdp_settings_serialize(copy, FALSE, &length);
 	CHECK(json);
 	restored = freerdp_settings_deserialize(json, length);
 	CHECK(restored);
+#else
+	// Exercise the same mutations on the original settings and verify the clone is independent.
+	restored = settings;
+	settings = nullptr;
+#endif
 	CHECK(freerdp_settings_get_uint32(restored, FreeRDP_NumMonitorIds) == 2);
 	CHECK(check_scale(restored, 0, 175, 140));
 	CHECK(check_scale(restored, 1, 0, 0));
