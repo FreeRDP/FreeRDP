@@ -1581,6 +1581,12 @@ bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 					return false;
 			}
 			break;
+		case SDL_EVENT_WINDOW_EXPOSED:
+			/* what covered the window may still show in it (X11 without a compositor), and the
+			 * server sends only what changes */
+			if (!drawToWindow(*window))
+				return false;
+			break;
 		case SDL_EVENT_WINDOW_MOVED:
 		{
 			auto r = window->rect();
