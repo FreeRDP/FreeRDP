@@ -41,6 +41,11 @@
 
 #include "../crypto/certificate.h"
 
+/* Azure Virtual Desktop: the server's answer to CS_UNUSED1 (0xC00C), see
+ * gcc_write_client_conctrl_data(). Windows App reads it as "Server supports early conctrl VC
+ * start". Not in MS-RDPBCGR. */
+#define SC_CONCTRL 0x0C09
+
 typedef enum
 {
 	HIGH_COLOR_4BPP = 0x04,
@@ -116,7 +121,10 @@ static BOOL gcc_read_server_message_channel_data(wStream* s, rdpMcs* mcs);
 static BOOL gcc_write_server_message_channel_data(wStream* s, const rdpMcs* mcs);
 static BOOL gcc_read_client_multitransport_channel_data(wStream* s, rdpMcs* mcs);
 static BOOL gcc_write_client_multitransport_channel_data(wStream* s, const rdpMcs* mcs);
+static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs);
 static BOOL gcc_read_server_multitransport_channel_data(wStream* s, rdpMcs* mcs);
+WINPR_ATTR_NODISCARD
+static BOOL gcc_read_server_conctrl_data(wStream* s, const rdpMcs* mcs);
 static BOOL gcc_write_server_multitransport_channel_data(wStream* s, const rdpMcs* mcs);
 
 static rdpSettings* mcs_get_settings(rdpMcs* mcs)
@@ -729,7 +737,8 @@ BOOL gcc_write_client_data_blocks(wStream* s, const rdpMcs* mcs)
 		}
 
 		if (!gcc_write_client_message_channel_data(s, mcs) ||
-		    !gcc_write_client_multitransport_channel_data(s, mcs))
+		    !gcc_write_client_multitransport_channel_data(s, mcs) ||
+		    !gcc_write_client_conctrl_data(s, mcs))
 			return FALSE;
 	}
 	else
@@ -802,6 +811,9 @@ char* gcc_block_type_string(UINT16 type, char* buffer, size_t size)
 			break;
 		case SC_MULTITRANSPORT:
 			(void)_snprintf(buffer, size, "SC_MULTITRANSPORT [0x%04" PRIx16 "]", type);
+			break;
+		case SC_CONCTRL:
+			(void)_snprintf(buffer, size, "SC_CONCTRL [0x%04" PRIx16 "]", type);
 			break;
 		default:
 			(void)_snprintf(buffer, size, "UNKNOWN [0x%04" PRIx16 "]", type);
@@ -889,6 +901,11 @@ BOOL gcc_read_server_data_blocks(wStream* s, rdpMcs* mcs, UINT16 length)
 					return FALSE;
 				}
 
+				break;
+
+			case SC_CONCTRL:
+				if (!gcc_read_server_conctrl_data(sub, mcs))
+					return FALSE;
 				break;
 
 			default:
@@ -2478,6 +2495,47 @@ BOOL gcc_read_client_multitransport_channel_data(wStream* s, rdpMcs* mcs)
  *
  * @return \b TRUE for success, \b FALSE otherwise
  */
+
+/* The server's answer to gcc_write_client_conctrl_data(): a 32-bit value, 1 so far. Nothing
+ * depends on it; "conctrl" is handled from Client Info on in any case. */
+static BOOL gcc_read_server_conctrl_data(wStream* s, const rdpMcs* mcs)
+{
+	WINPR_ASSERT(s);
+	WINPR_ASSERT(mcs);
+
+	if (!Stream_CheckAndLogRequiredLengthWLog(mcs->log, s, 4))
+		return FALSE;
+	const UINT32 value = Stream_Get_UINT32(s);
+	WLog_Print(mcs->log, WLOG_DEBUG, "the server supports an early conctrl start (%" PRIu32 ")",
+	           value);
+	return TRUE;
+}
+
+/*
+ * Azure Virtual Desktop: Microsoft's clients send the block type MS-RDPBCGR lists as CS_UNUSED1
+ * (0xC00C) with a 32-bit value of 1 when they offer the "conctrl" static channel. With it the
+ * host sends the Initiate Multitransport Request, with ICE candidates, on "conctrl" instead of
+ * the message channel. Written only when "conctrl" is in the channel list (/vc:conctrl).
+ */
+static BOOL gcc_write_client_conctrl_data(wStream* s, const rdpMcs* mcs)
+{
+	WINPR_ASSERT(s);
+	WINPR_ASSERT(mcs);
+
+	BOOL found = FALSE;
+	for (UINT32 i = 0; i < mcs->channelCount; i++)
+	{
+		if (strncmp(mcs->channels[i].Name, "conctrl", sizeof(mcs->channels[i].Name)) == 0)
+			found = TRUE;
+	}
+	if (!found)
+		return TRUE;
+
+	if (!gcc_write_user_data_header(s, CS_UNUSED1, 8))
+		return FALSE;
+	Stream_Write_UINT32(s, 1);
+	return TRUE;
+}
 
 BOOL gcc_write_client_multitransport_channel_data(wStream* s, const rdpMcs* mcs)
 {

@@ -29,6 +29,7 @@
 #include "gateway/gateway.h"
 #if defined(WITH_RDPEUDP)
 #include "udplistener.h"
+#include "ice.h"
 #endif
 
 /** @brief A client side multitransport tunnel.
@@ -48,7 +49,9 @@ typedef enum
 	 TYPE_ID_AUTODETECT_RESPONSE on server. */
 	RDPEMT_EVENT_SYN_RECEIVED, /**< Server: SYN with cookie hash received. */
 	RDPEMT_EVENT_WRITABLE,     /**< Server: tunnel send buffer has space. */
-	RDPEMT_EVENT_RESPONSE_DUE  /**< Server: 1s after RDPEMT_SERVER_RESPONSE_TIMEOUT_MS expired. */
+	RDPEMT_EVENT_RESPONSE_DUE, /**< Server: 1s after RDPEMT_SERVER_RESPONSE_TIMEOUT_MS expired. */
+	RDPEMT_EVENT_CANDIDATES    /**< Client with ICE: our candidates for the host (JSON), see
+	                              rdpemt_start_ice(). */
 } RDPEMT_EVENT;
 
 /** Server: timeout for client to send Initiate Multitransport Response before the
@@ -95,6 +98,13 @@ FREERDP_LOCAL BOOL rdpemt_start(rdpEmt* emt, const struct sockaddr* addr, size_t
 /** Client: starts the tunnel over an [MS-TSGU] RDGUDP side channel to the RD Gateway. */
 WINPR_ATTR_NODISCARD
 FREERDP_LOCAL BOOL rdpemt_start_gateway(rdpEmt* emt, const rdpGatewayUdpInfo* gateway);
+
+/** Starts the tunnel on a path that ICE finds, e.g. through a TURN relay. The tunnel thread
+ *  drives ice: it gathers candidates (RDPEMT_EVENT_CANDIDATES carries them for the host), answers
+ *  the host's checks and sends the SYN on the pair the host nominates.
+ *  @param ice taken over by the tunnel, also when this fails */
+WINPR_ATTR_NODISCARD
+FREERDP_LOCAL BOOL rdpemt_start_ice(rdpEmt* emt, rdpIce* ice);
 
 #if defined(WITH_RDPEUDP_SERVER)
 /** @brief Server-side reliable tunnel for an Initiate Multitransport Request.
