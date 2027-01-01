@@ -479,7 +479,7 @@ PVIRTUALCHANNELENTRY freerdp_channels_load_static_addin_entry(LPCSTR pszName, LP
 					     0) || /* we only want to know if strnlen is > 0 */
 					    (strncmp(subsystems->name, pszSubsystem, MAX_PATH) == 0))
 					{
-						static_subsystem_entry_fn_t fkt = subsystems->entry;
+						static_subsystem_entry_fn_t fkt = subsystems->entry.sse;
 
 						if (pszType)
 						{

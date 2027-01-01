@@ -77,7 +77,7 @@ struct s_ITSMFDecoder
 };
 
 #define TSMF_DECODER_EXPORT_FUNC_NAME "TSMFDecoderEntry"
-typedef UINT(VCAPITYPE* TSMF_DECODER_ENTRY)(ITSMFDecoder** decoder);
+typedef UINT(VCAPITYPE* TSMF_DECODER_ENTRY)(void* decoder);
 
 WINPR_ATTR_NODISCARD FREERDP_LOCAL ITSMFDecoder* tsmf_load_decoder(const char* name,
                                                                    TS_AM_MEDIA_TYPE* media_type);

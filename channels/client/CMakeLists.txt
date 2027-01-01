@@ -126,13 +126,31 @@ foreach(STATIC_MODULE ${CHANNEL_STATIC_CLIENT_MODULES})
     else()
       set(STATIC_SUBSYSTEM_ENTRY "${STATIC_SUBSYSTEM_NAME}_freerdp_${STATIC_MODULE_CHANNEL}_client_subsystem_entry")
     endif()
-    string(APPEND SUBSYSTEM_TABLE
-           "\n\t{ \"${STATIC_SUBSYSTEM_NAME}\", \"${STATIC_SUBSYSTEM_TYPE}\", ${STATIC_SUBSYSTEM_ENTRY} },"
+    if(${STATIC_MODULE_CHANNEL} STREQUAL "audin")
+      set(SUBSYSTEM_PARAM "PFREERDP_AUDIN_DEVICE_ENTRY_POINTS")
+      set(SUBSYSTEM_INITIALIZER ".audin")
+    elseif(${STATIC_MODULE_CHANNEL} STREQUAL "rdpsnd")
+      set(SUBSYSTEM_PARAM "PFREERDP_RDPSND_DEVICE_ENTRY_POINTS")
+      set(SUBSYSTEM_INITIALIZER ".rdpsnd")
+    elseif(${STATIC_MODULE_CHANNEL} STREQUAL "rdpecam")
+      set(SUBSYSTEM_PARAM "struct s_freerdp_camera_hal_entry_points*")
+      set(SUBSYSTEM_INITIALIZER ".rdpecam")
+    elseif(${STATIC_MODULE_CHANNEL} STREQUAL "urbdrc")
+      set(SUBSYSTEM_PARAM "struct s_freerdp_urbdrc_service_entry_points*")
+      set(SUBSYSTEM_INITIALIZER ".urbdrc")
+    else()
+      set(SUBSYSTEM_PARAM "void*")
+      set(SUBSYSTEM_INITIALIZER ".sse")
+    endif()
+    string(
+      APPEND
+      SUBSYSTEM_TABLE
+      "\n\t{ \"${STATIC_SUBSYSTEM_NAME}\", \"${STATIC_SUBSYSTEM_TYPE}\", { ${SUBSYSTEM_INITIALIZER} = ${STATIC_SUBSYSTEM_ENTRY} } },"
     )
-    set(SUBSYSTEM_IMPORT "extern UINT VCAPITYPE ${STATIC_SUBSYSTEM_ENTRY}(void*);")
+    set(SUBSYSTEM_IMPORT "extern UINT VCAPITYPE ${STATIC_SUBSYSTEM_ENTRY}(${SUBSYSTEM_PARAM});")
     string(APPEND CLIENT_STATIC_SUBSYSTEM_IMPORTS "\n${SUBSYSTEM_IMPORT}")
   endforeach()
-  string(APPEND SUBSYSTEM_TABLE "\n\t{ nullptr, nullptr, nullptr }\n};")
+  string(APPEND SUBSYSTEM_TABLE "\n\t{ nullptr, nullptr, { .sse = nullptr } }\n};")
   string(APPEND CLIENT_STATIC_SUBSYSTEM_TABLES "\n${SUBSYSTEM_TABLE}")
 
   foreach(ENTRY ${${STATIC_MODULE}_CLIENT_ENTRY})

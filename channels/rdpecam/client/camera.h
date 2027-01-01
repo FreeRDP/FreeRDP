@@ -234,7 +234,7 @@ struct s_ICamHal
 
 typedef UINT (*PREGISTERCAMERAHAL)(IWTSPlugin* plugin, ICamHal* hal);
 
-typedef struct
+typedef struct s_freerdp_camera_hal_entry_points
 {
 	IWTSPlugin* plugin;
 	WINPR_ATTR_NODISCARD PREGISTERCAMERAHAL pRegisterCameraHal;

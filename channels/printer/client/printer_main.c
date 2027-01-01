@@ -1181,7 +1181,7 @@ error_out:
 WINPR_ATTR_NODISCARD
 static rdpPrinterDriver* printer_load_backend(const char* backend)
 {
-	typedef UINT(VCAPITYPE * backend_load_t)(rdpPrinterDriver**);
+	typedef UINT(VCAPITYPE * backend_load_t)(void*);
 	PVIRTUALCHANNELENTRY entry = freerdp_load_channel_addin_entry("printer", backend, nullptr, 0);
 	backend_load_t func = WINPR_FUNC_PTR_CAST(entry, backend_load_t);
 	if (!func)
