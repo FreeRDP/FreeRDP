@@ -1414,6 +1414,7 @@ static void xk_keyboard_update_modifier_keys(xfContext* xfc)
 {
 	const KeySym keysyms[] = { XK_Shift_L,   XK_Shift_R,   XK_Alt_L,   XK_Alt_R,
 		                       XK_Control_L, XK_Control_R, XK_Super_L, XK_Super_R };
+	char keys[32] = WINPR_C_ARRAY_INIT;
 
 	xf_keyboard_clear(xfc);
 	if (xfc->deferAlt)
@@ -1425,6 +1426,7 @@ static void xk_keyboard_update_modifier_keys(xfContext* xfc)
 	}
 
 	const int state = xf_keyboard_read_keyboard_state(xfc);
+	XQueryKeymap(xfc->display, keys);
 
 	for (size_t i = 0; i < ARRAYSIZE(keysyms); i++)
 	{
@@ -1432,7 +1434,11 @@ static void xk_keyboard_update_modifier_keys(xfContext* xfc)
 		{
 			const KeyCode keycode = XKeysymToKeycode(xfc->display, keysyms[i]);
 			WINPR_ASSERT(keycode < ARRAYSIZE(xfc->KeyboardState));
-			xfc->KeyboardState[keycode] = TRUE;
+
+			/* The modifier state does not tell the left from the right key. A key that is
+			 * not held never gets a KeyRelease and would stay pressed. */
+			if ((keys[keycode / 8] & (1 << (keycode % 8))) != 0)
+				xfc->KeyboardState[keycode] = TRUE;
 		}
 	}
 }
