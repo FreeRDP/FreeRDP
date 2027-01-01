@@ -25,6 +25,17 @@ else()
 endif()
 set_tests_properties(TestX11RailSizeHints PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 
+add_executable(TestX11RailActivate TestX11RailActivate.c)
+target_link_libraries(TestX11RailActivate PRIVATE xfreerdp-client)
+if(XVFB_RUN_EXECUTABLE)
+  add_test(NAME TestX11RailActivate COMMAND ${XVFB_RUN_EXECUTABLE} -a -s "-screen 0 640x480x24 -nolisten tcp"
+                                            $<TARGET_FILE:TestX11RailActivate>
+  )
+else()
+  add_test(NAME TestX11RailActivate COMMAND TestX11RailActivate)
+endif()
+set_tests_properties(TestX11RailActivate PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
 add_executable(TestX11DeferredAlt TestX11DeferredAlt.c)
 target_link_libraries(TestX11DeferredAlt PRIVATE xfreerdp-client)
 add_test(NAME TestX11DeferredAlt COMMAND TestX11DeferredAlt)

@@ -43,6 +43,27 @@ int main(int argc, char* argv[])
 		}
 	}
 
+	/* The other X11-only option is parsed alike and does not touch the first one. */
+	for (size_t i = 0; i < 3; i++)
+	{
+		static char* const options[] = { "/v:localhost", "+app-activate", "-app-activate" };
+		xfContext xfc = WINPR_C_ARRAY_INIT;
+		rdpSettings* settings = freerdp_settings_new(0);
+		if (!settings)
+			return 1;
+		xfc.common.context.settings = settings;
+		xfc.appActivate = TRUE;
+		char* args[] = { "xfreerdp", "/v:localhost", options[i], nullptr };
+		const int status = xf_client_settings_parse_command_line(&xfc, ARRAYSIZE(args) - 1, args);
+		freerdp_settings_free(settings);
+		if ((status != 0) || (xfc.appActivate != (i == 1)) || xfc.deferAlt)
+		{
+			(void)fprintf(stderr, "option %s: status %d, enabled %d\n", options[i], status,
+			              xfc.appActivate);
+			return 1;
+		}
+	}
+
 	/* The common parser must not expose the X11-only option. */
 	rdpSettings* settings = freerdp_settings_new(0);
 	if (!settings)

@@ -251,28 +251,233 @@ BOOL xf_rail_schedule_workarea(xfContext* xfc)
 	return xf_rail_send_workarea(xfc) == CHANNEL_RC_OK;
 }
 
-BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled)
+WINPR_ATTR_NODISCARD
+static xfAppWindow* xf_rail_find_window(xfContext* xfc, UINT32 windowId)
 {
-	RAIL_ACTIVATE_ORDER activate = WINPR_C_ARRAY_INIT;
-	xfAppWindow* appWindow = xf_AppWindowFromX11Window(xfc, xwindow, FALSE);
+	WINPR_ASSERT(xfc);
+	const UINT64 key = windowId;
+	if (!xfc->railWindows || (windowId == 0))
+		return nullptr;
+	return HashTable_GetItemValue(xfc->railWindows, &key);
+}
 
-	if (!appWindow)
+/* The owners are server data: an owner can be unknown and a chain of owners can be a loop. */
+WINPR_ATTR_NODISCARD
+static BOOL xf_rail_is_owned_by(xfContext* xfc, const xfAppWindow* appWindow,
+                                const xfAppWindow* owner)
+{
+	const size_t maxDepth = 32;
+
+	WINPR_ASSERT(owner);
+	for (size_t i = 0; appWindow && (i < maxDepth); i++)
 	{
-		WLog_Print(xfc->log, WLOG_DEBUG, "xf_rail_send_activate: ignoring unknown window 0x%08lx",
-		           xwindow);
+		appWindow = xf_rail_find_window(xfc, appWindow->ownerWindowId);
+		if (appWindow == owner)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL xf_rail_can_activate(const xfAppWindow* appWindow)
+{
+	WINPR_ASSERT(appWindow);
+	/* Do not use WS_MINIMIZE: it is still set when a window has just been restored locally. Menus,
+	 * tooltips and windows with WS_EX_NOACTIVATE are override redirect. */
+	return appWindow->is_mapped && !appWindow->override_redirect && !appWindow->minimized &&
+	       (appWindow->rail_state != WINDOW_SHOW_MINIMIZED);
+}
+
+typedef struct
+{
+	xfContext* xfc;
+	const xfAppWindow* owner;
+	const xfAppWindow* dialog;
+} rail_dialog_fn_arg_t;
+
+WINPR_ATTR_NODISCARD
+static BOOL rail_dialog_fn(WINPR_ATTR_UNUSED const void* pvkey, void* value, void* pvarg)
+{
+	const xfAppWindow* appWindow = value;
+	rail_dialog_fn_arg_t* arg = pvarg;
+	WINPR_ASSERT(appWindow);
+	WINPR_ASSERT(arg);
+
+	if ((appWindow == arg->owner) || !xf_rail_can_activate(appWindow) ||
+	    ((appWindow->dwStyle & WS_DISABLED) != 0))
 		return TRUE;
+	if (arg->dialog && (arg->dialog->lastActive >= appWindow->lastActive))
+		return TRUE;
+	if (xf_rail_is_owned_by(arg->xfc, appWindow, arg->owner))
+		arg->dialog = appWindow;
+	return TRUE;
+}
+
+/* The server reports the window, or an open menu or drop-down list of it, as active: activating the
+ * owner would close the menu. While a request is open the last report is outdated. */
+WINPR_ATTR_NODISCARD
+static BOOL xf_rail_is_active(xfContext* xfc, const xfAppWindow* appWindow)
+{
+	WINPR_ASSERT(xfc);
+	const xfAppWindow* active = xf_rail_find_window(xfc, xfc->railActiveWindowId);
+	return active && !xfc->railRequestOpen &&
+	       ((active == appWindow) ||
+	        (active->override_redirect && xf_rail_is_owned_by(xfc, active, appWindow)));
+}
+
+/* Usually the server reports the activation after 10 to 40 ms. */
+static const UINT64 railReportTimeoutMs = 75;
+
+WINPR_ATTR_NODISCARD
+static UINT64 xf_rail_now(void)
+{
+	return winpr_GetTickCount64NS() / 1000000ULL;
+}
+
+/* Call with the window list locked. */
+static void xf_rail_send_activate(xfContext* xfc, BOOL repeated)
+{
+	WINPR_ASSERT(xfc);
+	xfAppWindow* appWindow = xf_rail_find_window(xfc, xfc->railWantedWindowId);
+	const RAIL_ACTIVATE_ORDER activate = { .windowId = xfc->railWantedWindowId, .enabled = TRUE };
+
+	xfc->railRequestOpen = FALSE;
+	xfc->railWaitEnd = 0;
+	xfc->railRequestRepeated = repeated;
+	xfc->railInputSeen = FALSE;
+	if (!appWindow || !xf_rail_can_activate(appWindow))
+		return;
+
+	if (xfc->rail->ClientActivate(xfc->rail, &activate) != CHANNEL_RC_OK)
+	{
+		/* The connection may be lost, which is noticed and handled by the main loop. */
+		WLog_Print(xfc->log, WLOG_WARN, "Failed to activate window 0x%08" PRIx32,
+		           activate.windowId);
+		return;
+	}
+	appWindow->activationTime = xf_rail_now();
+	xfc->railRequestOpen = TRUE;
+	xfc->railWaitEnd = appWindow->activationTime + railReportTimeoutMs;
+}
+
+BOOL xf_rail_is_activating(xfContext* xfc, BOOL button)
+{
+	WINPR_ASSERT(xfc);
+	const UINT64 now = xf_rail_now();
+	if ((xfc->railWaitEnd != 0) && (now >= xfc->railWaitEnd))
+	{
+		const BOOL other = xfc->railActiveWindowId != xfc->railWantedWindowId;
+		xfc->railWaitEnd = 0;
+		if (xfc->railRequestOpen &&
+		    (!xfc->railRequestRepeated || (other && (now < xfc->railStartEnd))))
+		{
+			xf_AppWindowsLock(xfc, TRUE);
+			xf_rail_send_activate(xfc, TRUE);
+			xf_AppWindowsUnlock(xfc, TRUE);
+		}
+		else if (xfc->railRequestOpen)
+		{
+			WLog_Print(xfc->log, WLOG_DEBUG, "window 0x%08" PRIx32 " not reported as active",
+			           xfc->railWantedWindowId);
+			/* The report can still come, unless the window was active all the time. */
+			xfc->railRequestOpen = other;
+		}
+	}
+	return (xfc->railWaitEnd != 0) && (button || xfc->railRequestOpen);
+}
+
+DWORD xf_rail_get_activation_timeout(xfContext* xfc)
+{
+	WINPR_ASSERT(xfc);
+	if (xfc->railWaitEnd == 0)
+		return INFINITE;
+
+	const UINT64 now = xf_rail_now();
+	return (now < xfc->railWaitEnd) ? (DWORD)(xfc->railWaitEnd - now) : 0;
+}
+
+/* Only activation is reported, never deactivation: a drop-down menu is a top level window of its
+ * own, and the server closes it when its owner is deactivated. See #1528, #4660 and #7460. */
+void xf_rail_activate(xfContext* xfc, Window xwindow)
+{
+	/* Right after the connection the server can drop orders, or need up to 0.7 s for them */
+	const UINT64 startMs = 1000;
+
+	WINPR_ASSERT(xfc);
+	const xfAppWindow* appWindow =
+	    xfc->appActivate ? xf_AppWindowFromX11Window(xfc, xwindow, FALSE) : nullptr;
+	if (!appWindow)
+		return;
+	if (xfc->railStartEnd == 0)
+		xfc->railStartEnd = xf_rail_now() + startMs;
+
+	/* A modal dialog disables its owner. The window manager can focus the owner nevertheless, the
+	 * input belongs to the dialog then. Like GetLastActivePopup() take the last active one, an
+	 * application can have other enabled windows, e.g. a search window. */
+	const xfAppWindow* target = appWindow;
+	if (((appWindow->dwStyle & WS_DISABLED) != 0) && xf_rail_can_activate(appWindow))
+	{
+		rail_dialog_fn_arg_t arg = { .xfc = xfc, .owner = appWindow, .dialog = nullptr };
+		if (HashTable_Foreach(xfc->railWindows, rail_dialog_fn, &arg) && arg.dialog)
+			target = arg.dialog;
 	}
 
-	if (enabled)
-		xf_SetWindowStyle(xfc, appWindow, appWindow->dwStyle, appWindow->dwExStyle);
+	WINPR_ASSERT(target->windowId <= UINT32_MAX);
+	const UINT32 windowId = (UINT32)target->windowId;
+	const BOOL wanted = windowId == xfc->railWantedWindowId;
+	const BOOL send = !target->override_redirect && !xf_rail_is_active(xfc, target) &&
+	                  !(wanted && xfc->railRequestOpen && (xfc->railWaitEnd != 0));
 
-	WINPR_ASSERT(appWindow->windowId <= UINT32_MAX);
-	activate.windowId = (UINT32)appWindow->windowId;
-	xf_rail_return_window(appWindow, FALSE, FALSE);
+	WLog_Print(xfc->log, WLOG_DEBUG,
+	           "window 0x%08lx: activate 0x%08" PRIx32 ", active on the server 0x%08" PRIx32,
+	           xwindow, send ? windowId : 0, xfc->railActiveWindowId);
+	if (!wanted && !target->override_redirect)
+	{
+		xfc->railWantedWindowId = windowId;
+		xfc->railCorrectionCount = 0;
+	}
+	if (send)
+		xf_rail_send_activate(xfc, FALSE);
+	xf_AppWindowsUnlock(xfc, FALSE);
+}
 
-	activate.enabled = enabled;
-	const UINT rc = xfc->rail->ClientActivate(xfc->rail, &activate);
-	return rc == CHANNEL_RC_OK;
+static void xf_rail_set_active_window(xfContext* xfc, UINT32 windowId)
+{
+	/* After its report the server needs some more time to pass clicks to the window */
+	const UINT64 clickDelayMs = 40;
+	const UINT64 lateReportMs = 1000;
+	const UINT32 maxCorrections = 4;
+
+	WINPR_ASSERT(xfc);
+	xf_AppWindowsLock(xfc, FALSE);
+	xfAppWindow* active = xf_rail_find_window(xfc, windowId);
+	const xfAppWindow* wanted = xf_rail_find_window(xfc, xfc->railWantedWindowId);
+	/* The server repeats its last report with each change of the window list. */
+	const BOOL news = active && wanted && (windowId != xfc->railActiveWindowId);
+	/* The server drops an order that follows another one within about 10 ms, and a slow
+	 * application can become active after the one that was wanted later. Orders go only to the
+	 * wanted window, so any other one was ordered before the last switch. That switch may have
+	 * needed no order, e.g. to a dialog that an application has just opened. Leave it alone if the
+	 * server activates a window on its own account. */
+	const BOOL late =
+	    news && (active != wanted) && (xf_rail_now() < active->activationTime + lateReportMs);
+
+	xfc->railActiveWindowId = windowId;
+	if (active)
+		active->lastActive = winpr_GetTickCount64NS();
+
+	if (late && (xfc->railCorrectionCount < maxCorrections))
+	{
+		xfc->railCorrectionCount++;
+		xf_rail_send_activate(xfc, FALSE);
+	}
+	/* Instead of the window its dialog or menu can become active. */
+	else if (news && !late && ((active == wanted) || xf_rail_is_owned_by(xfc, active, wanted)))
+	{
+		xfc->railRequestOpen = FALSE;
+		xfc->railWaitEnd = xf_rail_now() + clickDelayMs;
+	}
+	xf_AppWindowsUnlock(xfc, FALSE);
 }
 
 BOOL xf_rail_send_client_system_command(xfContext* xfc, UINT64 windowId, UINT16 command)
@@ -1222,7 +1427,7 @@ xf_rail_monitored_desktop(WINPR_ATTR_UNUSED rdpContext* context,
 	}
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND)
 	{
-		WLog_Print(xfc->log, WLOG_WARN, "TODO: implement WINDOW_ORDER_FIELD_DESKTOP_ACTIVE_WND");
+		xf_rail_set_active_window(xfc, monitoredDesktop->activeWindowId);
 	}
 	if (orderInfo->fieldFlags & WINDOW_ORDER_FIELD_DESKTOP_ZORDER)
 	{
@@ -1592,6 +1797,10 @@ int xf_rail_uninit(xfContext* xfc, RailClientContext* rail)
 		HashTable_Free(xfc->railWindows);
 		xfc->railWindows = nullptr;
 	}
+	xfc->railActiveWindowId = 0;
+	xfc->railWantedWindowId = 0;
+	xfc->railRequestOpen = FALSE;
+	xfc->railStartEnd = 0;
 
 	if (xfc->railIconCache)
 	{
@@ -1644,6 +1853,14 @@ BOOL xf_rail_del_window(xfContext* xfc, UINT64 id)
 	BOOL res = FALSE;
 	if (xfc->railWindows)
 		res = HashTable_Remove(xfc->railWindows, &id);
+	/* The server can use the id again for another window */
+	if (xfc->railActiveWindowId == id)
+		xfc->railActiveWindowId = 0;
+	if (xfc->railWantedWindowId == id)
+	{
+		xfc->railWantedWindowId = 0;
+		xfc->railRequestOpen = FALSE;
+	}
 	xf_AppWindowsUnlock(xfc, FALSE);
 	return res;
 }

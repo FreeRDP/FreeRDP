@@ -300,6 +300,16 @@ struct xf_context
 	xfDispContext* xfDisp;
 
 	RailClientContext* rail;
+	BOOL appActivate;           /* report the focused RemoteApp window, see +app-activate */
+	UINT32 railActiveWindowId;  /* active window, as last reported by the server */
+	UINT32 railWantedWindowId;  /* window that the user switched to last */
+	BOOL railRequestOpen;       /* its activation is sent, but not yet reported by the server */
+	BOOL railRequestRepeated;   /* and it was sent twice */
+	BOOL railInputSeen;         /* and a key or click came after it */
+	UINT64 railStartEnd;        /* right after the connection, until then it is sent repeatedly */
+	UINT32 railCorrectionCount; /* reports of windows that were wanted earlier */
+	UINT64 railWaitEnd;         /* time in milliseconds until that input waits, or 0 */
+	BOOL railInputHeld;         /* the next X11 event is input that has to wait */
 	wHashTable* railWindows;
 	XContext railWindowContext; /* X11 window handle -> xfAppWindow of railWindows */
 	xfRailIconCache* railIconCache;
@@ -352,6 +362,9 @@ void xf_destroy_window(xfContext* xfc);
 BOOL xf_create_image(xfContext* xfc);
 void xf_toggle_fullscreen(xfContext* xfc);
 void xf_minimize(xfContext* xfc);
+
+WINPR_ATTR_NODISCARD
+BOOL xf_process_x_events(freerdp* instance);
 
 enum XF_EXIT_CODE
 {

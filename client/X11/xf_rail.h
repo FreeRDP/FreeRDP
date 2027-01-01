@@ -118,6 +118,8 @@ struct xf_app_window
 	BOOL surfaceStale;
 	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
 	UINT64 lastWndSizeUpdate;
+	UINT64 lastActive;     /* last report of the server that the window is active */
+	UINT64 activationTime; /* last order to activate the window, in milliseconds */
 
 	Pixmap pixmap;
 	UINT32 pixmapWidth;
@@ -139,8 +141,22 @@ BOOL xf_rail_send_client_system_command(xfContext* xfc, UINT64 windowId, UINT16 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_schedule_workarea(xfContext* xfc);
 
+/** Tell the server that the user switched to a RemoteApp window.
+ *  Nothing is sent if the server must not or need not know.
+ */
+void xf_rail_activate(xfContext* xfc, Window xwindow);
+
+/** Call with the X11 lock held. Repeats an unanswered activation order when it is time.
+ *
+ *  @return \b TRUE while the report of the server is awaited. Input must wait as well: the server
+ *  can handle it before the order and pass it to the window that was active before. Mouse buttons
+ *  and the wheel have to wait a little longer than keys.
+ */
+BOOL xf_rail_is_activating(xfContext* xfc, BOOL button);
+
+/** @return milliseconds until \b xf_rail_is_activating must be called again, or \b INFINITE */
 WINPR_ATTR_NODISCARD
-BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled);
+DWORD xf_rail_get_activation_timeout(xfContext* xfc);
 
 WINPR_ATTR_NODISCARD
 BOOL xf_rail_window_can_resize(const xfAppWindow* appWindow);
