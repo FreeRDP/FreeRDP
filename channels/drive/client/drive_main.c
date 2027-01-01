@@ -174,7 +174,8 @@ static UINT drive_process_irp_create(DRIVE_DEVICE* drive, IRP* irp)
 		return ERROR_INVALID_DATA;
 
 	const uint32_t DesiredAccess = Stream_Get_UINT32(irp->input);
-	const uint64_t allocationSize = Stream_Get_UINT64(irp->input);
+	/* AllocationSize only asks to reserve space, it is neither content nor the end of the file */
+	Stream_Seek_UINT64(irp->input);
 	const uint32_t FileAttributes = Stream_Get_UINT32(irp->input);
 	const uint32_t SharedAccess = Stream_Get_UINT32(irp->input);
 	const uint32_t CreateDisposition = Stream_Get_UINT32(irp->input);
@@ -230,17 +231,6 @@ static UINT drive_process_irp_create(DRIVE_DEVICE* drive, IRP* irp)
 			default:
 				Information = 0;
 				break;
-		}
-
-		if (allocationSize > 0)
-		{
-			const BYTE buffer[] = { '\0' };
-			if (!drive_file_seek(file, allocationSize - sizeof(buffer)) ||
-			    !drive_file_write(file, buffer, sizeof(buffer)))
-			{
-				drive_file_free(file);
-				return ERROR_INTERNAL_ERROR;
-			}
 		}
 
 		if (!ListDictionary_Add(drive->files, key, file))

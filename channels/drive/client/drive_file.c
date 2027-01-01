@@ -404,6 +404,23 @@ BOOL drive_file_seek(DRIVE_FILE* file, UINT64 Offset)
 	return SetFilePointerEx(file->file_handle, loffset, nullptr, FILE_BEGIN);
 }
 
+WINPR_ATTR_NODISCARD
+static BOOL drive_file_get_size(DRIVE_FILE* file, UINT64* size)
+{
+	WINPR_ASSERT(file);
+	WINPR_ASSERT(size);
+
+	/* a low part equal to INVALID_FILE_SIZE is only an error if the last error says so */
+	SetLastError(ERROR_SUCCESS);
+	DWORD sizeHigh = 0;
+	const DWORD sizeLow = GetFileSize(file->file_handle, &sizeHigh);
+	if ((sizeLow == INVALID_FILE_SIZE) && (GetLastError() != ERROR_SUCCESS))
+		return FALSE;
+
+	*size = 1ull * sizeLow + ((1ull * sizeHigh) << 32);
+	return TRUE;
+}
+
 BOOL drive_file_read(DRIVE_FILE* file, wStream* s, UINT64 Offset, UINT32* Length)
 {
 	DWORD read = 0;
@@ -422,12 +439,10 @@ BOOL drive_file_read(DRIVE_FILE* file, wStream* s, UINT64 Offset, UINT32* Length
 
 	DEBUG_WSTR("Read file %s", file->fullpath);
 
-	DWORD sizeHigh = 0;
-	const DWORD sizeLow = GetFileSize(file->file_handle, &sizeHigh);
-	if ((sizeLow == INVALID_FILE_SIZE) && (GetLastError() != ERROR_SUCCESS))
+	UINT64 size64 = 0;
+	if (!drive_file_get_size(file, &size64))
 		return FALSE;
 
-	const UINT64 size64 = 1ull * sizeLow + ((1ull * sizeHigh) << 32);
 	const UINT64 remain = (Offset < size64) ? (size64 - Offset) : 0;
 	if (remain < size)
 		size = WINPR_ASSERTING_INT_CAST(UINT32, remain);
@@ -734,18 +749,9 @@ static BOOL drive_file_set_basic_information(DRIVE_FILE* file, UINT32 Length, wS
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL drive_file_set_alloc_information(DRIVE_FILE* file, UINT32 Length, wStream* input)
+static BOOL drive_file_set_size(DRIVE_FILE* file, int64_t size)
 {
 	WINPR_ASSERT(file);
-	const uint32_t expect = 8;
-	if (Length != expect)
-	{
-		WLog_WARN(TAG, "Unexpected Length=%" PRIu32 ", expected %" PRIu32, Length, expect);
-		return FALSE;
-	}
-
-	/* http://msdn.microsoft.com/en-us/library/cc232076.aspx */
-	const int64_t size = Stream_Get_INT64(input);
 
 	if (file->file_handle == INVALID_HANDLE_VALUE)
 	{
@@ -779,6 +785,49 @@ static BOOL drive_file_set_alloc_information(DRIVE_FILE* file, UINT32 Length, wS
 	}
 
 	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL drive_file_set_end_of_file_information(DRIVE_FILE* file, UINT32 Length, wStream* input)
+{
+	const uint32_t expect = 8;
+	if (Length != expect)
+	{
+		WLog_WARN(TAG, "Unexpected Length=%" PRIu32 ", expected %" PRIu32, Length, expect);
+		return FALSE;
+	}
+
+	/* http://msdn.microsoft.com/en-us/library/cc232067.aspx */
+	return drive_file_set_size(file, Stream_Get_INT64(input));
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL drive_file_set_alloc_information(DRIVE_FILE* file, UINT32 Length, wStream* input)
+{
+	WINPR_ASSERT(file);
+
+	const uint32_t expect = 8;
+	if (Length != expect)
+	{
+		WLog_WARN(TAG, "Unexpected Length=%" PRIu32 ", expected %" PRIu32, Length, expect);
+		return FALSE;
+	}
+
+	/* http://msdn.microsoft.com/en-us/library/cc232076.aspx */
+	const int64_t size = Stream_Get_INT64(input);
+
+	/* Allocating more space than the file needs does not move the end of the file, only an
+	 * allocation smaller than the file truncates it. */
+	if ((size >= 0) && (file->file_handle != INVALID_HANDLE_VALUE))
+	{
+		UINT64 current = 0;
+		if (!drive_file_get_size(file, &current))
+			return FALSE;
+		if ((UINT64)size >= current)
+			return TRUE;
+	}
+
+	return drive_file_set_size(file, size);
 }
 
 WINPR_ATTR_NODISCARD
@@ -897,7 +946,8 @@ BOOL drive_file_set_information(DRIVE_FILE* file, UINT32 FsInformationClass, UIN
 			return drive_file_set_basic_information(file, Length, input);
 
 		case FileEndOfFileInformation:
-		/* http://msdn.microsoft.com/en-us/library/cc232067.aspx */
+			return drive_file_set_end_of_file_information(file, Length, input);
+
 		case FileAllocationInformation:
 			return drive_file_set_alloc_information(file, Length, input);
 
