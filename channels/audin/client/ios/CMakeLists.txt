@@ -39,3 +39,5 @@ include_directories(..)
 include_directories(SYSTEM ${MAC_INCLUDE_DIRS})
 
 add_channel_client_subsystem_library(${MODULE_PREFIX} ${MODULE_NAME} ${CHANNEL_NAME} "" TRUE "")
+# Keep manual retain/release even when the iOS toolchain or parent project enables ARC.
+set_source_files_properties(audin_ios.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")

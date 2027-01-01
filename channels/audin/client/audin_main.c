@@ -88,6 +88,8 @@ typedef struct
 
 	rdpContext* rdpcontext;
 	BOOL attached;
+	BOOL replied; /* the server knows that the device is open */
+	BOOL canEncode;
 	wStream* data;
 	AUDIO_FORMAT* format;
 	UINT32 FramesPerPacket;
@@ -440,12 +442,17 @@ static UINT audin_receive_wave_data(const AUDIO_FORMAT* format, const BYTE* data
 	if (!audin)
 		return CHANNEL_RC_BAD_CHANNEL_HANDLE;
 
-	if (!audin->attached)
+	/* The device may deliver data before the server got the reply to its request to open it, but
+	 * the server does not expect any before that. */
+	if (!audin->attached || !audin->replied)
 		return CHANNEL_RC_OK;
 
 	const BOOL compatible = audio_format_compatible(format, audin->format);
 	if (compatible && audin->device->FormatSupported(audin->device, audin->format))
 		return audin_send_wave_data(audin, callback, format, data, size, FALSE);
+
+	if (!audin->canEncode)
+		return ERROR_NOT_SUPPORTED;
 
 	/* Encode at most one packet of input at a time and send each packet on its own: the
 	 * device may deliver any amount, and codecs that collect samples into packets (Opus)
@@ -478,6 +485,7 @@ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callb
 	if (!audin || !audin->device)
 		return FALSE;
 
+	audin->replied = FALSE;
 	format = *audin->format;
 	const BOOL supported =
 	    IFCALLRESULT(FALSE, audin->device->FormatSupported, audin->device, &format);
@@ -538,7 +546,11 @@ static BOOL audin_open_device(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* callb
 		return FALSE;
 	}
 
-	if (!freerdp_dsp_context_reset(audin->dsp_context, audin->format, audin->FramesPerPacket))
+	/* Data that the device delivers in the negotiated format is sent as it is. That has to work
+	 * without an encoder for the format, too, e.g. PCM with a FFmpeg that only has video codecs. */
+	audin->canEncode =
+	    freerdp_dsp_context_reset(audin->dsp_context, audin->format, audin->FramesPerPacket);
+	if (!audin->canEncode && !supported)
 		return FALSE;
 
 	IFCALLRET(audin->device->Open, error, audin->device, audin_receive_wave_data, callback);
@@ -596,6 +608,8 @@ static UINT audin_process_open(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* call
 	if (!audin_open_device(audin, callback))
 	{
 		audin->format = nullptr;
+		/* do not leave the server waiting */
+		(void)audin_send_open_reply_pdu(audin, callback, (UINT32)E_FAIL);
 		return ERROR_INTERNAL_ERROR;
 	}
 
@@ -607,6 +621,8 @@ static UINT audin_process_open(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLBACK* call
 
 	if ((error = audin_send_open_reply_pdu(audin, callback, 0)))
 		WLog_Print(audin->log, WLOG_ERROR, "audin_send_open_reply_pdu failed!");
+	else
+		audin->replied = TRUE;
 
 	return error;
 }
@@ -683,6 +699,8 @@ static UINT audin_process_format_change(AUDIN_PLUGIN* audin, AUDIN_CHANNEL_CALLB
 
 	if ((error = audin_send_format_change_pdu(audin, callback, NewFormat)))
 		WLog_ERR(TAG, "audin_send_format_change_pdu failed!");
+	else
+		audin->replied = TRUE;
 
 	return error;
 }

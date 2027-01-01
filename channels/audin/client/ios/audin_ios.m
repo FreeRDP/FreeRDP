@@ -68,6 +68,10 @@ typedef struct
 	AudioQueueRef audioQueue;
 	AudioStreamBasicDescription audioFormat;
 	AudioQueueBufferRef audioBuffers[IOS_AUDIO_QUEUE_NUM_BUFFERS];
+
+	/* what the app uses while nothing is recorded */
+	NSString *category;
+	AVAudioSessionCategoryOptions categoryOptions;
 } AudinIosDevice;
 
 static AudioFormatID audin_ios_get_format(const AUDIO_FORMAT *format)
@@ -87,7 +91,7 @@ static AudioFormatFlags audin_ios_get_flags_for_format(const AUDIO_FORMAT *forma
 	switch (format->wFormatTag)
 	{
 		case WAVE_FORMAT_PCM:
-			return kAudioFormatFlagIsSignedInteger;
+			return kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
 
 		default:
 			return 0;
@@ -173,6 +177,79 @@ static void ios_audio_queue_input_cb(void *aqData, AudioQueueRef inAQ, AudioQueu
 	}
 }
 
+/* The category for playback does not allow recording. Keep the sound of the session and of other
+ * apps, and keep it on the speaker or the headphones. */
+static BOOL audin_ios_begin_recording(AudinIosDevice *ios)
+{
+	@autoreleasepool
+	{
+		NSError *error = nil;
+		AVAudioSession *session = [AVAudioSession sharedInstance];
+		const AVAudioSessionCategoryOptions options =
+		    AVAudioSessionCategoryOptionMixWithOthers |
+		    AVAudioSessionCategoryOptionDefaultToSpeaker |
+		    AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+
+		if (!ios->category)
+		{
+			ios->category = [[session category] copy];
+			ios->categoryOptions = [session categoryOptions];
+		}
+
+		if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
+		              withOptions:options
+		                    error:&error] ||
+		    ![session setActive:YES error:&error])
+		{
+			WLog_ERR(TAG, "Failed to set up the audio session for recording: %s",
+			         [[error localizedDescription] UTF8String]);
+			return FALSE;
+		}
+
+		return TRUE;
+	}
+}
+
+/* The audio session stays active, the sound of the session may still be playing. */
+static void audin_ios_end_recording(AudinIosDevice *ios)
+{
+	if (!ios->category)
+		return;
+
+	@autoreleasepool
+	{
+		NSError *error = nil;
+
+		if (![[AVAudioSession sharedInstance] setCategory:ios->category
+		                                      withOptions:ios->categoryOptions
+		                                            error:&error])
+			WLog_WARN(TAG, "Failed to restore the audio session: %s",
+			          [[error localizedDescription] UTF8String]);
+
+		[ios->category release];
+		ios->category = nil;
+	}
+}
+
+/* Ask before the first recording, which would be silent until the user answers. */
+static void audin_ios_request_access(void)
+{
+	@autoreleasepool
+	{
+		const AVAuthorizationStatus status =
+		    [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+
+		if (status == AVAuthorizationStatusNotDetermined)
+			[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+			                         completionHandler:^(BOOL granted) {
+				                         if (!granted)
+					                         WLog_WARN(TAG, "Microphone access denied by user");
+			                         }];
+		else if (status != AVAuthorizationStatusAuthorized)
+			WLog_WARN(TAG, "Microphone access denied by policy");
+	}
+}
+
 static UINT audin_ios_close(IAudinDevice *device)
 {
 	UINT errCode = CHANNEL_RC_OK;
@@ -214,6 +291,8 @@ static UINT audin_ios_close(IAudinDevice *device)
 		ios->audioQueue = nullptr;
 	}
 
+	audin_ios_end_recording(ios);
+
 	ios->receive = nullptr;
 	ios->user_data = nullptr;
 	return errCode;
@@ -228,6 +307,10 @@ static UINT audin_ios_open(IAudinDevice *device, AudinReceive receive, void *use
 
 	ios->receive = receive;
 	ios->user_data = user_data;
+
+	if (!audin_ios_begin_recording(ios))
+		goto err_out;
+
 	devStat = AudioQueueNewInput(&(ios->audioFormat), ios_audio_queue_input_cb, ios, nullptr,
 	                             kCFRunLoopCommonModes, 0, &(ios->audioQueue));
 
@@ -331,6 +414,7 @@ FREERDP_ENTRY_POINT(UINT VCAPITYPE ios_freerdp_audin_client_subsystem_entry(
 		goto error_out;
 	}
 
+	audin_ios_request_access();
 	return CHANNEL_RC_OK;
 error_out:
 	free(ios);

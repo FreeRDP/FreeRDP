@@ -164,6 +164,9 @@
 /* Menu Animations performance setting */
 "Menu Animation" = "Menu Animation";
 
+/* 'Microphone': Bookmark microphone settings */
+"Microphone" = "Microphone";
+
 /* 'My Computers': section manual bookmarks header */
 "My Computers" = "My Computers";
 
