@@ -18,6 +18,9 @@ set(${MODULE_PREFIX}_TESTS
 if(BUILD_TESTING_INTERNAL)
   list(APPEND ${MODULE_PREFIX}_TESTS TestClientTouch.c)
 endif()
+if(WITH_FUSE)
+  list(APPEND ${MODULE_PREFIX}_TESTS TestClientClipboardLocking.c)
+endif()
 
 set(FUZZERS TestFuzzClientRdpFile.c)
 
