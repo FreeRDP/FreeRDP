@@ -217,6 +217,50 @@ out:
 	return rc;
 }
 
+/* Corking a channel message must not suspend the reply limit: replies that
+ * arrive while corked are still bounded for a peer that does not read. */
+static BOOL test_buffered_cork_reply_limit(void)
+{
+	BOOL rc = FALSE;
+	tcp_test_sink sink = WINPR_C_ARRAY_INIT;
+	BIO* bio = nullptr;
+	BIO_METHOD* method = BIO_meth_new(BIO_TYPE_START, "tcp-test-sink");
+
+	if (!method)
+		return FALSE;
+	BIO_meth_set_write(method, tcp_test_bio_write);
+	BIO_meth_set_ctrl(method, tcp_test_bio_ctrl);
+	BIO_meth_set_create(method, tcp_test_bio_create);
+
+	bio = tcp_test_buffered_bio(method, &sink);
+	if (!bio)
+		goto out;
+
+	sink.blocked = TRUE;
+	(void)BIO_set_cork(bio, TRUE);
+	(void)BIO_set_replying(bio, TRUE);
+
+	/* 4 * 16384 = the 64 KiB limit; the next reply write must fail even
+	 * though the BIO is corked and nothing was flushed. */
+	if (tcp_test_write(bio, 16384, 512) != 4)
+	{
+		(void)fprintf(stderr, "corked replies were not bounded by the reply limit\n");
+		goto out;
+	}
+	if ((sink.written != 0) || (BIO_flush(bio) == 1))
+	{
+		(void)fprintf(stderr, "a corked flush over the reply limit reported success\n");
+		goto out;
+	}
+
+	rc = TRUE;
+
+out:
+	BIO_free_all(bio);
+	BIO_meth_free(method);
+	return rc;
+}
+
 /* The output nobody waits for, the replies written while reading (see BIO_set_replying), must
  * not pile up in the buffered socket BIO for a peer that does not read. */
 static BOOL test_buffered_reply_limit(void)
@@ -315,7 +359,8 @@ int TestTcp(int argc, char* argv[])
 	}
 
 	const BOOL rc =
-	    test_target_address_zero_port() && test_buffered_cork() && test_buffered_reply_limit();
+	    test_target_address_zero_port() && test_buffered_cork() &&
+	    test_buffered_cork_reply_limit() && test_buffered_reply_limit();
 	(void)WSACleanup();
 	return rc ? 0 : -1;
 }
