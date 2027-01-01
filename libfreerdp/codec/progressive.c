@@ -22,6 +22,7 @@
 #include <freerdp/config.h>
 
 #include <winpr/assert.h>
+#include <winpr/interlocked.h>
 #include <winpr/cast.h>
 #include <winpr/crt.h>
 #include <winpr/print.h>
@@ -1727,6 +1728,31 @@ static void CALLBACK progressive_process_tiles_tile_work_callback(PTP_CALLBACK_I
 	}
 }
 
+/* A thread more for each so many tiles, up to PROGRESSIVE_MAX_WORKERS with the calling one: each
+ * work item submitted wakes every thread of the pool, which costs more than a tile or two. */
+#define PROGRESSIVE_TILES_PER_WORKER 16
+#define PROGRESSIVE_MAX_WORKERS 8
+
+typedef struct
+{
+	PROGRESSIVE_TILE_PROCESS_WORK_PARAM* params;
+	UINT32 count;
+	volatile LONG next;
+} PROGRESSIVE_TILE_BATCH;
+
+static void CALLBACK progressive_process_batch(PTP_CALLBACK_INSTANCE instance, void* context,
+                                               PTP_WORK work)
+{
+	PROGRESSIVE_TILE_BATCH* batch = context;
+	for (;;)
+	{
+		const LONG idx = InterlockedIncrement(&batch->next) - 1;
+		if ((UINT32)idx >= batch->count)
+			break;
+		progressive_process_tiles_tile_work_callback(instance, &batch->params[idx], work);
+	}
+}
+
 static inline SSIZE_T
 progressive_process_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
                           wStream* WINPR_RESTRICT s,
@@ -1824,48 +1850,32 @@ progressive_process_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
 
 	for (UINT32 idx = 0; idx < region->numTiles; idx++)
 	{
-		RFX_PROGRESSIVE_TILE* tile = region->tiles[idx];
 		PROGRESSIVE_TILE_PROCESS_WORK_PARAM* param = &progressive->params[idx];
 		param->progressive = progressive;
 		param->region = region;
 		param->context = context;
-		param->tile = tile;
-
-		if (progressive->rfx_context->priv->UseThreads)
-		{
-			progressive->work_objects[idx] = CreateThreadpoolWork(
-			    progressive_process_tiles_tile_work_callback, (void*)param, nullptr);
-			if (!progressive->work_objects[idx])
-			{
-				WLog_Print(progressive->log, WLOG_ERROR,
-				           "Failed to create ThreadpoolWork for tile %" PRIu32, idx);
-				status = -1;
-				break;
-			}
-
-			SubmitThreadpoolWork(progressive->work_objects[idx]);
-
-			close_cnt = WINPR_ASSERTING_INT_CAST(UINT16, idx + 1);
-		}
-		else
-		{
-			progressive_process_tiles_tile_work_callback(nullptr, param, nullptr);
-		}
-
-		if (status < 0)
-		{
-			WLog_Print(progressive->log, WLOG_ERROR, "Failed to decompress %s at %" PRIu16,
-			           rfx_get_progressive_block_type_string(tile->blockType), idx);
-			goto fail;
-		}
+		param->tile = region->tiles[idx];
 	}
 
-	if (progressive->rfx_context->priv->UseThreads)
 	{
-		for (UINT32 idx = 0; idx < close_cnt; idx++)
+		PROGRESSIVE_TILE_BATCH batch = { progressive->params, region->numTiles, 0 };
+		UINT32 helpers = 0;
+		if (progressive->rfx_context->priv->UseThreads)
+			helpers =
+			    MIN(region->numTiles / PROGRESSIVE_TILES_PER_WORKER, PROGRESSIVE_MAX_WORKERS - 1);
+		for (UINT32 x = 0; x < helpers; x++)
 		{
-			WaitForThreadpoolWorkCallbacks(progressive->work_objects[idx], FALSE);
-			CloseThreadpoolWork(progressive->work_objects[idx]);
+			PTP_WORK work = CreateThreadpoolWork(progressive_process_batch, &batch, nullptr);
+			if (!work)
+				break; /* this thread does what is left */
+			progressive->work_objects[close_cnt++] = work;
+			SubmitThreadpoolWork(work);
+		}
+		progressive_process_batch(nullptr, &batch, nullptr);
+		for (UINT32 x = 0; x < close_cnt; x++)
+		{
+			WaitForThreadpoolWorkCallbacks(progressive->work_objects[x], FALSE);
+			CloseThreadpoolWork(progressive->work_objects[x]);
 		}
 	}
 
