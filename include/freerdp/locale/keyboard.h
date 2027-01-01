@@ -20,9 +20,12 @@
 #ifndef FREERDP_LOCALE_KEYBOARD_H
 #define FREERDP_LOCALE_KEYBOARD_H
 
+#include <freerdp/config.h>
+
 #include <winpr/input.h>
 
 #include <freerdp/api.h>
+#include <freerdp/settings.h>
 #include <freerdp/types.h>
 #include <freerdp/scancode.h>
 
@@ -362,6 +365,28 @@ FREERDP_API const char* freerdp_keyboard_get_layout_name_from_id(DWORD keyboardL
  */
 WINPR_ATTR_NODISCARD
 FREERDP_API DWORD freerdp_keyboard_get_layout_id_from_name(const char* name);
+
+#if defined(WITH_XKBCOMMON)
+#include <xkbcommon/xkbcommon.h>
+
+/** @brief Get the XKB rule names matching the keyboard of a connection
+ *
+ *  Reads the keyboard type, subtype and layout ([MS-RDPBCGR] 2.2.1.3.2 Client Core Data) from the
+ *  connection settings and fills \b names with the matching XKB rule names. The strings are owned
+ *  by FreeRDP, they must not be freed or modified
+ *
+ *  @param settings The connection settings to read the keyboard information from
+ *  @param names A pointer to a \b xkb_rule_names to fill. Always initialized, \b layout is
+ *  \b nullptr if the layout is unknown
+ *
+ *  @return \b TRUE if a matching XKB layout was found, \b FALSE otherwise
+ *
+ *  @since version 3.36.0
+ */
+WINPR_ATTR_NODISCARD
+FREERDP_API BOOL freerdp_keyboard_get_xkbcommon_rule_names(const rdpSettings* settings,
+                                                           struct xkb_rule_names* names);
+#endif
 
 #if !defined(WITHOUT_FREERDP_3x_DEPRECATED)
 WINPR_DEPRECATED_VAR("since 3.11.0, implement yourself in client",

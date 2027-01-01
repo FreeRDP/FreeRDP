@@ -1612,6 +1612,235 @@ DWORD freerdp_keyboard_get_layout_id_from_name(const char* name)
 	return rdp_keyboard_ime_by_name(name);
 }
 
+#if defined(WITH_XKBCOMMON)
+
+typedef struct
+{
+	INT64 rdpLayoutId;      /* RDP keyboard layout ID */
+	const char* xkbLayout;  /* XKB keyboard layout */
+	const char* xkbVariant; /* XKB keyboard layout variant */
+	/* options are comma-separated key-value pairs that are colon- */
+	/* delimited, e.g. "caps:shift,lv3:ralt_alt". use the command  */
+	/* `xprop -root _XKB_RULES_NAMES | cut -d, -f5-` to see which   */
+	/* options that are currently set on your desktop.             */
+	const char* xkbOptions;
+} RDP_KEYBOARD_TO_XKB_LAYOUT;
+
+/* RDP keyboard layout ID to XKB rule names mapping.
+ *
+ * originally from weston (Copyright 2013 Hardening <rdp.effort@gmail.com>),
+ * the reverse direction of the XKB layouts listed in xkb_layout_ids.c
+ */
+static const RDP_KEYBOARD_TO_XKB_LAYOUT sRDP_KEYBOARD_TO_XKB_TABLE[] = {
+	{ KBD_ARABIC_101, "ara", nullptr, nullptr },
+	{ KBD_BULGARIAN, "bg", nullptr, nullptr },
+	{ KBD_CHINESE_TRADITIONAL_US, nullptr, nullptr, nullptr },
+	{ KBD_CZECH, "cz", nullptr, nullptr },
+	{ KBD_CZECH_PROGRAMMERS, "cz", "bksl", nullptr },
+	{ KBD_CZECH_QWERTY, "cz", "qwerty", nullptr },
+	{ KBD_DANISH, "dk", nullptr, nullptr },
+	{ KBD_GERMAN, "de", nullptr, nullptr },
+	{ KBD_GERMAN_NEO, "de", "neo", nullptr },
+	{ KBD_GERMAN_IBM, "de", "qwerty", nullptr },
+	{ KBD_GREEK, "gr", nullptr, nullptr },
+	{ KBD_GREEK_220, "gr", "simple", nullptr },
+	{ KBD_GREEK_319, "gr", "extended", nullptr },
+	{ KBD_GREEK_POLYTONIC, "gr", "polytonic", nullptr },
+	{ KBD_US, "us", nullptr, nullptr },
+	{ KBD_UNITED_STATES_INTERNATIONAL, "us", "intl", nullptr },
+	{ KBD_US_ENGLISH_TABLE_FOR_IBM_ARABIC_238_L, "ara", "buckwalter", nullptr },
+	{ KBD_SPANISH, "es", nullptr, nullptr },
+	{ KBD_SPANISH_VARIATION, "es", "nodeadkeys", nullptr },
+	{ KBD_FINNISH, "fi", nullptr, nullptr },
+	{ KBD_FRENCH, "fr", nullptr, nullptr },
+	{ KBD_HEBREW, "il", nullptr, nullptr },
+	{ KBD_HEBREW_STANDARD, "il", "basic", nullptr },
+	{ KBD_HUNGARIAN, "hu", nullptr, nullptr },
+	{ KBD_HUNGARIAN_101_KEY, "hu", "standard", nullptr },
+	{ KBD_ICELANDIC, "is", nullptr, nullptr },
+	{ KBD_ITALIAN, "it", nullptr, nullptr },
+	{ KBD_ITALIAN_142, "it", "nodeadkeys", nullptr },
+	{ KBD_JAPANESE, "jp", nullptr, nullptr },
+	{ KBD_JAPANESE_INPUT_SYSTEM_MS_IME2002, "jp", nullptr, nullptr },
+	{ KBD_KOREAN, "kr", nullptr, nullptr },
+	{ KBD_KOREAN_INPUT_SYSTEM_IME_2000, "kr", "kr104", nullptr },
+	{ KBD_DUTCH, "nl", nullptr, nullptr },
+	{ KBD_NORWEGIAN, "no", nullptr, nullptr },
+	{ KBD_POLISH_PROGRAMMERS, "pl", nullptr, nullptr },
+	{ KBD_POLISH_214, "pl", "qwertz", nullptr },
+	{ KBD_ROMANIAN, "ro", nullptr, nullptr },
+	{ KBD_RUSSIAN, "ru", nullptr, nullptr },
+	{ KBD_RUSSIAN_TYPEWRITER, "ru", "typewriter", nullptr },
+	{ KBD_CROATIAN, "hr", nullptr, nullptr },
+	{ KBD_SLOVAK, "sk", nullptr, nullptr },
+	{ KBD_SLOVAK_QWERTY, "sk", "qwerty", nullptr },
+	{ KBD_ALBANIAN, "al", nullptr, nullptr },
+	{ KBD_SWEDISH, "se", nullptr, nullptr },
+	{ KBD_THAI_KEDMANEE, "th", nullptr, nullptr },
+	{ KBD_THAI_KEDMANEE_NON_SHIFTLOCK, "th", "tis", nullptr },
+	{ KBD_TURKISH_Q, "tr", nullptr, nullptr },
+	{ KBD_TURKISH_F, "tr", "f", nullptr },
+	{ KBD_URDU, "in", "urd-phonetic3", nullptr },
+	{ KBD_UKRAINIAN, "ua", nullptr, nullptr },
+	{ KBD_BELARUSIAN, "by", nullptr, nullptr },
+	{ KBD_SLOVENIAN, "si", nullptr, nullptr },
+	{ KBD_ESTONIAN, "ee", nullptr, nullptr },
+	{ KBD_LATVIAN, "lv", nullptr, nullptr },
+	{ KBD_LITHUANIAN_IBM, "lt", "ibm", nullptr },
+	{ KBD_FARSI, "ir", "pes", nullptr },
+	{ KBD_PERSIAN, "af", "basic", nullptr },
+	{ KBD_VIETNAMESE, "vn", nullptr, nullptr },
+	{ KBD_ARMENIAN_EASTERN, "am", nullptr, nullptr },
+	{ KBD_AZERI_LATIN, "az", nullptr, nullptr },
+	{ KBD_FYRO_MACEDONIAN, "mk", nullptr, nullptr },
+	{ KBD_GEORGIAN, "ge", nullptr, nullptr },
+	{ KBD_FAEROESE, "fo", nullptr, nullptr },
+	{ KBD_DEVANAGARI_INSCRIPT, nullptr, nullptr, nullptr },
+	{ KBD_MALTESE_47_KEY, "mt", nullptr, nullptr },
+	{ KBD_NORWEGIAN_WITH_SAMI, "no", "smi", nullptr },
+	{ KBD_KAZAKH, "kz", nullptr, nullptr },
+	{ KBD_KYRGYZ_CYRILLIC, "kg", "phonetic", nullptr },
+	{ KBD_TATAR, "ru", "tt", nullptr },
+	{ KBD_BENGALI, "bd", nullptr, nullptr },
+	{ KBD_BENGALI_INSCRIPT, "bd", "probhat", nullptr },
+	{ KBD_PUNJABI, "in", "guru", nullptr },
+	{ KBD_GUJARATI, "in", "guj", nullptr },
+	{ KBD_TAMIL, "in", "tam", nullptr },
+	{ KBD_TELUGU, "in", "tel", nullptr },
+	{ KBD_KANNADA, "in", "kan", nullptr },
+	{ KBD_MALAYALAM, "in", "mal", nullptr },
+	{ KBD_HINDI_TRADITIONAL, "in", nullptr, nullptr },
+	{ KBD_MARATHI, "in", "marathi", nullptr },
+	{ KBD_MONGOLIAN_CYRILLIC, "mn", nullptr, nullptr },
+	{ KBD_UNITED_KINGDOM_EXTENDED, "gb", "intl", nullptr },
+	{ KBD_SYRIAC, "syc", nullptr, nullptr },
+	{ KBD_SYRIAC_PHONETIC, "syc", "syc_phonetic", nullptr },
+	{ KBD_NEPALI, "np", nullptr, nullptr },
+	{ KBD_PASHTO, "af", "ps", nullptr },
+	{ KBD_DIVEHI_PHONETIC, nullptr, nullptr, nullptr },
+	{ KBD_LUXEMBOURGISH, nullptr, nullptr, nullptr },
+	{ KBD_MAORI, "mao", nullptr, nullptr },
+	{ KBD_CHINESE_SIMPLIFIED_US, nullptr, nullptr, nullptr },
+	{ KBD_SWISS_GERMAN, "ch", "de_nodeadkeys", nullptr },
+	{ KBD_UNITED_KINGDOM, "gb", nullptr, nullptr },
+	{ KBD_LATIN_AMERICAN, "latam", nullptr, nullptr },
+	{ KBD_BELGIAN_FRENCH, "be", nullptr, nullptr },
+	{ KBD_BELGIAN_PERIOD, "be", "oss_sundeadkeys", nullptr },
+	{ KBD_PORTUGUESE, "pt", nullptr, nullptr },
+	{ KBD_SERBIAN_LATIN, "rs", nullptr, nullptr },
+	{ KBD_AZERI_CYRILLIC, "az", "cyrillic", nullptr },
+	{ KBD_SWEDISH_WITH_SAMI, "se", "smi", nullptr },
+	{ KBD_UZBEK_CYRILLIC, "af", "uz", nullptr },
+	{ KBD_INUKTITUT_LATIN, "ca", "ike", nullptr },
+	{ KBD_CANADIAN_FRENCH_LEGACY, "ca", "fr-legacy", nullptr },
+	{ KBD_SERBIAN_CYRILLIC, "rs", nullptr, nullptr },
+	{ KBD_CANADIAN_FRENCH, "ca", "fr-legacy", nullptr },
+	{ KBD_SWISS_FRENCH, "ch", "fr", nullptr },
+	{ KBD_BOSNIAN, "ba", nullptr, nullptr },
+	{ KBD_IRISH, nullptr, nullptr, nullptr },
+	{ KBD_BOSNIAN_CYRILLIC, "ba", "us", nullptr },
+	{ KBD_UNITED_STATES_DVORAK, "us", "dvorak", nullptr },
+	{ KBD_UNITED_STATES_DVORAK_FOR_LEFT_HAND, "us", "dvorak-l", nullptr },
+	{ KBD_UNITED_STATES_DVORAK_FOR_RIGHT_HAND, "us", "dvorak-r", nullptr },
+	{ KBD_UNITED_STATES_DVORAK_PROGRAMMER, "us", "dvp",
+	  "compose:102,caps:shift,numpad:shift3,kpdl:semi,keypad:atm,lv3:ralt_alt" },
+	{ KBD_PORTUGUESE_BRAZILIAN_ABNT2, "br", "abnt2", nullptr },
+	{ KBD_CANADIAN_MULTILINGUAL_STANDARD, "ca", "multix", nullptr },
+	{ KBD_GAELIC, "ie", "CloGaelach", nullptr },
+	/* Additional mappings, verified against the layouts and variants of xkeyboard-config.
+	 * RDP layout IDs not listed have no XKB equivalent (or none with a matching
+	 * key arrangement).
+	 */
+	{ KBD_ARABIC_102_AZERTY, "ara", "azerty", nullptr },
+	{ KBD_ARMENIAN_PHONETIC, "am", "phonetic", nullptr },
+	{ KBD_ARMENIAN_WESTERN, "am", "western", nullptr },
+	{ KBD_CHEROKEE_NATION, "us", "chr", nullptr },
+	{ KBD_COLEMAK, "us", "colemak", nullptr },
+	{ KBD_DZONGKHA, "bt", nullptr, nullptr },
+	{ KBD_ENGLISH_INDIA, "in", "eng", nullptr },
+	{ KBD_FINNISH_WITH_SAMI, "fi", "smi", nullptr },
+	{ KBD_FRENCH_BEPO, "fr", "bepo", nullptr },
+	{ KBD_GEORGIAN_ERGONOMIC, "ge", "ergonomic", nullptr },
+	{ KBD_GEORGIAN_MES, "ge", "mess", nullptr },
+	{ KBD_HAWAIIAN, "us", "haw", nullptr },
+	{ KBD_KHMER, "kh", nullptr, nullptr },
+	{ KBD_LAO, "la", nullptr, nullptr },
+	{ KBD_LATVIAN_STANDARD, "lv", nullptr, nullptr },
+	{ KBD_LITHUANIAN, "lt", nullptr, nullptr },
+	{ KBD_MALTESE_48_KEY, "mt", "us", nullptr },
+	{ KBD_ODIA, "in", "ori", nullptr },
+	{ KBD_TAJIK, "tj", nullptr, nullptr },
+	{ KBD_TAMIL_99, "in", "tamilnet", nullptr },
+	{ KBD_THAI_PATTACHOTE, "th", "pat", nullptr },
+	{ KBD_TIFINAGH_BASIC, "ma", "tifinagh", nullptr },
+	{ KBD_TIFINAGH_EXTENDED, "ma", "tifinagh-extended", nullptr },
+};
+
+static const RDP_KEYBOARD_TO_XKB_LAYOUT* rdp_keyboard_to_xkb_by_id(DWORD id)
+{
+	for (size_t i = 0; i < ARRAYSIZE(sRDP_KEYBOARD_TO_XKB_TABLE); i++)
+	{
+		const RDP_KEYBOARD_TO_XKB_LAYOUT* const cur = &sRDP_KEYBOARD_TO_XKB_TABLE[i];
+		if (internal2unsigned(cur->rdpLayoutId) == id)
+			return cur;
+	}
+	return nullptr;
+}
+
+BOOL freerdp_keyboard_get_xkbcommon_rule_names(const rdpSettings* settings,
+                                               struct xkb_rule_names* names)
+{
+	WINPR_ASSERT(settings);
+
+	const DWORD keyboardType = freerdp_settings_get_uint32(settings, FreeRDP_KeyboardType);
+	const DWORD keyboardSubType = freerdp_settings_get_uint32(settings, FreeRDP_KeyboardSubType);
+	const DWORD keyboardLayoutId = freerdp_settings_get_uint32(settings, FreeRDP_KeyboardLayout);
+
+	WINPR_ASSERT(names);
+
+	memset(names, 0, sizeof(*names));
+	names->model = "pc105";
+
+	BOOL rc = FALSE;
+	const RDP_KEYBOARD_TO_XKB_LAYOUT* entry = rdp_keyboard_to_xkb_by_id(keyboardLayoutId);
+	if (entry)
+	{
+		names->layout = entry->xkbLayout;
+		names->variant = entry->xkbVariant;
+		names->options = entry->xkbOptions;
+		rc = TRUE;
+	}
+
+	/* Korean keyboard support (KeyboardType 8, LangID 0x412) */
+	if ((keyboardType == WINPR_KBD_TYPE_KOREAN) && ((keyboardLayoutId & 0xFFFF) == 0x412))
+	{
+		/* TODO: PC/AT 101 Enhanced Korean Keyboard (Type B) and (Type C) are not supported yet
+		   because default Xkb settings for Korean layout don't have corresponding
+		   configuration.
+		   (Type B): KeyboardSubType:4: rctrl_hangul/ratl_hanja
+		   (Type C): KeyboardSubType:5: shift_space_hangul/crtl_space_hanja
+		 */
+		if (keyboardSubType == 0 ||
+		    keyboardSubType == 3)      /* PC/AT 101 Enhanced Korean Keyboard (Type A) */
+			names->variant = "kr104";  /* kr(ralt_hangul)/kr(rctrl_hanja) */
+		else if (keyboardSubType == 6) /* PC/AT 103 Enhanced Korean Keyboard */
+			names->variant = "kr106";  /* kr(hw_keys) */
+	}
+	else if ((keyboardType != WINPR_KBD_TYPE_JAPANESE) && ((keyboardLayoutId & 0xFFFF) == 0x411))
+	{
+		/* when Japanese keyboard layout is used without a Japanese 106/109
+		 * keyboard (keyboard type 7), use the "us" layout, since the "jp"
+		 * layout in xkb expects the Japanese 106/109 keyboard layout.
+		 */
+		names->layout = "us";
+		names->variant = nullptr;
+		rc = TRUE;
+	}
+
+	return rc;
+}
+#endif
+
 static void copy(const struct LanguageIdentifier* id, RDP_CODEPAGE* cp)
 {
 	cp->id = id->LanguageIdentifier;
