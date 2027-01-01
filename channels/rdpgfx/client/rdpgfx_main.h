@@ -26,6 +26,7 @@
 
 #include <winpr/wlog.h>
 #include <winpr/collections.h>
+#include <winpr/synch.h>
 
 #include <freerdp/client/channels.h>
 #include <freerdp/client/rdpgfx.h>
@@ -50,6 +51,8 @@ typedef struct
 	UINT16 MaxCacheSlots;
 	void* CacheSlots[25600];
 	rdpPersistentCache* persistent;
+
+	CRITICAL_SECTION lock; /* the channel callback, while a message is sent */
 
 	rdpContext* rdpcontext;
 

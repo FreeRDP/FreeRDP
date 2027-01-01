@@ -358,6 +358,28 @@ static UINT evict_cache_slots(RdpgfxClientContext* context, UINT16 MaxCacheSlots
 }
 
 /**
+ * Sends a message on the channel, if it is open.
+ *
+ * The application may send from its own threads while the channel is closed: the lock keeps the
+ * channel callback until the message is written, see rdpgfx_on_close.
+ *
+ * @return 0 on success, otherwise a Win32 error code
+ */
+static UINT rdpgfx_channel_write(RDPGFX_PLUGIN* gfx, wStream* s)
+{
+	WINPR_ASSERT(gfx);
+
+	UINT error = CHANNEL_RC_NOT_OPEN;
+	EnterCriticalSection(&gfx->lock);
+	GENERIC_CHANNEL_CALLBACK* callback = gfx->base.listener_callback->channel_callback;
+	if (callback)
+		error = callback->channel->Write(callback->channel, (UINT32)Stream_Length(s),
+		                                 Stream_Buffer(s), nullptr);
+	LeaveCriticalSection(&gfx->lock);
+	return error;
+}
+
+/**
  * Function description
  *
  * @return 0 on success, otherwise a Win32 error code
@@ -377,8 +399,6 @@ static UINT rdpgfx_send_caps_advertise_pdu(RdpgfxClientContext* context,
 
 	memset(gfx->allowedCodecs, FALSE, sizeof(gfx->allowedCodecs));
 	gfx->capsConfirmed = FALSE;
-
-	GENERIC_CHANNEL_CALLBACK* callback = gfx->base.listener_callback->channel_callback;
 
 	RDPGFX_HEADER header = { .flags = 0,
 		                     .cmdId = RDPGFX_CMDID_CAPSADVERTISE,
@@ -423,8 +443,7 @@ static UINT rdpgfx_send_caps_advertise_pdu(RdpgfxClientContext* context,
 	}
 
 	Stream_SealLength(s);
-	error = callback->channel->Write(callback->channel, (UINT32)Stream_Length(s), Stream_Buffer(s),
-	                                 nullptr);
+	error = rdpgfx_channel_write(gfx, s);
 fail:
 	Stream_Free(s, TRUE);
 	return error;
@@ -983,11 +1002,6 @@ static UINT rdpgfx_send_frame_acknowledge_pdu(RdpgfxClientContext* context,
 	if (!gfx || !gfx->base.listener_callback)
 		return ERROR_BAD_CONFIGURATION;
 
-	GENERIC_CHANNEL_CALLBACK* callback = gfx->base.listener_callback->channel_callback;
-
-	if (!callback)
-		return ERROR_BAD_CONFIGURATION;
-
 	const RDPGFX_HEADER header = { .flags = 0,
 		                           .cmdId = RDPGFX_CMDID_FRAMEACKNOWLEDGE,
 		                           .pduLength = RDPGFX_HEADER_SIZE + 12 };
@@ -1009,14 +1023,17 @@ static UINT rdpgfx_send_frame_acknowledge_pdu(RdpgfxClientContext* context,
 	Stream_Write_UINT32(s, pdu->queueDepth);         /* queueDepth (4 bytes) */
 	Stream_Write_UINT32(s, pdu->frameId);            /* frameId (4 bytes) */
 	Stream_Write_UINT32(s, pdu->totalFramesDecoded); /* totalFramesDecoded (4 bytes) */
-	error = callback->channel->Write(callback->channel, (UINT32)Stream_Length(s), Stream_Buffer(s),
-	                                 nullptr);
+
+	/* The counter as well: rdpgfx_on_close resets it for the next channel */
+	EnterCriticalSection(&gfx->lock);
+	error = rdpgfx_channel_write(gfx, s);
 
 	if (error == CHANNEL_RC_OK) /* frame successfully acked */
 	{
 		gfx->UnacknowledgedFrames--;
 		rdpgfx_stats_frames_unacknowledged(context, gfx->UnacknowledgedFrames);
 	}
+	LeaveCriticalSection(&gfx->lock);
 
 fail:
 	Stream_Free(s, TRUE);
@@ -1039,11 +1056,6 @@ static UINT rdpgfx_send_qoe_frame_acknowledge_pdu(RdpgfxClientContext* context,
 	if (!gfx || !gfx->base.listener_callback)
 		return ERROR_BAD_CONFIGURATION;
 
-	GENERIC_CHANNEL_CALLBACK* callback = gfx->base.listener_callback->channel_callback;
-
-	if (!callback)
-		return ERROR_BAD_CONFIGURATION;
-
 	WLog_Print(gfx->base.log, WLOG_TRACE, "SendQoeFrameAcknowledgePdu: %" PRIu32 "", pdu->frameId);
 	wStream* s = Stream_New(nullptr, header.pduLength);
 
@@ -1061,8 +1073,7 @@ static UINT rdpgfx_send_qoe_frame_acknowledge_pdu(RdpgfxClientContext* context,
 	Stream_Write_UINT32(s, pdu->timestamp);
 	Stream_Write_UINT16(s, pdu->timeDiffSE);
 	Stream_Write_UINT16(s, pdu->timeDiffEDR);
-	error = callback->channel->Write(callback->channel, (UINT32)Stream_Length(s), Stream_Buffer(s),
-	                                 nullptr);
+	error = rdpgfx_channel_write(gfx, s);
 fail:
 	Stream_Free(s, TRUE);
 	return error;
@@ -1298,11 +1309,6 @@ static UINT rdpgfx_send_cache_import_offer_pdu(RdpgfxClientContext* context,
 	if (!gfx || !gfx->base.listener_callback)
 		return ERROR_BAD_CONFIGURATION;
 
-	GENERIC_CHANNEL_CALLBACK* callback = gfx->base.listener_callback->channel_callback;
-
-	if (!callback)
-		return ERROR_BAD_CONFIGURATION;
-
 	const RDPGFX_HEADER header = { .flags = 0,
 		                           .cmdId = RDPGFX_CMDID_CACHEIMPORTOFFER,
 		                           .pduLength =
@@ -1339,8 +1345,7 @@ static UINT rdpgfx_send_cache_import_offer_pdu(RdpgfxClientContext* context,
 		Stream_Write_UINT32(s, cacheEntry->bitmapLength); /* bitmapLength (4 bytes) */
 	}
 
-	error = callback->channel->Write(callback->channel, (UINT32)Stream_Length(s), Stream_Buffer(s),
-	                                 nullptr);
+	error = rdpgfx_channel_write(gfx, s);
 
 fail:
 	Stream_Free(s, TRUE);
@@ -3029,10 +3034,16 @@ static UINT rdpgfx_on_close(IWTSVirtualChannelCallback* pChannelCallback)
 		           error);
 	}
 
+	/* Lock here to ensure that no message is being sent. Never while calling the application: it
+	 * may hold a lock of its own while it sends. */
+	EnterCriticalSection(&gfx->lock);
+	if (gfx->base.listener_callback->channel_callback == callback)
+		gfx->base.listener_callback->channel_callback = nullptr;
 	free(callback);
 	gfx->capsConfirmed = FALSE;
 	gfx->UnacknowledgedFrames = 0;
 	gfx->TotalDecodedFrames = 0;
+	LeaveCriticalSection(&gfx->lock);
 
 	if (context)
 	{
@@ -3058,6 +3069,7 @@ static void terminate_plugin_cb(GENERIC_DYNVC_PLUGIN* base)
 
 	WLog_Print(gfx->base.log, WLOG_DEBUG, "Terminated");
 	rdpgfx_client_context_free(context);
+	DeleteCriticalSection(&gfx->lock);
 }
 
 /**
@@ -3182,6 +3194,7 @@ static UINT init_plugin_cb(GENERIC_DYNVC_PLUGIN* base, rdpContext* rcontext,
 
 	WINPR_ASSERT(base);
 	gfx->rdpcontext = rcontext;
+	InitializeCriticalSection(&gfx->lock);
 
 	gfx->SurfaceTable = HashTable_New(TRUE);
 	if (!gfx->SurfaceTable)
