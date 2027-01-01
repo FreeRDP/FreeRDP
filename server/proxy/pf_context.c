@@ -29,6 +29,7 @@
 #include <freerdp/channels/drdynvc.h>
 
 #include "pf_client.h"
+#include "pf_context.h"
 #include "pf_server.h"
 #include "pf_utils.h"
 #include "proxy_modules.h"
@@ -272,52 +273,87 @@ void intercept_context_entry_free(void* obj)
 	entry->free(entry);
 }
 
-BOOL pf_context_copy_settings(rdpSettings* dst, const rdpSettings* src)
+/* Overwrite dst with src, keeping the values both use cases must not change.
+ * Returns the previous content of dst, to be freed by the caller, or nullptr on failure. */
+WINPR_ATTR_MALLOC(freerdp_settings_free, 1)
+static rdpSettings* pf_context_overwrite_settings(rdpSettings* dst, const rdpSettings* src)
 {
-	BOOL rc = FALSE;
 	rdpSettings* before_copy = nullptr;
 	const FreeRDP_Settings_Keys_String to_revert[] = { FreeRDP_ConfigPath,
 		                                               FreeRDP_CertificateName };
 
 	if (!dst || !src)
-		return FALSE;
+		return nullptr;
 
 	before_copy = freerdp_settings_clone(dst);
 	if (!before_copy)
-		return FALSE;
+		return nullptr;
 
 	if (!freerdp_settings_copy(dst, src))
-		goto out_fail;
+		goto fail;
 
 	/* keep original ServerMode value */
 	if (!freerdp_settings_copy_item(dst, before_copy, FreeRDP_ServerMode))
-		goto out_fail;
+		goto fail;
 
 	/* revert some values that must not be changed */
 	if (!pf_context_revert_str_settings(dst, before_copy, ARRAYSIZE(to_revert), to_revert))
-		goto out_fail;
-
-	if (!freerdp_settings_get_bool(dst, FreeRDP_ServerMode))
-	{
-		/* adjust instance pointer */
-		if (!freerdp_settings_copy_item(dst, before_copy, FreeRDP_instance))
-			goto out_fail;
-
-		/*
-		 * RdpServerRsaKey must be set to nullptr if `dst` is client's context
-		 * it must be freed before setting it to nullptr to avoid a memory leak!
-		 */
-
-		if (!freerdp_settings_set_pointer_len(dst, FreeRDP_RdpServerRsaKey, nullptr, 1))
-			goto out_fail;
-	}
+		goto fail;
 
 	/* We handle certificate management for this client ourselves. */
-	rc = freerdp_settings_set_bool(dst, FreeRDP_ExternalCertificateManagement, TRUE);
+	if (!freerdp_settings_set_bool(dst, FreeRDP_ExternalCertificateManagement, TRUE))
+		goto fail;
+
+	return before_copy;
+
+fail:
+	freerdp_settings_free(before_copy);
+	return nullptr;
+}
+
+/* Create the initial settings of the proxy's client from the settings of the connected peer */
+WINPR_ATTR_NODISCARD
+static BOOL pf_context_init_client_settings(rdpSettings* dst, const rdpSettings* src)
+{
+	BOOL rc = FALSE;
+	rdpSettings* before_copy = pf_context_overwrite_settings(dst, src);
+	if (!before_copy)
+		return FALSE;
+
+	/* adjust instance pointer */
+	if (!freerdp_settings_copy_item(dst, before_copy, FreeRDP_instance))
+		goto out_fail;
+
+	/*
+	 * RdpServerRsaKey must be set to nullptr if `dst` is client's context
+	 * it must be freed before setting it to nullptr to avoid a memory leak!
+	 */
+	rc = freerdp_settings_set_pointer_len(dst, FreeRDP_RdpServerRsaKey, nullptr, 1);
 
 out_fail:
 	freerdp_settings_free(before_copy);
 	return rc;
+}
+
+BOOL pf_context_apply_target_settings(rdpSettings* dst, const rdpSettings* src)
+{
+	rdpSettings* before_copy = pf_context_overwrite_settings(dst, src);
+	if (!before_copy)
+		return FALSE;
+
+	freerdp_settings_free(before_copy);
+	return TRUE;
+}
+
+BOOL pf_context_copy_settings(rdpSettings* dst, const rdpSettings* src)
+{
+	if (!dst || !src)
+		return FALSE;
+
+	if (freerdp_settings_get_bool(dst, FreeRDP_ServerMode))
+		return pf_context_apply_target_settings(dst, src);
+
+	return pf_context_init_client_settings(dst, src);
 }
 
 pClientContext* pf_context_create_client_context(const rdpSettings* clientSettings)
@@ -334,7 +370,7 @@ pClientContext* pf_context_create_client_context(const rdpSettings* clientSettin
 
 	pClientContext* pc = (pClientContext*)context;
 
-	if (!pf_context_copy_settings(context->settings, clientSettings))
+	if (!pf_context_init_client_settings(context->settings, clientSettings))
 		goto error;
 
 	return pc;

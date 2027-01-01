@@ -44,6 +44,7 @@
 #include "pf_client.h"
 #include "pf_server.h"
 #include "pf_channel.h"
+#include "pf_context.h"
 #include <freerdp/server/proxy/proxy_context.h>
 #include "pf_update.h"
 #include "pf_input.h"
@@ -67,7 +68,7 @@ static BOOL proxy_server_reactivate(rdpContext* ps, const rdpContext* pc)
 	WINPR_ASSERT(ps);
 	WINPR_ASSERT(pc);
 
-	if (!pf_context_copy_settings(ps->settings, pc->settings))
+	if (!pf_context_apply_target_settings(ps->settings, pc->settings))
 		return FALSE;
 
 	/*

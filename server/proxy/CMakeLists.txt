@@ -25,6 +25,7 @@ set(MODULE_PREFIX "FREERDP_SERVER_PROXY")
 
 set(${MODULE_PREFIX}_SRCS
     pf_context.c
+    pf_context.h
     pf_channel.c
     pf_channel.h
     pf_client.c
