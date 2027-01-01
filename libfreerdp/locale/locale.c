@@ -26,6 +26,10 @@
 #include <CoreFoundation/CFLocale.h>
 #endif
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -671,6 +675,21 @@ static BOOL freerdp_get_system_language_and_country_codes(char* language, size_t
 		}
 
 		CFRelease(localeRef);
+		return TRUE;
+	}
+#endif
+#if defined(_WIN32)
+	{
+		WCHAR localeName[LOCALE_NAME_MAX_LENGTH] = { 0 };
+		if (GetUserDefaultLocaleName(localeName, LOCALE_NAME_MAX_LENGTH) == 0)
+			return FALSE;
+
+		if (!GetLocaleInfoEx(localeName, LOCALE_SISO639LANGNAME, language,
+		                     WINPR_ASSERTING_INT_CAST(int, languageLen)) ||
+		    !GetLocaleInfoEx(localeName, LOCALE_SISO3166CTRYNAME, country,
+		                     WINPR_ASSERTING_INT_CAST(int, countryLen)))
+			return FALSE;
+
 		return TRUE;
 	}
 #else
