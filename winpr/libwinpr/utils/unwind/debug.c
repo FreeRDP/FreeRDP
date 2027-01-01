@@ -32,7 +32,11 @@
 #include <winpr/wlog.h>
 #include "../log.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 #define TAG WINPR_TAG("utils.unwind")
 
@@ -191,10 +195,24 @@ char** winpr_unwind_backtrace_symbols(void* buffer, size_t* used)
 	{
 		char* msg = cnv.cp + ctx->pos * sizeof(char*) + x * UNWIND_MAX_LINE_SIZE;
 		const unwind_info_t* info = &ctx->info[x];
+		cnv.cpp[x] = msg;
+
+#if defined(_WIN32)
+		HMODULE module = nullptr;
+		char path[MAX_PATH] = WINPR_C_ARRAY_INIT;
+		DWORD length = 0;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+		                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                       info->pc.pv, &module))
+			length = GetModuleFileNameA(module, path, ARRAYSIZE(path));
+		if ((length > 0) && (length < ARRAYSIZE(path)))
+			(void)_snprintf(msg, UNWIND_MAX_LINE_SIZE, "address=%p module=%s [%p]", info->pc.pv,
+			                path, (void*)module);
+		else
+			(void)_snprintf(msg, UNWIND_MAX_LINE_SIZE, "address=%p, unresolvable", info->pc.pv);
+#else
 		Dl_info dlinfo = WINPR_C_ARRAY_INIT;
 		int rc = dladdr(info->pc.pv, &dlinfo);
-
-		cnv.cpp[x] = msg;
 
 		if (rc == 0)
 			(void)_snprintf(msg, UNWIND_MAX_LINE_SIZE, "address=%p, unresolvable", info->pc.pv);
@@ -202,6 +220,7 @@ char** winpr_unwind_backtrace_symbols(void* buffer, size_t* used)
 			(void)_snprintf(msg, UNWIND_MAX_LINE_SIZE,
 			                "address=%p dli_fname=%s [%p], dli_sname=%s [%p]", info->pc.pv,
 			                dlinfo.dli_fname, dlinfo.dli_fbase, dlinfo.dli_sname, dlinfo.dli_saddr);
+#endif
 	}
 
 	// NOLINTNEXTLINE(clang-analyzer-unix.Malloc): function is an allocator

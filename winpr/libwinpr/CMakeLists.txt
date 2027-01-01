@@ -122,7 +122,7 @@ macro(winpr_library_add_link_directory)
   set(WINPR_LINK_DIRS ${WINPR_LINK_DIRS} PARENT_SCOPE)
 endmacro()
 
-if(NOT OPENBSD)
+if(NOT OPENBSD AND NOT WIN32)
   set(CMAKE_REQUIRED_LIBRARIES rt)
 endif()
 
