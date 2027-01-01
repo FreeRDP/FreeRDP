@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include <winpr/crypto.h>
 #include <freerdp/config.h>
 #include <freerdp/locale/keyboard.h>
@@ -356,6 +357,92 @@ static BOOL test_codepages(void)
 	return TRUE;
 }
 
+static BOOL test_xkb_rule_names(void)
+{
+#if defined(WITH_XKBCOMMON)
+	struct
+	{
+		DWORD type;
+		DWORD subType;
+		DWORD id;
+		const char* layout;
+		const char* variant;
+		const char* options;
+		BOOL found;
+	} cases[] = { { 4, 0, KBD_GERMAN, "de", nullptr, nullptr, TRUE },
+		          { 4, 0, KBD_UNITED_STATES_DVORAK_PROGRAMMER, "us", "dvp",
+		            "compose:102,caps:shift,numpad:shift3,kpdl:semi,keypad:atm,lv3:ralt_alt",
+		            TRUE },
+		          { 4, 0, KBD_ALBANIAN, "al", nullptr, nullptr, TRUE },
+		          { 4, 0, KBD_BULGARIAN, "bg", nullptr, nullptr, TRUE },
+		          { 4, 0, KBD_MALTESE_48_KEY, "mt", "us", nullptr, TRUE },
+		          { 4, 0, KBD_PUNJABI, "in", "guru", nullptr, TRUE },
+		          /* Korean special case: type 8, LangID 0x412, subtype 6 -> kr106 */
+		          { 8, 6, KBD_KOREAN, "kr", "kr106", nullptr, TRUE },
+		          /* Korean special case: type 8, LangID 0x412, subtype 0 -> kr104 */
+		          { 8, 0, KBD_KOREAN, "kr", "kr104", nullptr, TRUE },
+		          /* Japanese layout used with a non Japanese keyboard falls back to us */
+		          { 4, 0, KBD_JAPANESE, "us", nullptr, nullptr, TRUE },
+		          { 7, 0, KBD_JAPANESE, "jp", nullptr, nullptr, TRUE },
+		          { 4, 0, 0xdeadbeef, nullptr, nullptr, nullptr, FALSE } };
+
+	rdpSettings* settings = freerdp_settings_new(0);
+	if (!settings)
+	{
+		(void)fprintf(stderr, "freerdp_settings_new failed\n");
+		return FALSE;
+	}
+
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		freerdp_settings_set_uint32(settings, FreeRDP_KeyboardType, cases[i].type);
+		freerdp_settings_set_uint32(settings, FreeRDP_KeyboardSubType, cases[i].subType);
+		freerdp_settings_set_uint32(settings, FreeRDP_KeyboardLayout, cases[i].id);
+
+		struct xkb_rule_names xkb;
+		const BOOL rc = freerdp_keyboard_get_xkbcommon_rule_names(settings, &xkb);
+
+		if (rc != cases[i].found)
+		{
+			(void)fprintf(stderr,
+			              "freerdp_keyboard_get_xkbcommon_rule_names(type %" PRIu32
+			              ", subtype %" PRIu32 ", layout 0x%" PRIx32 ") returned %" PRId32 "\n",
+			              cases[i].type, cases[i].subType, cases[i].id, rc);
+			goto fail;
+		}
+
+		if (strcmp(xkb.model, "pc105") != 0)
+		{
+			(void)fprintf(stderr, "unexpected model %s\n", xkb.model);
+			goto fail;
+		}
+
+		const char* const expected[] = { xkb.layout, xkb.variant, xkb.options };
+		const char* const actual[] = { cases[i].layout, cases[i].variant, cases[i].options };
+		for (size_t j = 0; j < ARRAYSIZE(expected); j++)
+		{
+			const char* const e = expected[j] ? expected[j] : "(nullptr)";
+			const char* const a = actual[j] ? actual[j] : "(nullptr)";
+			if (strcmp(e, a) != 0)
+			{
+				(void)fprintf(stderr,
+				              "layout 0x%" PRIx32 " field %" PRIuz ": got %s, expected %s\n",
+				              cases[i].id, j, a, e);
+				goto fail;
+			}
+		}
+	}
+
+	freerdp_settings_free(settings);
+	return TRUE;
+fail:
+	freerdp_settings_free(settings);
+	return FALSE;
+#else
+	return TRUE;
+#endif
+}
+
 static BOOL test_init(void)
 {
 #if !defined(WITHOUT_FREERDP_3x_DEPRECATED)
@@ -424,6 +511,8 @@ int TestLocaleKeyboard(int argc, char* argv[])
 		return -1;
 #endif
 	if (!test_codepages())
+		return -1;
+	if (!test_xkb_rule_names())
 		return -1;
 	if (!test_init())
 		return -1;

@@ -39,6 +39,18 @@ if(WITH_KEYBOARD_LAYOUT_FROM_FILE)
   install(FILES KeyboardLayoutMap.json DESTINATION ${FREERDP_RESOURCE_ROOT})
 endif()
 
+# the xkb rule names getter functions with libxkbcommon types are built when the
+# Wayland feature, which hard requires libxkbcommon, was detected
+if(WAYLAND_FOUND AND XKBCOMMON_INCLUDE_DIR)
+  set(WITH_XKBCOMMON ON CACHE BOOL "Use libxkbcommon types for XKB rule names (freerdp/locale)")
+  freerdp_include_directory_add(${XKBCOMMON_INCLUDE_DIR})
+else()
+  set(WITH_XKBCOMMON
+      OFF
+      CACHE BOOL "Use libxkbcommon types for XKB rule names (freerdp/locale)" FORCE
+  )
+endif()
+
 if(CMAKE_SYSTEM_NAME MATCHES Solaris)
   set(WITH_SUN true)
 endif()

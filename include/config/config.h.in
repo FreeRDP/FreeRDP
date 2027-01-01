@@ -67,6 +67,7 @@
 #cmakedefine WITH_GFX_AV2
 #cmakedefine WITH_GFX_AV2_I444
 #cmakedefine WITH_GFX_AZURE
+#cmakedefine WITH_XKBCOMMON
 #cmakedefine WITH_RDPEUDP
 /** If defined, the server supports UDP multitransport and freerdp/server/udp.h is installed.
  *  This requires WITH_RDPEUDP, which only signified client support before version 3.34.0.
