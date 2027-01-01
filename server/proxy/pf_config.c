@@ -45,8 +45,11 @@
 #include <freerdp/channels/tsmf.h>
 #include <freerdp/channels/video.h>
 #include <freerdp/channels/rdpecam.h>
+#include <freerdp/channels/rdpeci.h>
+#include <freerdp/channels/urbdrc.h>
 
 #include "pf_utils.h"
+#include "proxy_modules.h"
 
 #define TAG PROXY_TAG("config")
 
@@ -1512,8 +1515,7 @@ static BOOL config_plugin_server_channel_data(WINPR_ATTR_UNUSED proxyPlugin* plu
 }
 
 WINPR_ATTR_NODISCARD
-static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
-                                                 WINPR_ATTR_UNUSED proxyData* pdata, void* param)
+static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin, proxyData* pdata, void* param)
 {
 	BOOL accept = 0;
 	const proxyChannelDataEventInfo* channel = (const proxyChannelDataEventInfo*)(param);
@@ -1576,11 +1578,36 @@ static BOOL config_plugin_dynamic_channel_create(proxyPlugin* plugin,
 		else if (strncmp(RDPECAM_CONTROL_DVC_CHANNEL_NAME, channel->channel_name,
 		                 sizeof(RDPECAM_CONTROL_DVC_CHANNEL_NAME)) == 0)
 			accept = cfg->CameraRedirection;
+		else if (strncmp(DISP_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(DISP_DVC_CHANNEL_NAME)) == 0)
+			accept = cfg->DisplayControl;
+		else if (strncmp(RDPECI_DVC_CHANNEL_NAME, channel->channel_name,
+		                 sizeof(RDPECI_DVC_CHANNEL_NAME)) == 0)
+			accept = pf_config_core_input_allowed(cfg, pdata->module);
+		/* [MS-RDPEUSB] 2.1 Transport defines the channel name in uppercase letters */
+		else if (_stricmp(URBDRC_DVC_CHANNEL_NAME, channel->channel_name) == 0)
+			accept = cfg->DeviceRedirection;
+		/* [MS-RDPEPNP] 2.1 Transport, plug and play devices */
+		else if ((strcmp("PNPDR", channel->channel_name) == 0) ||
+		         (strcmp("FileRedirectorChannel", channel->channel_name) == 0))
+			accept = cfg->DeviceRedirection;
 	}
 
 	WLog_DBG(TAG, "%s [0x%04" PRIx16 "]: %s", channel->channel_name, channel->channel_id,
 	         boolstr(accept));
 	return accept;
+}
+
+BOOL pf_config_core_input_allowed(const proxyConfig* cfg, proxyModule* module)
+{
+	WINPR_ASSERT(cfg);
+	WINPR_ASSERT(module);
+
+	/* [MS-RDPECI] carries keyboard and mouse events the proxy does not look at.
+	 * Without this channel the input stays on the main channel, where it is filtered. */
+	if (!cfg->Keyboard || !cfg->Mouse)
+		return FALSE;
+	return !pf_modules_filter_input(module, config_plugin_name);
 }
 
 BOOL pf_config_static_channel_allowed(const proxyConfig* cfg, const char* name)
@@ -1610,8 +1637,6 @@ BOOL pf_config_static_channel_allowed(const proxyConfig* cfg, const char* name)
 			accept = cfg->AudioOutput;
 		else if (strncmp(RDPDR_SVC_CHANNEL_NAME, name, sizeof(RDPDR_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->DeviceRedirection;
-		else if (strncmp(DISP_DVC_CHANNEL_NAME, name, sizeof(DISP_DVC_CHANNEL_NAME)) == 0)
-			accept = cfg->DisplayControl;
 		else if (strncmp(RAIL_SVC_CHANNEL_NAME, name, sizeof(RAIL_SVC_CHANNEL_NAME)) == 0)
 			accept = cfg->RemoteApp;
 	}

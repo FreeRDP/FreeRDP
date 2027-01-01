@@ -478,6 +478,39 @@ BOOL pf_modules_is_plugin_loaded(proxyModule* module, const char* plugin_name)
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL pf_modules_input_ArrayList_ForEachFkt(void* data, size_t index, va_list ap)
+{
+	const proxyPlugin* plugin = (const proxyPlugin*)data;
+	const char* ignore = va_arg(ap, const char*);
+	BOOL* res = va_arg(ap, BOOL*);
+
+	WINPR_UNUSED(index);
+
+	WINPR_ASSERT(plugin);
+	WINPR_ASSERT(ignore);
+	WINPR_ASSERT(res);
+
+	if (strcmp(plugin->name, ignore) == 0)
+		return TRUE;
+
+	if (plugin->KeyboardEvent || plugin->UnicodeEvent || plugin->MouseEvent || plugin->MouseExEvent)
+		*res = TRUE;
+	return TRUE;
+}
+
+BOOL pf_modules_filter_input(proxyModule* module, const char* ignore)
+{
+	BOOL rc = FALSE;
+
+	WINPR_ASSERT(module);
+	WINPR_ASSERT(ignore);
+
+	if (!ArrayList_ForEach(module->plugins, pf_modules_input_ArrayList_ForEachFkt, ignore, &rc))
+		return TRUE;
+	return rc;
+}
+
+WINPR_ATTR_NODISCARD
 static BOOL pf_modules_print_ArrayList_ForEachFkt(void* data, size_t index, va_list ap)
 {
 	proxyPlugin* plugin = (proxyPlugin*)data;

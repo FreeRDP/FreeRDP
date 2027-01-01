@@ -91,6 +91,14 @@ extern "C"
 	                                                      const char* plugin_name);
 	WINPR_ATTR_NODISCARD BOOL pf_modules_list_loaded_plugins(proxyModule* module);
 
+	/**
+	 * @brief pf_modules_filter_input Check if a plugin registered a keyboard or mouse event filter
+	 * @param module The modules to check, must NOT be nullptr
+	 * @param ignore The name of a plugin that is not considered, must NOT be nullptr
+	 * @return TRUE if there is a plugin that expects to see all input events, FALSE otherwise
+	 */
+	WINPR_ATTR_NODISCARD BOOL pf_modules_filter_input(proxyModule* module, const char* ignore);
+
 	WINPR_ATTR_NODISCARD BOOL pf_modules_run_filter(proxyModule* module, PF_FILTER_TYPE type,
 	                                                proxyData* pdata, void* param);
 
