@@ -1006,10 +1006,13 @@ static BOOL arm_fill_gateway_parameters(rdpArm* arm, const char* message, size_t
 		return FALSE;
 	}
 
-	if (WLog_IsLevelActive(arm->log, WLOG_DEBUG))
+	/* The reply holds the TURN credentials (iceServersConfig): printed only with the packet
+	 * dumps, at TRACE. */
+	WLog_Print(arm->log, WLOG_DEBUG, "Got HTTP Response data, %" PRIuz " bytes", len);
+	if (WLog_IsLevelActive(arm->log, WLOG_TRACE))
 	{
 		char* str = WINPR_JSON_PrintUnformatted(json);
-		WLog_Print(arm->log, WLOG_DEBUG, "Got HTTP Response data: %s", str);
+		WLog_Print(arm->log, WLOG_TRACE, "Got HTTP Response data: %s", str);
 		free(str);
 	}
 
@@ -1087,6 +1090,25 @@ static BOOL arm_fill_gateway_parameters(rdpArm* arm, const char* message, size_t
 			else if (!rdp_set_target_certificate(settings, redirectedServerCert))
 				goto fail;
 		}
+	}
+
+	{
+		/* TURN servers for UDP over ICE (see conctrl.c). Never logged, they hold credentials. */
+		WINPR_JSON* iceConfig = WINPR_JSON_GetObjectItemCaseSensitive(json, "iceServersConfig");
+		char* printed = nullptr;
+		const char* config = nullptr;
+		if (WINPR_JSON_IsString(iceConfig))
+			config = WINPR_JSON_GetStringValue(iceConfig);
+		else if (WINPR_JSON_IsObject(iceConfig))
+			config = printed = WINPR_JSON_PrintUnformatted(iceConfig);
+		const BOOL rc = conctrl_set_ice_servers(arm->context->rdp->conctrl, config);
+		if (printed)
+		{
+			memset(printed, 0, strlen(printed));
+			free(printed);
+		}
+		if (!rc)
+			goto fail;
 	}
 
 	if (freerdp_settings_get_bool(settings, FreeRDP_AadSecurity))

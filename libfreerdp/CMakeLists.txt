@@ -170,6 +170,10 @@ if(WITH_OPUS)
   freerdp_pc_add_requires_private("opus")
 endif()
 
+if(WITH_LIBJUICE)
+  include(FetchContentLibJuice)
+endif()
+
 if(WITH_SWSCALE)
   if(WITH_SWSCALE_LOADING)
     # Runtime loading - no need to find or link FFmpeg at build time

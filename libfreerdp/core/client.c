@@ -30,6 +30,7 @@
 
 #include "rdp.h"
 #include "client.h"
+#include "conctrl.h"
 
 #define TAG FREERDP_TAG("core.client")
 
@@ -411,14 +412,58 @@ void freerdp_channels_register_instance(WINPR_ATTR_UNUSED rdpChannels* channels,
  * go through and inform all the libraries that we are initialized
  * called only from main thread
  */
+/* The core's "conctrl" channel, see conctrl.c: registered after the add-ins' channels like one
+ * of theirs, but without a handler, so it is in the channel list and a dynamic channel can carry
+ * it. */
+static void freerdp_channels_add_conctrl(rdpChannels* channels, rdpSettings* settings)
+{
+	if (freerdp_channels_find_channel_open_data_by_name(channels, CONCTRL_CHANNEL_NAME))
+		return;
+
+	const UINT32 max = freerdp_settings_get_uint32(settings, FreeRDP_ChannelDefArraySize);
+	CHANNEL_DEF* channel = nullptr;
+	if ((channels->openDataCount < CHANNEL_MAX_COUNT) && (settings->ChannelCount < max) &&
+	    (settings->ChannelCount < CHANNEL_MAX_COUNT))
+		channel = freerdp_settings_get_pointer_array_writable(settings, FreeRDP_ChannelDefArray,
+		                                                      settings->ChannelCount);
+	if (!channel)
+	{
+		WLog_WARN(TAG, "%" PRIu32 " static channels, no room for \"%s\"", settings->ChannelCount,
+		          CONCTRL_CHANNEL_NAME);
+		return;
+	}
+
+	CHANNEL_OPEN_DATA* pChannelOpenData = &channels->openDataList[channels->openDataCount];
+	const StaticClientChannelStat stats = WINPR_C_ARRAY_INIT;
+	pChannelOpenData->stats = stats;
+	pChannelOpenData->stats.channelId =
+	    WINPR_ASSERTING_INT_CAST(uint32_t, InterlockedIncrement(&g_OpenHandleSeq));
+	(void)_snprintf(pChannelOpenData->stats.channelName,
+	                sizeof(pChannelOpenData->stats.channelName), "%s", CONCTRL_CHANNEL_NAME);
+	pChannelOpenData->options = CONCTRL_CHANNEL_OPTIONS;
+	pChannelOpenData->flags = 1; /* init */
+	pChannelOpenData->pInterface = nullptr;
+	pChannelOpenData->channels = channels;
+	pChannelOpenData->lpUserParam = nullptr;
+	pChannelOpenData->pChannelOpenEventProc = nullptr;
+	pChannelOpenData->pChannelOpenEventProcEx = nullptr;
+	channels->openDataCount++;
+
+	(void)_snprintf(channel->name, sizeof(channel->name), "%s", CONCTRL_CHANNEL_NAME);
+	channel->options = CONCTRL_CHANNEL_OPTIONS;
+	settings->ChannelCount++;
+}
+
 UINT freerdp_channels_pre_connect(rdpChannels* channels, freerdp* instance)
 {
 	UINT error = CHANNEL_RC_OK;
 
 	WINPR_ASSERT(channels);
 	WINPR_ASSERT(instance);
+	WINPR_ASSERT(instance->context);
 
 	MessageQueue_Clear(channels->queue);
+	freerdp_channels_add_conctrl(channels, instance->context->settings);
 
 	for (int index = 0; index < channels->clientDataCount; index++)
 	{
