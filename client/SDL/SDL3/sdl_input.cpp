@@ -597,11 +597,14 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 	 * '<text> <down> <up>'
 	 *
 	 * handle the first two here, the last one in text input handler
+	 *
+	 * Without unicode input the text can not be sent, so the key must not be dropped for it.
 	 */
 
 	if (ev.type == SDL_EVENT_KEY_DOWN)
-		_isTextEvent = SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_TEXT_INPUT,
-		                              SDL_EVENT_TEXT_INPUT) > 0;
+		_isTextEvent = freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_UnicodeInput) &&
+		               (SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_TEXT_INPUT,
+		                               SDL_EVENT_TEXT_INPUT) > 0);
 	else if (ev.type == SDL_EVENT_KEY_UP)
 		_isTextEvent = false;
 
@@ -724,6 +727,10 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 
 bool sdlInput::handleEvent(const SDL_TextInputEvent& ev)
 {
+	// Unicode input is off or not supported by the server: the key events carry the input
+	if (!freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_UnicodeInput))
+		return true;
+
 	// Support '<text> <down> <up>' sequences as well
 	if (!_isTextEvent)
 		_isTextEvent =
