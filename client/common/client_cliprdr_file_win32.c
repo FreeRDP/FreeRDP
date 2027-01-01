@@ -1173,12 +1173,6 @@ static BOOL mime_is_textual(const char* mime)
 	return mime && (strncmp(mime, "text/", 5) == 0) && !mime_is_uri_list(mime);
 }
 
-static BOOL ensure_ole(void)
-{
-	const HRESULT rc = OleInitialize(nullptr);
-	return SUCCEEDED(rc);
-}
-
 BOOL cliprdr_file_win32_offer(CliprdrFileWin32Transfer* transfer, UINT32 generation,
                               const void* data, size_t size, const char** mime_types,
                               size_t mime_count, cliprdr_file_context_data_fkt data_fkt,
@@ -1197,19 +1191,29 @@ BOOL cliprdr_file_win32_offer(CliprdrFileWin32Transfer* transfer, UINT32 generat
 		}
 	}
 
-	if (!ensure_ole())
+	const HRESULT init = OleInitialize(nullptr);
+	if (FAILED(init))
 		return FALSE;
 
 	Win32DataObject* object = Win32DataObject_New(transfer, generation, data, size, text);
 	if (!object)
+	{
+		OleUninitialize();
 		return FALSE;
+	}
 
 	IDataObject* iobject = (IDataObject*)object;
 	if (OleSetClipboard(iobject) != S_OK)
 	{
 		IDataObject_Release(iobject);
+		OleUninitialize();
 		return FALSE;
 	}
+
+	/* Delayed rendering needs OLE on the clipboard thread. Keep the first initialization
+	 * alive, but balance the extra reference when OLE was already initialized. */
+	if (init == S_FALSE)
+		OleUninitialize();
 
 	IDataObject* old = nullptr;
 	clipboard_lock();
