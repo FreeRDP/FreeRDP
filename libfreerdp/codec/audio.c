@@ -256,8 +256,9 @@ BOOL audio_format_is_valid(const AUDIO_FORMAT* format)
 		return FALSE;
 	if (format->wBitsPerSample == 0)
 	{
-		/* only allow WAVE_FORMAT_GSM610 which is variable-length and has 0 wBitsPerSample */
-		if (format->wFormatTag != WAVE_FORMAT_GSM610)
+		/* only allow compressed formats that are specified with 0 wBitsPerSample */
+		if ((format->wFormatTag != WAVE_FORMAT_GSM610) &&
+		    (format->wFormatTag != WAVE_FORMAT_MPEGLAYER3))
 			return FALSE;
 	}
 	if (format->wBitsPerSample > 1024)

@@ -1,6 +1,7 @@
 #include <stdio.h>
 
 #include <winpr/crt.h>
+#include <winpr/stream.h>
 
 #include <freerdp/codec/audio.h>
 
@@ -56,9 +57,50 @@ static BOOL test_format_compatible(void)
 	return rc;
 }
 
+/* A server format list is dropped as a whole if one entry can not be read, so formats that are
+ * specified with 0 wBitsPerSample must pass. */
+static BOOL test_format_read_zero_bits(void)
+{
+	/* MPEGLAYER3WAVEFORMAT as announced by xrdp */
+	const BYTE mp3[] = { 0x55, 0x00, 0x02, 0x00, 0x44, 0xac, 0x00, 0x00, 0x10, 0xb1,
+		                 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x01, 0x00,
+		                 0x02, 0x00, 0x00, 0x00, 0xb6, 0x00, 0x01, 0x00, 0x71, 0x05 };
+	const BYTE pcm[] = { 0x01, 0x00, 0x02, 0x00, 0x44, 0xac, 0x00, 0x00, 0x10,
+		                 0xb1, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+	BOOL rc = TRUE;
+	const struct
+	{
+		const char* what;
+		const BYTE* data;
+		size_t size;
+		BOOL expected;
+	} cases[] = {
+		{ "MP3 with 0 bits", mp3, sizeof(mp3), TRUE },
+		{ "PCM with 0 bits", pcm, sizeof(pcm), FALSE },
+	};
+	for (size_t i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		wStream sbuffer = WINPR_C_ARRAY_INIT;
+		wStream* s = Stream_StaticConstInit(&sbuffer, cases[i].data, cases[i].size);
+		AUDIO_FORMAT format = WINPR_C_ARRAY_INIT;
+		const BOOL got = audio_format_read(s, &format);
+		audio_format_free(&format);
+		if (got != cases[i].expected)
+		{
+			(void)fprintf(stderr, "[%s] %s: got %d, expected %d\n", __func__, cases[i].what, got,
+			              cases[i].expected);
+			rc = FALSE;
+		}
+	}
+	return rc;
+}
+
 int TestFreeRDPCodecAudio(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	if (!test_format_compatible())
+		return -1;
+	if (!test_format_read_zero_bits())
 		return -1;
 	return 0;
 }
