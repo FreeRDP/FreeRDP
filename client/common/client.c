@@ -1461,7 +1461,7 @@ SSIZE_T client_common_retry_dialog(freerdp* instance, const char* what, size_t c
 
 	const size_t max = freerdp_settings_get_uint32(settings, FreeRDP_AutoReconnectMaxRetries);
 	const size_t delay = freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout);
-	if (current >= max)
+	if ((max > 0) && (current >= max)) /* 0: unlimited */
 	{
 		WLog_ERR(TAG,
 		         "[%s] retries exceeded. Your VM failed to start. Try again later or contact your "
@@ -1470,8 +1470,13 @@ SSIZE_T client_common_retry_dialog(freerdp* instance, const char* what, size_t c
 		return -1;
 	}
 
-	WLog_INFO(TAG, "[%s] retry %" PRIuz "/%" PRIuz ", delaying %" PRIuz "ms before next attempt",
-	          what, current + 1, max, delay);
+	if (max > 0)
+		WLog_INFO(TAG,
+		          "[%s] retry %" PRIuz "/%" PRIuz ", delaying %" PRIuz "ms before next attempt",
+		          what, current + 1, max, delay);
+	else
+		WLog_INFO(TAG, "[%s] retry %" PRIuz ", delaying %" PRIuz "ms before next attempt", what,
+		          current + 1, delay);
 	return WINPR_ASSERTING_INT_CAST(SSIZE_T, delay);
 }
 
