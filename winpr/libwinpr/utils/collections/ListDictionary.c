@@ -40,6 +40,7 @@ struct s_wListDictionary
 
 	wListDictionaryItem* head;
 	wListDictionaryItem* tail;
+	size_t count;
 	wObject objectKey;
 	wObject objectValue;
 };
@@ -73,23 +74,12 @@ WINPR_API WINPR_ATTR_NODISCARD wObject* ListDictionary_ValueObject(wListDictiona
 
 size_t ListDictionary_Count(wListDictionary* listDictionary)
 {
-	size_t count = 0;
-
 	WINPR_ASSERT(listDictionary);
 
 	if (listDictionary->synchronized)
 		ListDictionary_Lock(listDictionary);
 
-	if (listDictionary->head)
-	{
-		wListDictionaryItem* item = listDictionary->head;
-
-		while (item)
-		{
-			count++;
-			item = item->next;
-		}
-	}
+	const size_t count = listDictionary->count;
 
 	if (listDictionary->synchronized)
 		ListDictionary_Unlock(listDictionary);
@@ -138,19 +128,7 @@ size_t ListDictionary_GetKeys(wListDictionary* listDictionary, ULONG_PTR** ppKey
 	if (listDictionary->synchronized)
 		ListDictionary_Lock(listDictionary);
 
-	size_t count = 0;
-
-	if (listDictionary->head)
-	{
-		wListDictionaryItem* item = listDictionary->head;
-
-		while (item)
-		{
-			count++;
-			item = item->next;
-		}
-	}
-
+	const size_t count = listDictionary->count;
 	if (count > 0)
 	{
 		pKeys = (ULONG_PTR*)calloc(count, sizeof(ULONG_PTR));
@@ -261,6 +239,7 @@ BOOL ListDictionary_Add(wListDictionary* listDictionary, const void* key, const 
 	else
 		listDictionary->head = item;
 	listDictionary->tail = item;
+	listDictionary->count++;
 
 	ret = TRUE;
 out_error:
@@ -299,6 +278,7 @@ void ListDictionary_Clear(wListDictionary* listDictionary)
 
 		listDictionary->head = nullptr;
 		listDictionary->tail = nullptr;
+		listDictionary->count = 0;
 	}
 
 	if (listDictionary->synchronized)
@@ -367,6 +347,7 @@ static void* ListDictionary_RemoveOrTake(wListDictionary* listDictionary, const 
 				prevItem->next = item->next;
 			if (item == listDictionary->tail)
 				listDictionary->tail = prevItem;
+			listDictionary->count--;
 
 			if (take)
 			{
@@ -417,6 +398,7 @@ static void* ListDictionary_Remove_Or_Take_Head(wListDictionary* listDictionary,
 		listDictionary->head = listDictionary->head->next;
 		if (!listDictionary->head)
 			listDictionary->tail = nullptr;
+		listDictionary->count--;
 		if (take)
 		{
 			value = item->value;
