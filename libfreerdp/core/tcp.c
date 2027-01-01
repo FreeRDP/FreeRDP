@@ -805,6 +805,13 @@ static int freerdp_uds_connect(const char* path)
 	int status = 0;
 	int sockfd = 0;
 	struct sockaddr_un addr = WINPR_C_ARRAY_INIT;
+
+	if (strnlen(path, sizeof(addr.sun_path)) >= sizeof(addr.sun_path))
+	{
+		WLog_ERR(TAG, "socket path too long: %s", path);
+		return -1;
+	}
+
 	sockfd = socket(AF_UNIX, SOCK_STREAM, 0);
 
 	if (sockfd == -1)

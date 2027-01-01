@@ -100,6 +100,14 @@ static int connect_to_sshagent(const char* udspath)
 {
 	WINPR_ASSERT(udspath);
 
+	struct sockaddr_un addr = WINPR_C_ARRAY_INIT;
+
+	if (strnlen(udspath, sizeof(addr.sun_path)) >= sizeof(addr.sun_path))
+	{
+		WLog_ERR(TAG, "ssh-agent socket path too long: %s", udspath);
+		return -1;
+	}
+
 	int agent_fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
 	if (agent_fd == -1)
@@ -107,8 +115,6 @@ static int connect_to_sshagent(const char* udspath)
 		WLog_ERR(TAG, "Can't open Unix domain socket!");
 		return -1;
 	}
-
-	struct sockaddr_un addr = WINPR_C_ARRAY_INIT;
 
 	addr.sun_family = AF_UNIX;
 
