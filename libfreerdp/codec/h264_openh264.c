@@ -262,6 +262,7 @@ static int openh264_compress(H264_CONTEXT* WINPR_RESTRICT h264,
 	if (!sys->pEncoder)
 		return -1;
 
+	h264->compressDropped = FALSE;
 	openh264_measure_frame_rate(sys);
 
 	if (!pYUVData[0] || !pYUVData[1] || !pYUVData[2])
@@ -449,6 +450,23 @@ static int openh264_compress(H264_CONTEXT* WINPR_RESTRICT h264,
 		}
 	}
 
+	/* AVC444 can not leave out one picture of a pair */
+	bool frameSkip = (h264->RateControlMode == H264_RATECONTROL_VBR) && !h264->compressDropDisabled;
+	if (sys->EncParamExt.bEnableFrameSkip != frameSkip)
+	{
+		WINPR_ASSERT((*sys->pEncoder)->SetOption);
+		status =
+		    (*sys->pEncoder)->SetOption(sys->pEncoder, ENCODER_OPTION_RC_FRAME_SKIP, &frameSkip);
+
+		if (status != cmResultSuccess)
+		{
+			WLog_Print(h264->log, WLOG_ERROR, "Failed to set encoder frame skip (status=%d)",
+			           status);
+			return status > 0 ? -status : status;
+		}
+		sys->EncParamExt.bEnableFrameSkip = frameSkip;
+	}
+
 	/* the encoder takes the I420 planes of h264.c as they are */
 	pic.iPicWidth = (int)h264->width;
 	pic.iPicHeight = (int)h264->height;
@@ -479,6 +497,13 @@ static int openh264_compress(H264_CONTEXT* WINPR_RESTRICT h264,
 			const int val = info.sLayerInfo[i].pNalLengthInByte[j];
 			*pDstSize += WINPR_ASSERTING_INT_CAST(uint32_t, val);
 		}
+	}
+
+	/* the rate control skipped the frame: there is nothing to send */
+	if (*pDstSize == 0)
+	{
+		h264->compressDropped = TRUE;
+		return 0;
 	}
 
 	return 1;
