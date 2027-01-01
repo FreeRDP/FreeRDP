@@ -29,8 +29,9 @@ import com.freerdp.freerdpcore.utils.KeyboardMapper;
 import com.freerdp.freerdpcore.utils.Mouse;
 
 public class SessionInputManager
-    implements SessionView.SessionViewListener, TouchPointerView.TouchPointerListener,
-               KeyboardMapper.KeyProcessingListener, ExtendedKeyboardView.Listener
+    implements SessionView.SessionViewListener, SessionView.NativeTouchListener,
+               TouchPointerView.TouchPointerListener, KeyboardMapper.KeyProcessingListener,
+               ExtendedKeyboardView.Listener
 {
 	private static final String TAG = "FreeRDP.SessionInputManager";
 
@@ -77,6 +78,7 @@ public class SessionInputManager
 		this.keyboardMapper.init(context);
 
 		keyboard.setListener(this);
+		sessionView.setNativeTouchListener(this);
 	}
 
 	// Binds this manager to a live FreeRDP session. Until called, all input events are dropped.
@@ -86,6 +88,7 @@ public class SessionInputManager
 		this.bitmap = surface;
 		this.lastMoveSentTime = 0;
 		keyboardMapper.reset(this);
+		updateNativeTouchMode();
 	}
 
 	// Called when the session bitmap is created or replaced (OnSettingsChanged / OnGraphicsResize).
@@ -197,10 +200,14 @@ public class SessionInputManager
 		scrollView.requestApplyInsets();
 	}
 
-	// Cancels any pending delayed-move events; called on connection failure / disconnect.
+	// Cancels any pending delayed events and detaches the native instance; called on
+	// connection failure / disconnect / destroy.
 	public void cancelPendingEvents()
 	{
 		handler.removeMessages(MSG_SEND_MOVE_EVENT);
+		handler.removeMessages(MSG_SCROLLING_REQUESTED);
+		this.instance = 0;
+		sessionView.setNativeTouchEnabled(false);
 	}
 
 	// Forwards a physical-mouse scroll event (e.g. external mouse wheel) into the session.
@@ -274,6 +281,35 @@ public class SessionInputManager
 
 	// ****************************************************************************
 	// Private helpers
+
+	// Enables native (MS-RDPEI) touch forwarding when the user asked for it AND the remote
+	// negotiated the RDPEI channel. Otherwise the established mouse-gesture handling is kept,
+	// so turning the preference on never degrades input on remotes without touch support.
+	public void onRdpeiChannelChanged(boolean available)
+	{
+		final boolean wanted =
+		    (instance != 0) && ApplicationSettingsActivity.getNativeTouch(context);
+		applyNativeTouchMode(wanted, available);
+	}
+
+	private void updateNativeTouchMode()
+	{
+		final boolean wanted =
+		    (instance != 0) && ApplicationSettingsActivity.getNativeTouch(context);
+		final boolean supported = wanted && LibFreeRDP.isNativeTouchSupported(instance);
+		applyNativeTouchMode(wanted, supported);
+	}
+
+	private void applyNativeTouchMode(boolean wanted, boolean supported)
+	{
+		final boolean enabled = wanted && supported;
+		final boolean changed = (enabled != sessionView.isNativeTouchEnabled());
+
+		sessionView.setNativeTouchEnabled(enabled);
+		if (changed)
+			Log.i(TAG, "native touch: requested=" + wanted + ", remote supports RDPEI=" +
+			               supported + " -> " + (enabled ? "enabled" : "disabled"));
+	}
 
 	private void sendDelayedMoveEvent(int x, int y)
 	{
@@ -382,6 +418,28 @@ public class SessionInputManager
 		if (instance == 0)
 			return;
 		LibFreeRDP.sendCursorEvent(instance, 0, 0, Mouse.getHScrollEvent(context, right));
+	}
+
+	// ****************************************************************************
+	// SessionView.NativeTouchListener
+
+	@Override public void onNativeTouch(int flags, int contactId, float pressure, int x, int y)
+	{
+		if (instance == 0)
+			return;
+
+		// Pressure is optional in MS-RDPEI: only flag it when the device reports one.
+		int touchFlags = flags;
+		int scaledPressure = 0;
+		if (pressure > 0.0f)
+		{
+			touchFlags |= LibFreeRDP.TOUCH_FLAG_HAS_PRESSURE;
+			scaledPressure = (int)(pressure * 1024.0f);
+			if (scaledPressure > 1024)
+				scaledPressure = 1024;
+		}
+
+		LibFreeRDP.sendTouchEvent(instance, touchFlags, contactId, scaledPressure, x, y);
 	}
 
 	// ****************************************************************************

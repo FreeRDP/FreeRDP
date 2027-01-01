@@ -375,8 +375,10 @@ public class SessionActivity extends AppCompatActivity
 		super.onDestroy();
 		Log.v(TAG, "Session.onDestroy");
 
-		// Cancel running disconnect timers.
+		// Cancel running disconnect timers and pending input events.
 		GlobalApp.cancelDisconnectTimer();
+		if (inputManager != null)
+			inputManager.cancelPendingEvents();
 
 		// Disconnect only this activity's session.
 		if (session != null)
@@ -916,6 +918,14 @@ public class SessionActivity extends AppCompatActivity
 	@Override public void OnPointerSetDefault()
 	{
 		sessionView.setDefaultCursor();
+	}
+
+	@Override public void OnRdpeiChannelChanged(boolean available)
+	{
+		uiHandler.post(() -> {
+			if (inputManager != null)
+				inputManager.onRdpeiChannelChanged(available);
+		});
 	}
 
 	@Override public void OnRailWindowUpdate(long windowId, int width, int height, int[] pixels)

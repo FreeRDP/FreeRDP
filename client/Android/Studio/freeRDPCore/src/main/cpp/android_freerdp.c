@@ -105,6 +105,14 @@ static void android_OnChannelConnectedEventHandler(void* context,
 		if (gfx)
 			gfx->UpdateWindowFromSurface = android_UpdateWindowFromSurface;
 	}
+	else if (strcmp(e->name, RDPEI_DVC_CHANNEL_NAME) == 0)
+	{
+		freerdp_client_OnChannelConnectedEventHandler(context, e);
+		const BOOL available = (afc->common.rdpei != nullptr);
+		InterlockedExchange(&afc->rdpei_ready, available ? 1 : 0);
+		freerdp_callback("OnRdpeiChannelChanged", "(JZ)V", (jlong)afc->common.context.instance,
+		                 available ? JNI_TRUE : JNI_FALSE);
+	}
 	else
 		freerdp_client_OnChannelConnectedEventHandler(context, e);
 }
@@ -135,6 +143,13 @@ static void android_OnChannelDisconnectedEventHandler(void* context,
 	else if (strcmp(e->name, RAIL_SVC_CHANNEL_NAME) == 0)
 	{
 		android_rail_uninit(afc, (RailClientContext*)e->pInterface);
+	}
+	else if (strcmp(e->name, RDPEI_DVC_CHANNEL_NAME) == 0)
+	{
+		InterlockedExchange(&afc->rdpei_ready, 0);
+		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
+		freerdp_callback("OnRdpeiChannelChanged", "(JZ)V", (jlong)afc->common.context.instance,
+		                 JNI_FALSE);
 	}
 	else
 		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
@@ -1228,6 +1243,49 @@ Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1cursor_1event(
 
 	WLog_DBG(TAG, "send_cursor_event: (%d, %d), %d", x, y, flags);
 	return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1send_1touch_1event(
+    JNIEnv* env, jclass cls, jlong instance, jint flags, jint contactId, jint pressure, jint x,
+    jint y)
+{
+	WINPR_UNUSED(env);
+	WINPR_UNUSED(cls);
+	ANDROID_EVENT* event;
+	freerdp* inst = (freerdp*)instance;
+	event = (ANDROID_EVENT*)android_event_touch_new((UINT32)flags, (INT32)contactId,
+	                                                (UINT32)pressure, (INT32)x, (INT32)y);
+
+	if (!event)
+		return JNI_FALSE;
+
+	if (!android_push_event(inst, event))
+	{
+		android_event_free(event);
+		return JNI_FALSE;
+	}
+
+	WLog_DBG(TAG, "send_touch_event: flags=%d id=%d (%d, %d) pressure=%d", flags, contactId, x, y,
+	         pressure);
+	return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_freerdp_freerdpcore_services_LibFreeRDP_freerdp_1is_1native_1touch_1supported(
+    JNIEnv* env, jclass cls, jlong instance)
+{
+	WINPR_UNUSED(env);
+	WINPR_UNUSED(cls);
+	freerdp* inst = (freerdp*)instance;
+
+	if (!inst || !inst->context)
+		return JNI_FALSE;
+
+	androidContext* afc = (androidContext*)inst->context;
+	/* The RDPEI ready flag is updated atomically from the channel connect/disconnect
+	 * callbacks so the UI thread can query it without racing against the RDP/DVC thread. */
+	return (InterlockedCompareExchange(&afc->rdpei_ready, 0, 0) != 0) ? JNI_TRUE : JNI_FALSE;
 }
 
 static jboolean android_push_clipboard_event(freerdp* inst, const void* data, size_t data_length,
