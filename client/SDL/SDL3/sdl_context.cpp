@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <cfloat>
+#include <string_view>
 
 #include "sdl_context.hpp"
 #include "sdl_config.hpp"
@@ -46,6 +47,7 @@
 
 static constexpr auto sdl_allow_screensaver = "sdl-allow-screensaver";
 static constexpr auto sdl_connection_dialog = "sdl-connection-dialog";
+static constexpr auto sdl_connection_manager = "sdl-connection-manager";
 static constexpr auto sdl_info = "sdl-info";
 
 SdlContext::SdlContext(rdpContext* context)
@@ -79,6 +81,10 @@ SdlContext::SdlContext(rdpContext* context)
 	                  "Allow local screensaver to activate (default: on for RemoteApp)" });
 	_args.push_back({ sdl_connection_dialog, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueTrue,
 	                  nullptr, -1, nullptr, "the connection dialog with progress and errors" });
+	_args.push_back({ sdl_connection_manager, COMMAND_LINE_VALUE_FLAG, nullptr, nullptr, nullptr,
+	                  -1, nullptr,
+	                  "Show the connection manager with the saved connections instead of "
+	                  "connecting" });
 	_args.push_back({ sdl_info, COMMAND_LINE_VALUE_BOOL, nullptr, BoolValueFalse, nullptr, -1,
 	                  nullptr,
 	                  "the stats and info overlay from the start (its hotkey SDL_Info, default "
@@ -2077,6 +2083,38 @@ int SdlContext::argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom
 		}
 	}
 	return 0;
+}
+
+bool SdlContext::wantsConnectionManager(int argc, char* argv[])
+{
+	auto prefs = SdlPref::instance();
+	const auto configured = prefs->get_bool("SDL_ConnectionManager", false);
+	if (argc <= 1)
+		return configured;
+
+	/* The syntax of a command line is detected from the arguments all clients have. That
+	 * fails for this one on its own, so it is looked for before the command line is parsed:
+	 * the list of arguments has it for the help and to have it accepted next to others. */
+	const std::string_view name = sdl_connection_manager;
+	bool asked = false;
+	for (int x = 1; x < argc; x++)
+	{
+		const std::string_view arg = argv[x];
+		if (arg.empty() || ((arg.front() != '/') && (arg.front() != '+')))
+			continue;
+		if (arg.substr(1) == name)
+			asked = true;
+	}
+	if (!asked)
+		return false;
+	if (prefs->is_commandline_override_allowed())
+		return true;
+
+	if (!configured)
+		SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+		            "/%s is ignored: allowCommandlineToOverride is disabled",
+		            sdl_connection_manager);
+	return configured;
 }
 
 void SdlContext::applyMonitorScaleOverride(rdpMonitor& monitor) const

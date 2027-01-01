@@ -1,225 +1,206 @@
-#include <cassert>
-#include <optional>
-#include <winpr/cast.h>
-#include "sdl_select_list.hpp"
-#include "../sdl_utils.hpp"
+/**
+ * FreeRDP: A Remote Desktop Protocol Implementation
+ * SDL Client helper dialogs
+ *
+ * Copyright 2025 Armin Novak <armin.novak@thincast.com>
+ * Copyright 2025 Thincast Technologies GmbH
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
-static const Uint32 vpadding = 5;
+#include <algorithm>
+
+#include "sdl_select_list.hpp"
+#include "sdl_ui_dialog.hpp"
+
+using sdl::ui::ButtonStyle;
+using sdl::ui::DialogButton;
+using sdl::ui::dialogButtonHeight;
+using sdl::ui::dialogButtons;
+using sdl::ui::dialogHeader;
+using sdl::ui::dialogHeaderHeight;
+using sdl::ui::Icon;
+using sdl::ui::Id;
+using sdl::ui::makeId;
+using sdl::ui::maxDialogHeight;
+using sdl::ui::runModal;
+using sdl::ui::TextStyle;
+using sdl::ui::Tone;
+using sdl::ui::Ui;
+using sdl::ui::Window;
+namespace metrics = sdl::ui::metrics;
+
+namespace
+{
+	constexpr float dialogWidth = 520.0f;
+	constexpr float entryPadding = 12.0f;
+	constexpr float entryGap = 8.0f;
+	constexpr float entryIcon = 20.0f;
+	constexpr float headerGap = 20.0f;
+	constexpr float buttonGap = 20.0f;
+} // namespace
+
+static std::string trimmed(const std::string& line)
+{
+	const auto from = line.find_first_not_of(" \t\r");
+	if (from == std::string::npos)
+		return {};
+	const auto to = line.find_last_not_of(" \t\r");
+	return line.substr(from, to - from + 1);
+}
 
 SdlSelectList::SdlSelectList(const std::string& title, const std::vector<std::string>& labels)
+    : _title(title)
 {
-	const size_t widget_height = 50;
-	const size_t widget_width = 600;
-
-	const size_t total_height = labels.size() * (widget_height + vpadding) + vpadding;
-	const size_t height = total_height + widget_height;
-	if (reset(title, widget_width, height))
+	for (const auto& label : labels)
 	{
-		SDL_FRect rect = { 0, 0, widget_width, widget_height };
-		for (auto& label : labels)
+		Entry entry;
+		size_t start = 0;
+		bool first = true;
+		while (start <= label.size())
 		{
-			_list.emplace_back(_renderer, label, rect);
-			rect.y += widget_height + vpadding;
+			const auto end = label.find('\n', start);
+			auto line =
+			    trimmed(label.substr(start, (end == std::string::npos) ? end : end - start));
+			if (first)
+				entry.name = line;
+			else if (!line.empty())
+				entry.details.push_back(line);
+			first = false;
+			if (end == std::string::npos)
+				break;
+			start = end + 1;
 		}
-
-		const std::vector<int> buttonids = { INPUT_BUTTON_ACCEPT, INPUT_BUTTON_CANCEL };
-		const std::vector<std::string> buttonlabels = { "accept", "cancel" };
-		std::ignore = _buttons.populate(
-		    _renderer, buttonlabels, buttonids, widget_width, static_cast<Sint32>(total_height),
-		    static_cast<Sint32>(widget_width / 2), static_cast<Sint32>(widget_height));
-		_buttons.set_highlight(0);
+		_entries.push_back(entry);
 	}
+
+	_window = std::make_unique<Window>(title, dialogWidth, 360.0f);
 }
 
 SdlSelectList::~SdlSelectList() = default;
 
-int SdlSelectList::run()
+float SdlSelectList::entryHeight(Ui& ui, const Entry& entry) const
 {
-	int res = -2;
-	ssize_t CurrentActiveTextInput = 0;
-	bool running = true;
-	std::optional<SDL_Event> forward;
+	auto& p = ui.painter();
+	return 2.0f * entryPadding + p.lineHeight(TextStyle::BodyStrong) +
+	       static_cast<float>(entry.details.size()) * p.lineHeight(TextStyle::Caption);
+}
 
-	if (!_window || !_renderer)
-		return -2;
-	try
+float SdlSelectList::listHeight(Ui& ui) const
+{
+	float h = 0.0f;
+	for (const auto& entry : _entries)
+		h += entryHeight(ui, entry) + entryGap;
+	return std::max(h - entryGap, 0.0f);
+}
+
+std::optional<int> SdlSelectList::draw(Ui& ui)
+{
+	auto& p = ui.painter();
+	const auto& t = ui.theme();
+	const float x = metrics::padding;
+	const float width = ui.width() - 2.0f * metrics::padding;
+	const auto count = static_cast<ssize_t>(_entries.size());
+	const Id rows = makeId("select-row");
+	std::optional<int> result;
+
+	if (count > 0)
 	{
-		while (running)
+		if (ui.takeKey(SDLK_UP))
+			_current = (_current <= 0) ? count - 1 : _current - 1;
+		if (ui.takeKey(SDLK_DOWN))
+			_current = (_current + 1) % count;
+	}
+
+	float y = metrics::padding;
+	y += dialogHeader(ui, x, y, width, Icon::Card, Tone::Accent, _title, {}) + headerGap;
+
+	const SDL_FRect view = { x, y, width, _viewHeight };
+	const float offset = ui.beginScroll(makeId("select-list"), view, listHeight(ui));
+	float ry = y - offset;
+	for (ssize_t i = 0; i < count; i++)
+	{
+		const auto& entry = _entries.at(static_cast<size_t>(i));
+		const float h = entryHeight(ui, entry);
+		/* room for the scroll bar next to the rows */
+		const SDL_FRect row = { x, ry, width - 14.0f, h };
+		const auto state = ui.interact(makeId(static_cast<size_t>(i), rows), row, false);
+		if (state.pressed)
+			_current = i;
+		if (state.pressed && state.doubleClicked)
+			result = static_cast<int>(i);
+
+		const bool selected = (i == _current);
+		if (selected)
 		{
-			if (!update())
-				throw std::exception();
-
-			SDL_Event event = {};
-			if (!SDL_WaitEventTimeout(&event, 30))
-				continue;
-			do
-			{
-				switch (event.type)
-				{
-					case SDL_EVENT_KEY_DOWN:
-						switch (event.key.key)
-						{
-							case SDLK_UP:
-							case SDLK_BACKSPACE:
-								if (CurrentActiveTextInput > 0)
-									CurrentActiveTextInput--;
-								else if (_list.empty())
-									CurrentActiveTextInput = 0;
-								else
-								{
-									auto s = _list.size();
-									CurrentActiveTextInput =
-									    WINPR_ASSERTING_INT_CAST(ssize_t, s) - 1;
-								}
-								break;
-							case SDLK_DOWN:
-							case SDLK_TAB:
-								if ((CurrentActiveTextInput < 0) || _list.empty())
-									CurrentActiveTextInput = 0;
-								else
-								{
-									auto s = _list.size();
-									CurrentActiveTextInput++;
-									if (s > 0)
-									{
-										CurrentActiveTextInput =
-										    CurrentActiveTextInput %
-										    WINPR_ASSERTING_INT_CAST(ssize_t, s);
-									}
-								}
-								break;
-							case SDLK_RETURN:
-							case SDLK_RETURN2:
-							case SDLK_KP_ENTER:
-								running = false;
-								res = static_cast<int>(CurrentActiveTextInput);
-								break;
-							case SDLK_ESCAPE:
-								running = false;
-								res = INPUT_BUTTON_CANCEL;
-								break;
-							default:
-								break;
-						}
-						break;
-					case SDL_EVENT_MOUSE_MOTION:
-					{
-						auto TextInputIndex = get_index(event.button);
-						reset_mouseover();
-						if (TextInputIndex >= 0)
-						{
-							auto& cur = _list.at(WINPR_ASSERTING_INT_CAST(size_t, TextInputIndex));
-							if (!cur.mouseover(true))
-								throw std::exception();
-						}
-
-						_buttons.set_mouseover(event.button.x, event.button.y);
-					}
-					break;
-					case SDL_EVENT_MOUSE_BUTTON_DOWN:
-					{
-						auto button = _buttons.get_selected(event.button);
-						if (button)
-						{
-							running = false;
-							if (button->id() == INPUT_BUTTON_CANCEL)
-								res = INPUT_BUTTON_CANCEL;
-							else
-								res = static_cast<int>(CurrentActiveTextInput);
-						}
-						else
-						{
-							CurrentActiveTextInput = get_index(event.button);
-						}
-					}
-					break;
-					case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-						/* see SdlInputWidgetPairList::run() */
-						if (event.window.windowID != SDL_GetWindowID(_window.get()))
-							forward = event;
-						res = INPUT_BUTTON_CANCEL;
-						running = false;
-						break;
-					case SDL_EVENT_WINDOW_DESTROYED:
-						/* Only events of our own window cancel the dialog, see
-						 * SdlInputWidgetPairList::run() */
-						if (event.window.windowID != SDL_GetWindowID(_window.get()))
-							break;
-						res = INPUT_BUTTON_CANCEL;
-						running = false;
-						break;
-					case SDL_EVENT_TERMINATING:
-					case SDL_EVENT_QUIT:
-						res = INPUT_BUTTON_CANCEL;
-						running = false;
-						break;
-					default:
-						break;
-				}
-			} while (running && SDL_PollEvent(&event));
-
-			reset_highlight();
-			if (CurrentActiveTextInput >= 0)
-			{
-				auto& cur = _list.at(WINPR_ASSERTING_INT_CAST(size_t, CurrentActiveTextInput));
-				if (!cur.highlight(true))
-					throw std::exception();
-			}
+			p.fillRoundRect(row, 8.0f, t.accentSubtle);
+			p.strokeRoundRect(row, 8.0f, 1.5f, t.accent);
+		}
+		else
+		{
+			p.fillRoundRect(row, 8.0f, state.hovered ? t.surfaceHover : t.surface);
+			p.strokeRoundRect(row, 8.0f, 1.0f, t.border);
 		}
 
-		/* Drop the input that was meant for the dialog, so it does not reach the session.
-		 * Other events, such as window and clipboard events, are still handled. */
-		SDL_PumpEvents();
-		SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_REMOVED);
-		SDL_FlushEvents(SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED);
-		SDL_FlushEvents(SDL_EVENT_PEN_PROXIMITY_IN, SDL_EVENT_PEN_AXIS);
-		if (forward)
-			std::ignore = SDL_PushEvent(&*forward);
+		const float nameHeight = p.lineHeight(TextStyle::BodyStrong);
+		p.icon(Icon::Card, { row.x + entryPadding, row.y + entryPadding, entryIcon, nameHeight },
+		       selected ? t.accentText : t.textSecondary);
+		const float tx = row.x + entryPadding + entryIcon + 12.0f;
+		const float tw = row.w - (tx - row.x) - entryPadding;
+		float ty = row.y + entryPadding;
+		p.text(entry.name, tx, ty, TextStyle::BodyStrong, t.text, tw);
+		ty += nameHeight;
+		for (const auto& line : entry.details)
+		{
+			p.text(line, tx, ty, TextStyle::Caption, t.textSecondary, tw);
+			ty += p.lineHeight(TextStyle::Caption);
+		}
+		ry += h + entryGap;
 	}
-	catch (...)
+	ui.endScroll();
+	y += _viewHeight + buttonGap;
+
+	const std::vector<DialogButton> buttons = {
+		{ INPUT_BUTTON_CANCEL, "Cancel", ButtonStyle::Secondary },
+		{ INPUT_BUTTON_ACCEPT, "Select", ButtonStyle::Primary }
+	};
+	if (auto pressed = dialogButtons(ui, x, y, width, buttons))
 	{
-		return -1;
+		if (*pressed == INPUT_BUTTON_CANCEL)
+			return INPUT_BUTTON_CANCEL;
+		return static_cast<int>(_current);
 	}
-	return res;
+	if (result)
+		return result;
+
+	if (ui.takeKey(SDLK_ESCAPE))
+		return INPUT_BUTTON_CANCEL;
+	if (ui.takeKey(SDLK_RETURN) || ui.takeKey(SDLK_KP_ENTER))
+		return static_cast<int>(_current);
+	return std::nullopt;
 }
 
-bool SdlSelectList::updateInternal()
+int SdlSelectList::run()
 {
-	for (auto& cur : _list)
-	{
-		if (!cur.update())
-			return false;
-	}
-	return true;
-}
+	if (!_window || !_window->valid())
+		return -2;
 
-ssize_t SdlSelectList::get_index(const SDL_MouseButtonEvent& button)
-{
-	const auto x = button.x;
-	const auto y = button.y;
-	for (size_t i = 0; i < _list.size(); i++)
-	{
-		auto& cur = _list.at(i);
-		auto r = cur.rect();
+	auto& ui = _window->ui();
+	const float width = dialogWidth - 2.0f * metrics::padding;
+	const float chrome = metrics::padding + dialogHeaderHeight(ui, _title, {}, width) + headerGap +
+	                     buttonGap + dialogButtonHeight + metrics::padding;
+	_viewHeight = std::min(listHeight(ui), std::max(maxDialogHeight() - chrome, 120.0f));
+	_window->setSize(dialogWidth, chrome + _viewHeight);
 
-		if ((x >= r.x) && (x <= r.x + r.w) && (y >= r.y) && (y <= r.y + r.h))
-			return WINPR_ASSERTING_INT_CAST(ssize_t, i);
-	}
-	return -1;
-}
-
-void SdlSelectList::reset_mouseover()
-{
-	for (auto& cur : _list)
-	{
-		cur.mouseover(false);
-	}
-}
-
-void SdlSelectList::reset_highlight()
-{
-	for (auto& cur : _list)
-	{
-		cur.highlight(false);
-	}
+	return runModal(*_window, INPUT_BUTTON_CANCEL, [this](Ui& frame) { return draw(frame); });
 }

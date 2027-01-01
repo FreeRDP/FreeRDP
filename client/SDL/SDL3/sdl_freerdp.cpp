@@ -67,6 +67,8 @@
 
 #include "dialogs/sdl_connection_dialog_hider.hpp"
 #include "dialogs/sdl_dialogs.hpp"
+#include "dialogs/sdl_ui_theme.hpp"
+#include "launcher/sdl_launcher.hpp"
 #include "scoped_guard.hpp"
 #include "sdl_channels.hpp"
 #include "sdl_freerdp.hpp"
@@ -654,6 +656,11 @@ int main(int argc, char* argv[])
 	sdl::win32::release_transient_console();
 #endif
 
+	/* The connection manager is opt-in. A connection picked there is started as a process
+	 * of its own, with its .rdp file as argument. */
+	if (SdlContext::wantsConnectionManager(argc, argv))
+		return sdl::launcher::run(argv[0]);
+
 	int rc = -1;
 	RDP_CLIENT_ENTRY_POINTS clientEntryPoints = {};
 
@@ -781,6 +788,8 @@ int main(int argc, char* argv[])
 	auto backend = SDL_GetCurrentVideoDriver();
 	WLog_Print(sdl->getWLog(), WLOG_DEBUG, "client is using backend '%s'", backend);
 	sdl_dialogs_init();
+	sdl::ui::setThemeMode(
+	    sdl::ui::themeModeFromString(SdlPref::instance()->get_string("SDL_Theme", "system")));
 
 	/* SDL cleanup code if the client exits */
 	ScopeGuard guard(

@@ -22,22 +22,21 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #include <SDL3/SDL.h>
 
-#include "sdl_buttons.hpp"
 #include "sdl_connection_dialog_wrapper.hpp"
-#include "sdl_widget.hpp"
-#include "sdl_widget_list.hpp"
+#include "sdl_ui.hpp"
 
-class SDLConnectionDialog : public SdlWidgetList
+/** The window that tells how the connection is coming along and what went wrong with it.
+ * It does not run a loop of its own: the main loop hands it every event. */
+class SDLConnectionDialog
 {
   public:
 	explicit SDLConnectionDialog(rdpContext* context);
 	SDLConnectionDialog(const SDLConnectionDialog& other) = delete;
 	SDLConnectionDialog(const SDLConnectionDialog&& other) = delete;
-	~SDLConnectionDialog() override;
+	~SDLConnectionDialog();
 
 	SDLConnectionDialog& operator=(const SDLConnectionDialog& other) = delete;
 	SDLConnectionDialog& operator=(SDLConnectionDialog&& other) = delete;
@@ -59,18 +58,25 @@ class SDLConnectionDialog : public SdlWidgetList
 
 	[[nodiscard]] bool handle(const SDL_Event& event);
 
-	[[nodiscard]] bool visible() const override;
+	[[nodiscard]] bool visible() const;
 
-  protected:
-	[[nodiscard]] bool updateInternal() override;
+	/** SDL's thread: take the window away while another dialog asks something, and bring it
+	 * back afterwards if the connection still has something to show. What the session says
+	 * meanwhile is kept, so a connection that is made while the other dialog closes does not
+	 * get its progress back. */
+	void suspend();
+	void resume();
 
   private:
 	[[nodiscard]] bool createWindow();
 	void destroyWindow();
 
 	[[nodiscard]] bool updateMsg(SdlConnectionDialogWrapper::MsgType type);
-
-	[[nodiscard]] bool setModal();
+	void setModal();
+	void resize();
+	/** Draw a frame. @return true when the button was pressed */
+	[[nodiscard]] bool draw();
+	void abort();
 
 	[[nodiscard]] bool show(SdlConnectionDialogWrapper::MsgType type, const char* fmt, va_list ap);
 	[[nodiscard]] bool show(SdlConnectionDialogWrapper::MsgType type);
@@ -80,13 +86,7 @@ class SDLConnectionDialog : public SdlWidgetList
 	void resetTimer();
 
 	[[nodiscard]] static Uint32 timeout(void* pvthis, SDL_TimerID timerID, Uint32 intervalMS);
-
-	struct widget_cfg_t
-	{
-		SDL_Color fgcolor = {};
-		SDL_Color bgcolor = {};
-		SdlWidget widget;
-	};
+	[[nodiscard]] static Uint32 tick(void* unused, SDL_TimerID timerID, Uint32 intervalMS);
 
 	rdpContext* _context = nullptr;
 	mutable std::mutex _mux;
@@ -94,6 +94,11 @@ class SDLConnectionDialog : public SdlWidgetList
 	std::string _msg;
 	SdlConnectionDialogWrapper::MsgType _type_active = SdlConnectionDialogWrapper::MSG_NONE;
 	SDL_TimerID _timer = 0;
+	SDL_TimerID _ticker = 0;
 	bool _running = false;
-	std::vector<widget_cfg_t> _list;
+	bool _wanted = false;
+	int _suspended = 0;
+	std::unique_ptr<sdl::ui::Window> _window;
+	SDL_Window* _parent = nullptr;
+	Uint64 _since = 0;
 };

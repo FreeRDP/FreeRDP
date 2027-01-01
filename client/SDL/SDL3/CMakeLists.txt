@@ -72,6 +72,10 @@ set(SRCS
     sdl_win32.cpp
     sdl_x11.hpp
     sdl_x11.cpp
+    launcher/sdl_connection_store.hpp
+    launcher/sdl_connection_store.cpp
+    launcher/sdl_launcher.hpp
+    launcher/sdl_launcher.cpp
 )
 
 # Native X11 helpers for RAIL (_NET_WM_MOVERESIZE, compositor detection); no-op stubs without libX11.
@@ -230,6 +234,18 @@ if(BUILD_TESTING_INTERNAL OR BUILD_TESTING)
   set_target_properties(TestSDLInputMapping PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
   add_test(NAME TestSDLInputMapping COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLInputMapping)
   set_property(TARGET TestSDLInputMapping PROPERTY FOLDER "FreeRDP/Client/Test")
+
+  # the saved connections of the connection manager
+  add_executable(TestSDLConnectionStore test/TestSDLConnectionStore.cpp launcher/sdl_connection_store.cpp)
+  if(NOT WITH_SDL_LINK_SHARED)
+    target_link_libraries(TestSDLConnectionStore PRIVATE freerdp-client freerdp winpr SDL3::SDL3-static)
+  else()
+    target_link_libraries(TestSDLConnectionStore PRIVATE freerdp-client freerdp winpr SDL3::SDL3)
+  endif()
+  target_include_directories(TestSDLConnectionStore PRIVATE $<TARGET_PROPERTY:${MODULE_NAME},INCLUDE_DIRECTORIES>)
+  set_target_properties(TestSDLConnectionStore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${TESTING_OUTPUT_DIRECTORY}")
+  add_test(NAME TestSDLConnectionStore COMMAND ${TESTING_OUTPUT_DIRECTORY}/TestSDLConnectionStore)
+  set_property(TARGET TestSDLConnectionStore PROPERTY FOLDER "FreeRDP/Client/Test")
 
   # the real SDL, its event queue only: what a display probe leaves in it
   add_executable(TestSDLProbeEvents test/TestSDLProbeEvents.cpp)

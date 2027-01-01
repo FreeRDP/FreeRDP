@@ -175,6 +175,11 @@ void SdlPref::print_config_file_help(int version)
 	std::cout << std::endl;
 	std::cout << "  The following configuration options are supported:" << std::endl;
 	std::cout << std::endl;
+	std::cout << "    SDL_Theme" << std::endl;
+	std::cout << "      The appearance of the client's own windows and dialogs." << std::endl;
+	std::cout << "      Default system, which follows the desktop." << std::endl;
+	std::cout << "      One of the strings system, light or dark" << std::endl;
+	std::cout << std::endl;
 	std::cout << "    SDL_KeyModMask" << std::endl;
 	std::cout << "      Defines the key combination required for SDL client shortcuts."
 	          << std::endl;
@@ -221,6 +226,14 @@ void SdlPref::print_config_file_help(int version)
 		std::cout << "    SDL_ConnectionDialog" << std::endl;
 		std::cout << "      Shows the connection dialog with progress and errors." << std::endl;
 		std::cout << "      Default true. +/-sdl-connection-dialog overrides it unless "
+		             "allowCommandlineToOverride is disabled."
+		          << std::endl;
+		std::cout << std::endl;
+		std::cout << "    SDL_ConnectionManager" << std::endl;
+		std::cout << "      Started without arguments, the client shows the connection manager "
+		             "with the saved connections in place of the dialog to open a RDP file."
+		          << std::endl;
+		std::cout << "      Default false. /sdl-connection-manager shows it in any case unless "
 		             "allowCommandlineToOverride is disabled."
 		          << std::endl;
 		std::cout << std::endl;

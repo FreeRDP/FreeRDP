@@ -212,6 +212,13 @@ class SdlContext
 
 	[[nodiscard]] static int argumentHandler(const COMMAND_LINE_ARGUMENT_A* arg, void* custom);
 
+	/** @brief The connection manager is to be shown and no session started.
+	 *
+	 *  That is the case with /sdl-connection-manager, or without arguments when
+	 *  SDL_ConnectionManager is set in the configuration.
+	 */
+	[[nodiscard]] static bool wantsConnectionManager(int argc, char* argv[]);
+
 	[[nodiscard]] CriticalSection& lock();
 
 	[[nodiscard]] std::vector<rdpPointer*>& pointers();

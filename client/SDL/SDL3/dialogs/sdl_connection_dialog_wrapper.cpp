@@ -77,6 +77,20 @@ bool SdlConnectionDialogWrapper::isVisible() const
 	return _connection_dialog->visible();
 }
 
+void SdlConnectionDialogWrapper::suspend()
+{
+	std::unique_lock lock(_mux);
+	if (_connection_dialog)
+		_connection_dialog->suspend();
+}
+
+void SdlConnectionDialogWrapper::resume()
+{
+	std::unique_lock lock(_mux);
+	if (_connection_dialog)
+		_connection_dialog->resume();
+}
+
 bool SdlConnectionDialogWrapper::handleEvent(const SDL_Event& event)
 {
 	std::unique_lock lock(_mux);
