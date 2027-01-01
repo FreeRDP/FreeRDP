@@ -134,6 +134,18 @@ static BOOL gdi_surface_invalidate_rect(gdiGfxSurface* surface, const RECTANGLE_
 }
 
 WINPR_ATTR_NODISCARD
+static BOOL gdi_surface_invalidate_rects(gdiGfxSurface* surface, const RECTANGLE_16* rects,
+                                         UINT32 count)
+{
+	for (UINT32 x = 0; x < count; x++)
+	{
+		if (!gdi_surface_invalidate_rect(surface, &rects[x]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+WINPR_ATTR_NODISCARD
 static DWORD gfx_align_scanline(DWORD widthInBytes, DWORD alignment)
 {
 	const UINT32 align = alignment;
@@ -176,6 +188,9 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
 
 	WLog_DBG(TAG, "new size: %" PRIu32 "x%" PRIu32, DesktopWidth, DesktopHeight);
 
+	if (context->VideoPicture)
+		(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
+
 	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, DesktopWidth))
 		goto fail;
 	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, DesktopHeight))
@@ -212,6 +227,7 @@ static UINT gdi_ResetGraphics(RdpgfxClientContext* context,
 
 		memset(surface->data, 0xFF, (size_t)surface->scanline * surface->height);
 		region16_clear(&surface->invalidRegion);
+		region16_clear(&surface->pictureRegion);
 	}
 
 	free(pSurfaceIds);
@@ -344,6 +360,180 @@ fail:
 	region16_clear(&(surface->invalidRegion));
 	return rc;
 }
+
+#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
+/* The picture the last command left in the decoder instead of converting it, if any */
+WINPR_ATTR_NODISCARD
+static void* gdi_surface_get_picture(const gdiGfxSurface* surface)
+{
+	WINPR_ASSERT(surface);
+#if defined(WITH_GFX_AV1)
+	if (surface->pictureCodec == RDPGFX_CODECID_AV1)
+		return freerdp_av1_context_get_picture(surface->av1);
+#endif
+#if defined(WITH_GFX_H264)
+	if (surface->pictureCodec == RDPGFX_CODECID_AVC420)
+		return h264_context_get_picture(surface->h264);
+#endif
+	return nullptr;
+}
+
+WINPR_ATTR_NODISCARD
+static BOOL gdi_surface_convert_picture(gdiGfxSurface* surface, const RECTANGLE_16* rects,
+                                        UINT32 count)
+{
+	WINPR_ASSERT(surface);
+
+	BOOL rc = FALSE;
+#if defined(WITH_GFX_AV1)
+	if (surface->pictureCodec == RDPGFX_CODECID_AV1)
+		rc = freerdp_av1_context_convert_picture(surface->av1, surface->data, surface->format,
+		                                         surface->scanline, rects, count);
+#endif
+#if defined(WITH_GFX_H264)
+	if (surface->pictureCodec == RDPGFX_CODECID_AVC420)
+		rc = h264_context_convert_picture(surface->h264, surface->data, surface->format,
+		                                  surface->scanline, rects, count);
+#endif
+	return rc && gdi_surface_invalidate_rects(surface, rects, count);
+}
+#endif
+
+/* Bring the data of a surface up to date where the client draws its last picture
+ * (pcRdpgfxVideoPicture), before anything else uses the data. The last picture contains all of
+ * pictureRegion: only pictures of one decoder were drawn since the region was empty, and each one
+ * builds on the one before. */
+static void gdi_surface_settle(RdpgfxClientContext* context, gdiGfxSurface* surface)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(surface);
+
+#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
+	UINT32 count = 0;
+	const RECTANGLE_16* rects = region16_rects(&surface->pictureRegion, &count);
+	if (count == 0)
+		return;
+
+	if (!gdi_surface_convert_picture(surface, rects, count))
+		WLog_WARN(TAG, "failed to convert the last picture of surface %" PRIu16,
+		          surface->surfaceId);
+	region16_clear(&surface->pictureRegion);
+	if (context->VideoPicture)
+		(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
+#endif
+}
+
+/* Settle a surface before its place on the output changes, and update the output. */
+WINPR_ATTR_NODISCARD
+static UINT gdi_surface_release_output(RdpgfxClientContext* context, gdiGfxSurface* surface)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(surface);
+
+	if (region16_is_empty(&surface->pictureRegion))
+		return CHANNEL_RC_OK;
+
+	gdi_surface_settle(context, surface);
+	if (!surface->outputMapped)
+		return CHANNEL_RC_OK;
+	return gdi_OutputUpdate((rdpGdi*)context->custom, surface);
+}
+
+WINPR_ATTR_NODISCARD
+static UINT gdi_release_output(RdpgfxClientContext* context, const gdiGfxSurface* except)
+{
+	UINT16 count = 0;
+	UINT16* pSurfaceIds = nullptr;
+
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(context->GetSurfaceIds);
+	UINT status = context->GetSurfaceIds(context, &pSurfaceIds, &count);
+
+	for (UINT32 index = 0; (status == CHANNEL_RC_OK) && (index < count); index++)
+	{
+		WINPR_ASSERT(context->GetSurfaceData);
+		gdiGfxSurface* surface =
+		    (gdiGfxSurface*)context->GetSurfaceData(context, pSurfaceIds[index]);
+		if (surface && (surface != except))
+			status = gdi_surface_release_output(context, surface);
+	}
+	free(pSurfaceIds);
+	return status;
+}
+
+#if defined(WITH_GFX_AV1) || defined(WITH_GFX_H264)
+/* Let the client draw the picture just decoded. Only one surface at a time, and only where the
+ * surface is shown as it is. */
+WINPR_ATTR_NODISCARD
+static BOOL gdi_surface_show_picture(RdpgfxClientContext* context, gdiGfxSurface* surface,
+                                     void* picture, const RDPGFX_H264_METABLOCK* meta)
+{
+	WINPR_ASSERT(context);
+	WINPR_ASSERT(surface);
+	WINPR_ASSERT(meta);
+
+	if (!context->VideoPicture || !surface->outputMapped ||
+	    (surface->outputTargetWidth != surface->mappedWidth) ||
+	    (surface->outputTargetHeight != surface->mappedHeight))
+		return FALSE;
+
+	if (gdi_release_output(context, surface) != CHANNEL_RC_OK)
+		return FALSE;
+
+	for (UINT32 x = 0; x < meta->numRegionRects; x++)
+	{
+		if (!region16_union_rect(&surface->pictureRegion, &surface->pictureRegion,
+		                         &meta->regionRects[x]) ||
+		    (region16_n_rects(&surface->pictureRegion) > GDI_GFX_MAX_INVALID_RECTS))
+			return FALSE;
+	}
+	return context->VideoPicture(context, picture, surface->outputOriginX, surface->outputOriginY,
+	                             meta->regionRects, meta->numRegionRects);
+}
+
+/* A command was decoded: update the output, or have the client draw the picture if the decoder did
+ * not convert it to the data of the surface. */
+WINPR_ATTR_NODISCARD
+static BOOL gdi_surface_picture_update(RdpgfxClientContext* context, gdiGfxSurface* surface,
+                                       const FREERDP_DECODE_RESULT* result,
+                                       const RDPGFX_H264_METABLOCK* meta)
+{
+	WINPR_ASSERT(result);
+	WINPR_ASSERT(meta);
+
+	if (result->status != FREERDP_DECODE_PICTURE)
+		return TRUE;
+
+	void* picture = gdi_surface_get_picture(surface);
+	const BOOL pending = !region16_is_empty(&surface->pictureRegion);
+	if (!picture)
+	{
+		if (pending)
+		{
+			/* A software decoder took over from VideoToolbox. It converts whole pictures, so the
+			 * data is up to date again. */
+			UINT32 count = 0;
+			const RECTANGLE_16* rects = region16_rects(&surface->pictureRegion, &count);
+			if (!gdi_surface_invalidate_rects(surface, rects, count))
+				return FALSE;
+			region16_clear(&surface->pictureRegion);
+			if (context->VideoPicture)
+				(void)context->VideoPicture(context, nullptr, 0, 0, nullptr, 0);
+		}
+		return gdi_surface_invalidate_rects(surface, meta->regionRects, meta->numRegionRects);
+	}
+
+	if (gdi_surface_show_picture(context, surface, picture, meta))
+		return TRUE;
+
+	if (!pending) /* nothing but this picture, do not convert it twice */
+		region16_clear(&surface->pictureRegion);
+	gdi_surface_settle(context, surface);
+	if (!gdi_surface_convert_picture(surface, meta->regionRects, meta->numRegionRects))
+		WLog_WARN(TAG, "failed to convert the picture, ignoring update.");
+	return TRUE;
+}
+#endif
 
 WINPR_ATTR_NODISCARD
 static UINT gdi_WindowUpdate(RdpgfxClientContext* context, gdiGfxSurface* surface)
@@ -554,6 +744,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
 			return ERROR_NOT_ENOUGH_MEMORY;
 		}
 
+		if (!freerdp_av1_context_set_option(surface->av1, FREERDP_AV1_CONTEXT_OPTION_HW_PICTURE,
+		                                    context->VideoPicture ? 1 : 0))
+			return ERROR_INTERNAL_ERROR;
+
 		if (!freerdp_av1_context_reset(surface->av1, surface->width, surface->height))
 			return ERROR_INTERNAL_ERROR;
 	}
@@ -570,6 +764,7 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
 		return ERROR_INTERNAL_ERROR;
 
 	meta = &(bs->meta);
+	surface->pictureCodec = cmd->codecId;
 	const UINT64 startNS = winpr_GetTickCount64NS();
 	rc = freerdp_av1_decompress(surface->av1, bs->data, bs->length, surface->data, surface->format,
 	                            surface->scanline, surface->width, surface->height,
@@ -583,11 +778,10 @@ static UINT gdi_SurfaceCommand_AV1(rdpGdi* gdi, RdpgfxClientContext* context,
 		return CHANNEL_RC_OK;
 	}
 
-	for (UINT32 i = 0; i < meta->numRegionRects; i++)
-	{
-		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
-			goto fail;
-	}
+	FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
+	if (!freerdp_av1_context_get_last_decode(surface->av1, &result) ||
+	    !gdi_surface_picture_update(context, surface, &result, meta))
+		goto fail;
 
 	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
 	                      meta->numRegionRects, meta->regionRects);
@@ -904,6 +1098,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
 		        freerdp_settings_get_bool(gdi->context->settings, FreeRDP_SoftwareGdi) ? 0 : 1))
 			return ERROR_INTERNAL_ERROR;
 
+		if (!h264_context_set_option(surface->h264, H264_CONTEXT_OPTION_HW_PICTURE,
+		                             context->VideoPicture ? 1 : 0))
+			return ERROR_INTERNAL_ERROR;
+
 		if (!h264_context_reset(surface->h264, surface->width, surface->height))
 			return ERROR_INTERNAL_ERROR;
 	}
@@ -920,6 +1118,7 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
 		return ERROR_INTERNAL_ERROR;
 
 	meta = &(bs->meta);
+	surface->pictureCodec = cmd->codecId;
 	const UINT64 startNS = winpr_GetTickCount64NS();
 	rc = avc420_decompress(surface->h264, bs->data, bs->length, surface->data, surface->format,
 	                       surface->scanline, surface->width, surface->height, meta->regionRects,
@@ -933,11 +1132,10 @@ static UINT gdi_SurfaceCommand_AVC420(rdpGdi* gdi, RdpgfxClientContext* context,
 		return CHANNEL_RC_OK;
 	}
 
-	for (UINT32 i = 0; i < meta->numRegionRects; i++)
-	{
-		if (!gdi_surface_invalidate_rect(surface, &(meta->regionRects[i])))
-			goto fail;
-	}
+	FREERDP_DECODE_RESULT result = WINPR_C_ARRAY_INIT;
+	if (!h264_context_get_last_decode(surface->h264, &result) ||
+	    !gdi_surface_picture_update(context, surface, &result, meta))
+		goto fail;
 
 	status = IFCALLRESULT(CHANNEL_RC_OK, context->UpdateSurfaceArea, context, surface->surfaceId,
 	                      meta->numRegionRects, meta->regionRects);
@@ -1489,6 +1687,12 @@ static UINT gdi_SurfaceCommand(RdpgfxClientContext* context, const RDPGFX_SURFAC
 	dump_cmd(cmd, gdi->frameId);
 #endif
 
+	WINPR_ASSERT(context->GetSurfaceData);
+	gdiGfxSurface* surface =
+	    (gdiGfxSurface*)context->GetSurfaceData(context, (UINT16)MIN(UINT16_MAX, cmd->surfaceId));
+	if (surface && (surface->pictureCodec != cmd->codecId))
+		gdi_surface_settle(context, surface);
+
 	switch (codecId)
 	{
 		case RDPGFX_CODECID_UNCOMPRESSED:
@@ -1671,6 +1875,7 @@ static UINT gdi_CreateSurface(RdpgfxClientContext* context,
 	for (UINT64 y = 0; y < surface->height; y++)
 		memset(&surface->data[surface->scanline * y], 0xFF, surface->scanline);
 	region16_init(&surface->invalidRegion);
+	region16_init(&surface->pictureRegion);
 
 	WINPR_ASSERT(context->SetSurfaceData);
 	rc = context->SetSurfaceData(context, surface->surfaceId, (void*)surface);
@@ -1703,6 +1908,10 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
 			rc = IFCALLRESULT(CHANNEL_RC_OK, context->UnmapWindowForSurface, context,
 			                  surface->windowId);
 
+		res = gdi_surface_release_output(context, surface);
+		if (res)
+			rc = res;
+
 #ifdef WITH_GFX_H264
 		h264_context_free(surface->h264);
 #if defined(WITH_GFX_AZURE)
@@ -1716,6 +1925,7 @@ static UINT gdi_DeleteSurface(RdpgfxClientContext* context,
 		freerdp_av2_context_free(surface->av2);
 #endif
 		region16_uninit(&surface->invalidRegion);
+		region16_uninit(&surface->pictureRegion);
 		codecs = surface->codecs;
 		winpr_aligned_free(surface->data);
 		free(surface);
@@ -1777,6 +1987,8 @@ static UINT gdi_SolidFill(RdpgfxClientContext* context, const RDPGFX_SOLID_FILL_
 
 	if (!surface)
 		goto fail;
+
+	gdi_surface_settle(context, surface);
 
 	{
 		const BYTE b = solidFill->fillPixel.B;
@@ -1853,6 +2065,9 @@ static UINT gdi_SurfaceToSurface(RdpgfxClientContext* context,
 
 	if (!surfaceSrc || !surfaceDst)
 		goto fail;
+
+	gdi_surface_settle(context, surfaceSrc);
+	gdi_surface_settle(context, surfaceDst);
 
 	if (!is_rect_valid(rectSrc, surfaceSrc->width, surfaceSrc->height))
 		goto fail;
@@ -1956,6 +2171,8 @@ static UINT gdi_SurfaceToCache(RdpgfxClientContext* context,
 	if (!surface)
 		goto fail;
 
+	gdi_surface_settle(context, surface);
+
 	if (!is_rect_valid(rect, surface->width, surface->height))
 		goto fail;
 
@@ -1988,7 +2205,11 @@ fail:
 	if (rc != CHANNEL_RC_OK)
 		gdi_GfxCacheEntryFree(cacheEntry);
 	LeaveCriticalSection(&context->mux);
-	return rc;
+	if (rc != CHANNEL_RC_OK)
+		return rc;
+
+	/* the output takes over what the client drew from a picture */
+	return gdi_interFrameUpdate((rdpGdi*)context->custom, context);
 }
 
 /**
@@ -2016,6 +2237,8 @@ static UINT gdi_CacheToSurface(RdpgfxClientContext* context,
 
 	if (!surface || !cacheEntry)
 		goto fail;
+
+	gdi_surface_settle(context, surface);
 
 	for (UINT16 index = 0; index < cacheToSurface->destPtsCount; index++)
 	{
@@ -2229,6 +2452,10 @@ static UINT gdi_MapSurfaceToOutput(RdpgfxClientContext* context,
 		goto fail;
 	}
 
+	rc = gdi_release_output(context, nullptr);
+	if (rc != CHANNEL_RC_OK)
+		goto fail;
+
 	surface->outputMapped = TRUE;
 	surface->outputOriginX = surfaceToOutput->outputOriginX;
 	surface->outputOriginY = surfaceToOutput->outputOriginY;
@@ -2261,6 +2488,10 @@ gdi_MapSurfaceToScaledOutput(RdpgfxClientContext* context,
 		WLog_WARN(TAG, "surface already windowMapped when trying to set outputMapped");
 		goto fail;
 	}
+
+	rc = gdi_release_output(context, nullptr);
+	if (rc != CHANNEL_RC_OK)
+		goto fail;
 
 	surface->outputMapped = TRUE;
 	surface->outputOriginX = surfaceToOutput->outputOriginX;

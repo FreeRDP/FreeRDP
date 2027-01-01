@@ -131,6 +131,29 @@ extern "C"
 	typedef void (*pcRdpgfxDecodeResult)(RdpgfxClientContext* context, UINT16 codecId,
 	                                     const FREERDP_DECODE_RESULT* result, UINT64 decodeNS);
 
+	/** @brief Offer a decoded AVC420 or AV1 picture to the client
+	 *
+	 *  A client that draws the picture itself saves the conversion to RGB and the copies to the
+	 *  buffer of the output. Where it does, this buffer is out of date until the callback is
+	 *  called with \b nullptr as picture. The buffer is then about to be updated, and the client
+	 *  must stop drawing the last picture.
+	 *
+	 *  Called with RdpgfxClientContext::mux held.
+	 *
+	 *  @param context The channel context
+	 *  @param picture See h264_context_get_picture(), take a reference to use it after returning
+	 *  @param originX The horizontal position of the picture on the output
+	 *  @param originY The vertical position of the picture on the output
+	 *  @param rects The updated areas, relative to the picture
+	 *  @param numRects The number of rectangles
+	 *
+	 *  @return \b TRUE if the client draws the picture, \b FALSE to have it converted
+	 *  @since version 3.36.0
+	 */
+	typedef BOOL (*pcRdpgfxVideoPicture)(RdpgfxClientContext* context, void* picture,
+	                                     UINT32 originX, UINT32 originY, const RECTANGLE_16* rects,
+	                                     UINT32 numRects);
+
 	struct s_rdpgfx_client_context
 	{
 		void* handle;
@@ -197,6 +220,8 @@ extern "C"
 		RDPGFX_CAPSET ConfirmedCaps;
 		/* Set by the channel, the renderer calls it. @since version 3.34.0 */
 		pcRdpgfxDecodeResult DecodeResult;
+		/* Optional, set by the client after gdi_graphics_pipeline_init. @since version 3.36.0 */
+		pcRdpgfxVideoPicture VideoPicture;
 	};
 
 	FREERDP_API void rdpgfx_client_context_free(RdpgfxClientContext* context);

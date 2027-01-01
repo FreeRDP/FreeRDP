@@ -12,6 +12,8 @@
 #import "ios_freerdp_ui.h"
 #import "ios_freerdp_events.h"
 
+#import <VideoToolbox/VideoToolbox.h>
+
 #import "RDPSession.h"
 #import "RDPCursor.h"
 #import "TSXTypes.h"
@@ -20,6 +22,13 @@
 
 NSString *TSXSessionDidDisconnectNotification = @"TSXSessionDidDisconnect";
 NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect";
+
+void RDPSessionPictureRelease(RDPSessionPicture *picture)
+{
+	CVPixelBufferRelease(picture->buffer);
+	free(picture->rects);
+	*picture = (RDPSessionPicture)WINPR_C_ARRAY_INIT;
+}
 
 @interface RDPSession (Private)
 - (void)runSession;
@@ -36,6 +45,7 @@ NSString *TSXSessionDidFailToConnectNotification = @"TSXSessionDidFailToConnect"
 - (void)sessionDidActivateDisplayControl;
 - (void)sessionBitmapContextWillChange;
 - (void)sessionBitmapContextDidChange;
+- (void)sessionNeedsPictureRedraw;
 @end
 
 @implementation RDPSession
@@ -88,6 +98,10 @@ static void freeArguments(int argc, char **argv)
 
 	if (!(self = [super init]))
 		return nil;
+
+	_picture_lock = [[NSLock alloc] init];
+	region16_init(&_picture_region);
+	region16_init(&_undrawn_region);
 
 	if (!bookmark)
 		[NSException raise:NSInvalidArgumentException
@@ -172,7 +186,7 @@ static void freeArguments(int argc, char **argv)
 			goto out_free;
 
 	if ([_params boolForKey:@"perf_h264" with3GEnabled:connected_via_3g])
-		if (!addArgument(&argc, &argv, "/gfx:AVC444"))
+		if (!addArgument(&argc, &argv, "/gfx:AVC444,AVC420"))
 			goto out_free;
 
 	if (![_params boolForKey:@"perf_remotefx" with3GEnabled:connected_via_3g] &&
@@ -299,6 +313,10 @@ out_free:
 	[_params release];
 	[_ui_request_completed release];
 	ios_freerdp_free(_freerdp);
+	CVPixelBufferRelease(_picture);
+	region16_uninit(&_picture_region);
+	region16_uninit(&_undrawn_region);
+	[_picture_lock release];
 	[super dealloc];
 }
 
@@ -435,6 +453,94 @@ out_free:
 		[[self delegate] session:self needsRedrawInRect:[rect_value CGRectValue]];
 }
 
+- (BOOL)showPicture:(CVPixelBufferRef)picture
+             origin:(CGPoint)origin
+              rects:(const RECTANGLE_16 *)rects
+              count:(UINT32)count
+{
+	const OSType format = CVPixelBufferGetPixelFormatType(picture);
+	if (![self viewDrawsPictures] || !CVPixelBufferGetIOSurface(picture) ||
+	    ((format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) &&
+	     (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)))
+		return NO;
+
+	BOOL shown = YES;
+	[_picture_lock lock];
+	for (UINT32 i = 0; shown && (i < count); i++)
+		shown = region16_union_rect(&_picture_region, &_picture_region, &rects[i]) &&
+		        region16_union_rect(&_undrawn_region, &_undrawn_region, &rects[i]);
+	if (shown)
+	{
+		CVPixelBufferRetain(picture);
+		CVPixelBufferRelease(_picture);
+		_picture = picture;
+		_picture_origin = origin;
+	}
+	[_picture_lock unlock];
+
+	if (shown)
+		[self performSelectorOnMainThread:@selector(sessionNeedsPictureRedraw)
+		                       withObject:nil
+		                    waitUntilDone:NO];
+	return shown;
+}
+
+- (void)clearPicture
+{
+	[_picture_lock lock];
+	CVPixelBufferRelease(_picture);
+	_picture = nullptr;
+	region16_clear(&_picture_region);
+	region16_clear(&_undrawn_region);
+	[_picture_lock unlock];
+}
+
+- (RDPSessionPicture)copyPictureInRect:(CGRect)rect undrawn:(BOOL)undrawn
+{
+	RDPSessionPicture result = WINPR_C_ARRAY_INIT;
+	REGION16 region;
+	region16_init(&region);
+
+	[_picture_lock lock];
+	if (_picture)
+	{
+		BOOL rc = YES;
+		const CGRect bounds = CGRectMake(0, 0, MIN(CVPixelBufferGetWidth(_picture), UINT16_MAX),
+		                                 MIN(CVPixelBufferGetHeight(_picture), UINT16_MAX));
+		const CGRect part = CGRectIntersection(
+		    CGRectIntegral(CGRectOffset(rect, -_picture_origin.x, -_picture_origin.y)), bounds);
+		if (!CGRectIsEmpty(part))
+		{
+			const RECTANGLE_16 area = { .left = (UINT16)CGRectGetMinX(part),
+			                            .top = (UINT16)CGRectGetMinY(part),
+			                            .right = (UINT16)CGRectGetMaxX(part),
+			                            .bottom = (UINT16)CGRectGetMaxY(part) };
+			rc = region16_intersect_rect(&region, &_picture_region, &area);
+		}
+
+		UINT32 count = 0;
+		const RECTANGLE_16 *rects = region16_rects(&_undrawn_region, &count);
+		for (UINT32 i = 0; rc && undrawn && (i < count); i++)
+			rc = region16_union_rect(&region, &region, &rects[i]);
+
+		rects = region16_rects(&region, &count);
+		if (rc && (count > 0))
+			result.rects = rectangles_clone(rects, count);
+		if (result.rects)
+		{
+			result.buffer = CVPixelBufferRetain(_picture);
+			result.origin = _picture_origin;
+			result.count = count;
+			if (undrawn)
+				region16_clear(&_undrawn_region);
+		}
+	}
+	[_picture_lock unlock];
+
+	region16_uninit(&region);
+	return result;
+}
+
 - (void)setRemoteCursor:(RDPCursor *)cursor
 {
 	if ([[self delegate] respondsToSelector:@selector(session:didSetRemoteCursor:)])
@@ -468,6 +574,37 @@ out_free:
 #pragma mark -
 #pragma mark interface functions
 
+// Draw what the bitmap context lacks, with the desktop scaled to size. The y axis points up.
+- (void)drawPictureInContext:(CGContextRef)context size:(CGSize)size
+{
+	const CGFloat width = CGBitmapContextGetWidth([self mfi]->bitmap_context);
+	const CGFloat height = CGBitmapContextGetHeight([self mfi]->bitmap_context);
+	RDPSessionPicture picture = [self copyPictureInRect:CGRectMake(0, 0, width, height) undrawn:NO];
+	CGImageRef image = nullptr;
+	if (picture.buffer &&
+	    (VTCreateCGImageFromCVPixelBuffer(picture.buffer, nullptr, &image) == noErr))
+	{
+		CGContextSaveGState(context);
+		CGContextTranslateCTM(context, 0, size.height);
+		CGContextScaleCTM(context, size.width / width, -size.height / height);
+		CGContextTranslateCTM(context, picture.origin.x, picture.origin.y);
+		for (UINT32 i = 0; i < picture.count; i++)
+		{
+			const RECTANGLE_16 *rect = &picture.rects[i];
+			CGContextAddRect(context, CGRectMake(rect->left, rect->top, rect->right - rect->left,
+			                                     rect->bottom - rect->top));
+		}
+		CGContextClip(context);
+		CGContextTranslateCTM(context, 0, CGImageGetHeight(image));
+		CGContextScaleCTM(context, 1.0, -1.0);
+		CGContextDrawImage(
+		    context, CGRectMake(0, 0, CGImageGetWidth(image), CGImageGetHeight(image)), image);
+		CGContextRestoreGState(context);
+	}
+	CGImageRelease(image);
+	RDPSessionPictureRelease(&picture);
+}
+
 - (UIImage *)getScreenshotWithSize:(CGSize)size
 {
 	NSAssert([self mfi]->bitmap_context != nil,
@@ -478,6 +615,7 @@ out_free:
 	CGContextScaleCTM(UIGraphicsGetCurrentContext(), 1.0, -1.0);
 	CGContextDrawImage(UIGraphicsGetCurrentContext(), CGRectMake(0, 0, size.width, size.height),
 	                   cgImage);
+	[self drawPictureInContext:UIGraphicsGetCurrentContext() size:size];
 	UIImage *viewImage = UIGraphicsGetImageFromCurrentImageContext();
 	UIGraphicsEndImageContext();
 	CGImageRelease(cgImage);
@@ -605,6 +743,12 @@ out_free:
 {
 	if ([[self delegate] respondsToSelector:@selector(sessionBitmapContextDidChange:)])
 		[[self delegate] sessionBitmapContextDidChange:self];
+}
+
+- (void)sessionNeedsPictureRedraw
+{
+	if ([[self delegate] respondsToSelector:@selector(sessionNeedsPictureRedraw:)])
+		[[self delegate] sessionNeedsPictureRedraw:self];
 }
 
 - (void)sessionRequestsAuthenticationWithParams:(NSMutableDictionary *)params

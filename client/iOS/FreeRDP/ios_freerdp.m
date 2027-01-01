@@ -42,6 +42,29 @@ typedef struct
 
 #pragma mark Connection helpers
 
+/* Hand decoded pictures to the view, see pcRdpgfxVideoPicture */
+static BOOL ios_video_picture(RdpgfxClientContext *gfx, void *picture, UINT32 originX,
+                              UINT32 originY, const RECTANGLE_16 *rects, UINT32 numRects)
+{
+	WINPR_ASSERT(gfx);
+
+	rdpGdi *gdi = (rdpGdi *)gfx->custom;
+	WINPR_ASSERT(gdi);
+
+	mfInfo *mfi = MFI_FROM_INSTANCE(gdi->context->instance);
+	WINPR_ASSERT(mfi);
+
+	if (!picture)
+	{
+		[mfi->session clearPicture];
+		return TRUE;
+	}
+	return [mfi->session showPicture:(CVPixelBufferRef)picture
+	                          origin:CGPointMake(originX, originY)
+	                           rects:rects
+	                           count:numRects];
+}
+
 static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConnectedEventArgs *e)
 {
 	WLog_INFO(TAG, "ios_OnChannelConnectedEventHandler, channel %s", e->name);
@@ -61,7 +84,10 @@ static void ios_OnChannelConnectedEventHandler(void *context, const ChannelConne
 	{
 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 		{
-			if (!gdi_graphics_pipeline_init(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface))
+			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
+			if (gdi_graphics_pipeline_init(afc->_p.gdi, gfx))
+				gfx->VideoPicture = ios_video_picture;
+			else
 				WLog_ERR(TAG, "gdi_graphics_pipeline_init failed");
 		}
 		else
@@ -100,7 +126,9 @@ static void ios_OnChannelDisconnectedEventHandler(void *context,
 	{
 		if (freerdp_settings_get_bool(settings, FreeRDP_SoftwareGdi))
 		{
-			gdi_graphics_pipeline_uninit(afc->_p.gdi, (RdpgfxClientContext *)e->pInterface);
+			RdpgfxClientContext *gfx = (RdpgfxClientContext *)e->pInterface;
+			gfx->VideoPicture = nullptr;
+			gdi_graphics_pipeline_uninit(afc->_p.gdi, gfx);
 		}
 		else
 		{

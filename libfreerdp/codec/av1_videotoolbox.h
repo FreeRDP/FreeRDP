@@ -25,7 +25,8 @@
 
 typedef struct S_AV1_VT AV1_VT;
 
-/** A decoded picture: 8 bit planar YUV, valid until the next call on the decoder. */
+/** A decoded picture: 8 bit planar YUV, valid until the next picture is decoded or the decoder is
+ * reset. */
 typedef struct
 {
 	const BYTE* planes[3];
@@ -50,12 +51,19 @@ void av1_vt_reset(AV1_VT* vt);
 
 /** Decode one temporal unit (low overhead bitstream format, as libaom writes it).
  *
- * @return TRUE and @p pic filled when a frame was shown, FALSE when none was,
+ * @return TRUE when a frame was shown, FALSE when none was (the last picture is kept),
  *         AV1_VT_UNSUPPORTED when VideoToolbox can't decode this stream (no frame of it was
  *         decoded, so a software decoder can start with the same temporal unit),
  *         AV1_VT_INVALID for bad input (nothing changed), or another negative value when
  *         VideoToolbox failed in the middle of the stream.
  */
-INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize, AV1_VT_PICTURE* pic);
+INT32 av1_vt_decode(AV1_VT* vt, const BYTE* pSrcData, UINT32 SrcSize);
+
+/** @return the last picture as a CVPixelBufferRef for the GPU, or nullptr when there is none or it
+ * isn't 4:2:0. The decoder owns it, until the next picture is decoded or the decoder is reset. */
+void* av1_vt_get_image(const AV1_VT* vt);
+
+/** Fill @p pic with the planes of the last picture. */
+BOOL av1_vt_get_planes(AV1_VT* vt, AV1_VT_PICTURE* pic);
 
 #endif /* FREERDP_LIB_CODEC_AV1_VIDEOTOOLBOX_H */

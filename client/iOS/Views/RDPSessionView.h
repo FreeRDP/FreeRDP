@@ -23,6 +23,7 @@
 - (void)setSession:(RDPSession *)session;
 - (void)prepareForBitmapContextChange;
 - (void)setNeedsDisplayInRemoteRect:(CGRect)rect;
+- (void)setNeedsDisplayForPicture;
 - (void)setRemoteCursor:(RDPCursor *)cursor;
 - (void)setRemoteCursorPosition:(CGPoint)position;
 - (void)showRemoteCursor;
