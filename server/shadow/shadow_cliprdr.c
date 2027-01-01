@@ -997,7 +997,8 @@ void shadow_client_cliprdr_uninit(rdpShadowClient* client)
 	WINPR_ASSERT(client->server);
 
 	CliprdrServerContext* cliprdr = client->cliprdr;
-	if (!cliprdr)
+	/* a subsystem with a clipboard of its own (Windows) keeps it here too, and closes it itself */
+	if (!cliprdr || (cliprdr->custom != client))
 		return;
 
 	rdpShadowClipboard* clipboard = client->server->clipboard;

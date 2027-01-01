@@ -1027,12 +1027,13 @@ static DWORD WINAPI clip_watch_thread(LPVOID arg)
 		AddClipboardFormatListener(clip->hwnd);
 	}
 	SetEvent(clip->ready);
-	MSG msg = WINPR_C_ARRAY_INIT;
-	while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+	/* until stopEvt, which needs no window to post to */
+	while (MsgWaitForMultipleObjects(1, &clip->stopEvt, FALSE, INFINITE, QS_ALLINPUT) ==
+	       WAIT_OBJECT_0 + 1)
 	{
-		if (WaitForSingleObject(clip->stopEvt, 0) == WAIT_OBJECT_0)
-			break;
-		DispatchMessageW(&msg);
+		MSG msg = WINPR_C_ARRAY_INIT;
+		while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+			DispatchMessageW(&msg);
 	}
 	if (clip->hwnd)
 	{
@@ -1202,33 +1203,42 @@ int win_shadow_cliprdr_init(rdpShadowClient* client)
 void win_shadow_cliprdr_uninit(rdpShadowClient* client)
 {
 	WINPR_ASSERT(client);
-	ShadowClip* clip = client->cliprdr ? clipOf(client->cliprdr) : nullptr;
-	if (clip)
+	CliprdrServerContext* ctx = client->cliprdr;
+	if (!ctx)
+		return;
+	ShadowClip* clip = clipOf(ctx);
+	WINPR_ASSERT(clip);
+
+	/* the watcher and the channel's thread both use clip and ctx: they end first, however long the
+	 * watcher takes that walks a large folder */
+	if (clip->stopEvt)
+		SetEvent(clip->stopEvt);
+	if (clip->thread)
 	{
-		if (clip->stopEvt)
-			SetEvent(clip->stopEvt);
-		if (clip->hwnd)
-			PostMessageW(clip->hwnd, WM_QUIT, 0, 0);
-		if (clip->thread)
+		if (WaitForSingleObject(clip->thread, 3000) == WAIT_TIMEOUT)
 		{
-			WaitForSingleObject(clip->thread, 3000);
-			CloseHandle(clip->thread);
+			const UINT64 start = GetTickCount64();
+			WLog_WARN(TAG, "the clipboard of a client that left is still being read, waiting");
+			WaitForSingleObject(clip->thread, INFINITE);
+			WLog_WARN(TAG, "the clipboard was read after %" PRIu64 " ms more",
+			          GetTickCount64() - start);
 		}
-		pull_abort(clip);
-		free(clip->files);
-		if (clip->ready)
-			CloseHandle(clip->ready);
-		if (clip->stopEvt)
-			CloseHandle(clip->stopEvt);
-		DeleteCriticalSection(&clip->lock);
-		free(clip);
+		CloseHandle(clip->thread);
 	}
-	if (client->cliprdr)
-	{
-		client->cliprdr->Stop(client->cliprdr);
-		cliprdr_server_context_free(client->cliprdr);
-		client->cliprdr = nullptr;
-	}
+	const UINT rc = ctx->Stop(ctx);
+	if (rc != CHANNEL_RC_OK)
+		WLog_WARN(TAG, "cannot stop the clipboard channel: %" PRIu32, rc);
+	client->cliprdr = nullptr;
+	cliprdr_server_context_free(ctx);
+
+	pull_abort(clip);
+	free(clip->files);
+	if (clip->ready)
+		CloseHandle(clip->ready);
+	if (clip->stopEvt)
+		CloseHandle(clip->stopEvt);
+	DeleteCriticalSection(&clip->lock);
+	free(clip);
 }
 
 #else /* !CHANNEL_CLIPRDR_SERVER */
