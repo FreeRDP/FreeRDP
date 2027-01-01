@@ -72,6 +72,8 @@ int main(int argc, char** argv)
 	app.gc = XCreateGC(display, app.pixmap, 0, nullptr);
 	app.width = 40;
 	app.height = 20;
+	app.pixmapWidth = 40;
+	app.pixmapHeight = 20;
 	app.surfaceId = legacy ? UINT16_MAX : 1;
 	if (!app.gc)
 		goto done;
