@@ -492,6 +492,15 @@ bool SdlContext::createWindows()
 
 	ScopeGuard guard1([&]() { _windowsCreatedEvent.set(); });
 
+	/* One window per monitor, but one desktop: the click that moves the focus to another window
+	 * must reach the session. */
+	if (freerdp_settings_get_bool(settings, FreeRDP_UseMultimon))
+	{
+		if (!SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1"))
+			WLog_Print(getWLog(), WLOG_WARN,
+			           "SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH) failed: %s", SDL_GetError());
+	}
+
 	UINT32 windowCount = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
 
 	/* The monitor definitions are sorted (primary first), so they need not be in the same
