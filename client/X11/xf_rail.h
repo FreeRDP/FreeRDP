@@ -110,6 +110,7 @@ struct xf_app_window
 	BYTE rail_state;
 	BOOL maxVert;
 	BOOL maxHorz;
+	BOOL rail_maximize_pending; /* asked of the window manager, not done yet */
 	BOOL minimized;
 	BOOL rail_ignore_configure;
 	BOOL rail_fullscreen_normalizing;

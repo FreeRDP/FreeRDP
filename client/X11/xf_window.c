@@ -1124,6 +1124,7 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->rail_state = 0;
 	appWindow->maxVert = FALSE;
 	appWindow->maxHorz = FALSE;
+	appWindow->rail_maximize_pending = FALSE;
 	appWindow->minimized = FALSE;
 	appWindow->rail_ignore_configure = FALSE;
 	appWindow->rail_fullscreen_normalizing = FALSE;
@@ -1330,6 +1331,10 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 	WINPR_ASSERT(xfc);
 	WINPR_ASSERT(appWindow);
 
+	/* Any other state replaces a request to maximize that is still open. */
+	if (state != WINDOW_SHOW_MAXIMIZED)
+		appWindow->rail_maximize_pending = FALSE;
+
 	switch (state)
 	{
 		case WINDOW_HIDE:
@@ -1346,6 +1351,8 @@ BOOL xf_ShowWindow(xfContext* xfc, xfAppWindow* appWindow, BYTE state)
 
 		case WINDOW_SHOW_MAXIMIZED:
 			/* Set the window as maximized */
+			if (!appWindow->maxVert || !appWindow->maxHorz)
+				appWindow->rail_maximize_pending = TRUE;
 			appWindow->maxHorz = TRUE;
 			appWindow->maxVert = TRUE;
 			xf_SendClientEvent(xfc, appWindow->handle, xfc->NET_WM_STATE, 4, NET_WM_STATE_ADD,
