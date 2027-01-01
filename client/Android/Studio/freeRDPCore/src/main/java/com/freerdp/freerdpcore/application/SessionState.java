@@ -38,6 +38,7 @@ public class SessionState implements Parcelable
 	private final BookmarkBase bookmark;
 	private final Uri openUri;
 	private BitmapDrawable surface;
+	private long thumbnailBookmarkId = -1;
 	private LibFreeRDP.UIEventListener uiEventListener;
 
 	public SessionState(Parcel parcel)
@@ -47,7 +48,8 @@ public class SessionState implements Parcelable
 		openUri = parcel.readParcelable(null);
 
 		Bitmap bitmap = parcel.readParcelable(null);
-		surface = new BitmapDrawable(bitmap);
+		surface = (bitmap != null) ? new BitmapDrawable(bitmap) : null;
+		thumbnailBookmarkId = parcel.readLong();
 	}
 
 	public SessionState(long instance, BookmarkBase bookmark)
@@ -114,6 +116,20 @@ public class SessionState implements Parcelable
 		this.surface = surface;
 	}
 
+	/**
+	 * Id of the bookmark the session thumbnail should be stored for, or
+	 * {@code -1} when the session has no associated bookmark (e.g. URIs).
+	 */
+	public long getThumbnailBookmarkId()
+	{
+		return thumbnailBookmarkId;
+	}
+
+	public void setThumbnailBookmarkId(long thumbnailBookmarkId)
+	{
+		this.thumbnailBookmarkId = thumbnailBookmarkId;
+	}
+
 	@Override public int describeContents()
 	{
 		return 0;
@@ -124,6 +140,7 @@ public class SessionState implements Parcelable
 		out.writeLong(instance);
 		out.writeParcelable(bookmark, flags);
 		out.writeParcelable(openUri, flags);
-		out.writeParcelable(surface.getBitmap(), flags);
+		out.writeParcelable(surface == null ? null : surface.getBitmap(), flags);
+		out.writeLong(thumbnailBookmarkId);
 	}
 }

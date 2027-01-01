@@ -22,16 +22,33 @@
     android:background="?attr/selectableItemBackground"
     android:minHeight="?attr/listPreferredItemHeight">
 
-    <ImageView
-        android:id="@+id/bookmark_icon1"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
+    <FrameLayout
+        android:id="@+id/bookmark_preview"
+        android:layout_width="112dp"
+        android:layout_height="70dp"
         android:layout_alignParentLeft="true"
         android:layout_centerVertical="true"
-        android:layout_marginLeft="6dp"
-        android:contentDescription="@+id/bookmark_icon1"
-        android:padding="8dp"
-        android:visibility="gone" />
+        android:layout_marginLeft="6dp">
+
+        <ImageView
+            android:id="@+id/bookmark_icon1"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_gravity="center"
+            android:contentDescription="@+id/bookmark_icon1"
+            android:padding="8dp"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/bookmark_thumbnail"
+            android:layout_width="112dp"
+            android:layout_height="70dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/cd_bookmark_thumbnail"
+            android:scaleType="fitCenter"
+            android:visibility="gone" />
+
+    </FrameLayout>
 
     <ImageView
         android:id="@+id/bookmark_icon2"
@@ -47,10 +64,10 @@
         android:src="@drawable/ic_more_vert" />
 
     <LinearLayout
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_centerVertical="true"
-        android:layout_toRightOf="@id/bookmark_icon1"
+        android:layout_toRightOf="@id/bookmark_preview"
         android:layout_toLeftOf="@id/bookmark_icon2"
         android:orientation="vertical"
         android:paddingLeft="6dp"
