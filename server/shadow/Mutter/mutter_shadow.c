@@ -1889,6 +1889,7 @@ static void mutter_process_ei_events(mutterShadowSubsystem* mutter)
 					if (mutter->pointer)
 						mutter->pointer = ei_device_unref(mutter->pointer);
 					mutter->pointerReady = FALSE;
+					mutter->pointerButtons = 0;
 					mutter->pointer = ei_device_ref(dev);
 					WLog_DBG(TAG, "libei pointer '%s'", ei_device_get_name(dev));
 				}
@@ -2086,6 +2087,35 @@ static void mutter_pointer_button(mutterShadowSubsystem* mutter, uint32_t button
 		return;
 	ei_device_button_button(mutter->pointer, button, down);
 	ei_device_frame(mutter->pointer, ei_now(mutter->ei));
+
+	if ((button >= BTN_LEFT) && (button < BTN_LEFT + 32))
+	{
+		const uint32_t bit = 1u << (button - BTN_LEFT);
+		if (down)
+			mutter->pointerButtons |= bit;
+		else
+			mutter->pointerButtons &= ~bit;
+	}
+}
+
+/* Mutter replaces the pointer when the monitor changes its size. A button-up sent to the new one
+ * does not release what the old one pressed, so release it before. A drag ends there. */
+static void mutter_release_pointer_buttons(mutterShadowSubsystem* mutter)
+{
+	WINPR_ASSERT(mutter);
+
+	EnterCriticalSection(&mutter->eiLock);
+	const uint32_t pressed = mutter->pointerButtons;
+	if (mutter->ei && mutter->pointer && mutter->pointerReady)
+	{
+		for (uint32_t i = 0; i < 32; i++)
+		{
+			if (pressed & (1u << i))
+				mutter_pointer_button(mutter, BTN_LEFT + i, FALSE);
+		}
+	}
+	mutter->pointerButtons = 0;
+	LeaveCriticalSection(&mutter->eiLock);
 }
 
 /* under eiLock; 120 is one notch, as in RDP */
@@ -2951,6 +2981,7 @@ static void mutter_shadow_process_message(mutterShadowSubsystem* mutter, wMessag
 		break;
 
 		case MUTTER_MSG_VIRTUAL_SIZE:
+			mutter_release_pointer_buttons(mutter);
 			mutter_virtual_resize(mutter, (UINT32)(size_t)message->wParam,
 			                      (UINT32)(size_t)message->lParam);
 			break;

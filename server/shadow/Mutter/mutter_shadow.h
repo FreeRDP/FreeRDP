@@ -103,6 +103,7 @@ struct mutter_shadow_subsystem
 	struct ei_device* pointer;
 	BOOL keyboardReady;
 	BOOL pointerReady;
+	uint32_t pointerButtons; /* pressed on pointer and not released, bit (BTN_x - BTN_LEFT) */
 	uint32_t sequence;
 	uint32_t lockedMods;
 	BOOL lockedModsKnown;
