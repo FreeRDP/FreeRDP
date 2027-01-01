@@ -44,6 +44,7 @@
 #include "sdl_pen.hpp"
 #include "sdl_rail.hpp"
 #include "sdl_overlay.hpp"
+#include "sdl_floatbar.hpp"
 #include "sdl_wheel.hpp"
 
 #include "dialogs/sdl_connection_dialog_wrapper.hpp"
@@ -87,6 +88,14 @@ class SdlContext
 	[[nodiscard]] bool toggleOverlay();
 	[[nodiscard]] bool showOverlay(bool on);
 	[[nodiscard]] bool updateOverlay();
+
+	/** The floatbar, SDL's thread */
+	[[nodiscard]] SdlWindow* floatbarWindow();
+	void updateFloatbar(SDL_TimerID timer);
+	/** SDL_EVENT_USER_WINDOW_FIT */
+	void fitPendingWindows();
+	/** Present the window's picture with what goes over it */
+	void present(SdlWindow& window);
 
 	[[nodiscard]] bool grabMouse() const;
 	[[nodiscard]] bool toggleGrabMouse();
@@ -227,6 +236,7 @@ class SdlContext
 	/** The window that shows the overlay, nullptr for none (RemoteApp) */
 	[[nodiscard]] SdlWindow* overlayWindow();
 	[[nodiscard]] bool resizeToScale(SdlWindow* window);
+	void fitPending(SdlWindow& window);
 	[[nodiscard]] bool useLocalScale() const;
 
 	[[nodiscard]] static BOOL preConnect(freerdp* instance);
@@ -278,7 +288,9 @@ class SdlContext
 	std::mutex _queue_mux;
 	std::queue<std::vector<SDL_Rect>> _queue;
 	/* SDL */
-	bool _fullscreen = false;
+	bool _fullscreen = false;       /* requested */
+	bool _windowFullscreen = false; /* what the windows are */
+	bool _fitPending = false;
 	bool _resizeable = false;
 	bool _grabMouse = false;
 	bool _grabKeyboard = false;
@@ -363,6 +375,7 @@ class SdlContext
 	std::optional<bool> _connectionDialog;
 	std::optional<bool> _allowScreenSaver;
 	SdlOverlay _overlay{ this };
+	SdlFloatbar _floatbar{ this };
 	std::vector<rdpPointer*> _valid_pointers;
 	bool _credentialsRead = false;
 	SdlWheelAxis _wheelX;
