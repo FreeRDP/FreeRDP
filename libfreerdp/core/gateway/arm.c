@@ -103,8 +103,8 @@ static BOOL arm_tls_connect(rdpArm* arm, rdpTls* tls, UINT32 timeout)
 	tls->hostname = peerHostname;
 	tls->port = (UINT16)MIN(UINT16_MAX, peerPort);
 	tls->isGatewayTransport = TRUE;
-	return utils_tls_connect(arm->context, arm->tls, arm->log, peerHostname, tls->port, FALSE,
-	                         timeout);
+	return utils_tls_connect(arm->context, arm->tls, arm->log, peerHostname, tls->port, nullptr,
+	                         FALSE, timeout);
 }
 
 WINPR_ATTR_NODISCARD

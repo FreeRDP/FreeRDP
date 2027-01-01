@@ -1544,8 +1544,8 @@ static BOOL rdg_tls_connect(rdpRdg* rdg, rdpTls* tls, const char* peerAddress, U
 	tls->hostname = peerHostname;
 	tls->port = WINPR_ASSERTING_INT_CAST(UINT16, peerPort);
 	tls->isGatewayTransport = TRUE;
-	return utils_tls_connect(rdg->context, tls, rdg->log, peerAddress ? peerAddress : peerHostname,
-	                         tls->port, TRUE, timeout);
+	return utils_tls_connect(rdg->context, tls, rdg->log, peerHostname, tls->port, peerAddress,
+	                         TRUE, timeout);
 }
 
 WINPR_ATTR_NODISCARD
