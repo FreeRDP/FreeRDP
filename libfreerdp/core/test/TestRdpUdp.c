@@ -2806,6 +2806,215 @@ fail:
 	return rc;
 }
 
+/* Extracts snSourceStart from a v1/v2 DATA datagram; returns FALSE if not a DATA packet. */
+static BOOL parse_v1_data_seq(const BYTE* wire, size_t len, UINT32* outSeq)
+{
+	if (len < 16u)
+		return FALSE;
+	wStream sbuf = WINPR_C_ARRAY_INIT;
+	wStream* s = Stream_StaticConstInit(&sbuf, wire, len);
+	Stream_Seek(s, 6);
+	const UINT16 flags = Stream_Get_UINT16_BE(s);
+	if (!(flags & FLAG_DATA))
+		return FALSE;
+	if (flags & FLAG_ACK)
+	{
+		if (Stream_GetRemainingLength(s) < 2u)
+			return FALSE;
+		const UINT16 vecSize = Stream_Get_UINT16_BE(s);
+		const size_t pad = (4u - ((2u + vecSize) % 4u)) % 4u;
+		if (!Stream_SafeSeek(s, vecSize + pad))
+			return FALSE;
+	}
+	if ((flags & 0x0100u) && !Stream_SafeSeek(s, 4)) /* RDPUDP_FLAG_ACK_OF_ACKS */
+		return FALSE;
+	if (Stream_GetRemainingLength(s) < 8u)
+		return FALSE;
+	(void)Stream_Get_UINT32_BE(s); /* snCoded */
+	*outSeq = Stream_Get_UINT32_BE(s);
+	return TRUE;
+}
+
+static BOOL inject_v1_ack(TestCtx* ctx, UINT32 snSourceAck, UINT16 window, UINT16 flags,
+                          const BYTE* vec, size_t vecLen)
+{
+	BYTE ackPkt[64] = WINPR_C_ARRAY_INIT;
+	wStream abuf = WINPR_C_ARRAY_INIT;
+	wStream* as = Stream_StaticInit(&abuf, ackPkt, sizeof(ackPkt));
+	Stream_Write_UINT32_BE(as, snSourceAck);
+	Stream_Write_UINT16_BE(as, window);
+	Stream_Write_UINT16_BE(as, flags);
+	Stream_Write_UINT16_BE(as, WINPR_ASSERTING_INT_CAST(UINT16, vecLen));
+	if (vecLen > 0)
+		Stream_Write(as, vec, vecLen);
+	const size_t pad = (4u - ((2u + vecLen) % 4u)) % 4u;
+	Stream_Zero(as, pad);
+	if (flags & FLAG_DATA)
+	{
+		Stream_Write_UINT32_BE(as, 0x1001u); /* snCoded */
+		Stream_Write_UINT32_BE(as, 0x1001u); /* snSourceStart */
+		Stream_Write_UINT8(as, 'z');
+	}
+	return rdpudp_receive(ctx->udp, ackPkt, Stream_GetPosition(as));
+}
+
+/* [MS-RDPEUDP] 3.1.5.2.1: selective ACKs for later packets must not let a v1/v2 sender drive
+ * nextSource past sendBase + peerWindow, and a zero peer window must stop new transmissions. */
+static BOOL v1_sender_bounds_span_to_peer_window(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	BYTE wire[256] = WINPR_C_ARRAY_INIT;
+	CHECK(ctx_connect_v2(&ctx));
+	g_serverTime = GetTickCount64() * 1000000ULL;
+	rdpudp_set_clock(ctx.udp, server_clock, nullptr);
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	const UINT32 seq0 = rdpudp_get_initial_sequence(ctx.udp) + 1u;
+	/* Advertise a 16-packet peer window via an empty ACK */
+	CHECK(inject_v1_ack(&ctx, seq0 - 1u, 16, FLAG_ACK, nullptr, 0));
+	CHECK(rdpudp_get_send_window(ctx.udp) == 16u);
+
+	/* Send 16 packets (seq0 .. seq0+15) */
+	for (size_t i = 0; i < 16u; i++)
+		CHECK(rdpudp_send(ctx.udp, (const BYTE*)"x", 1));
+	size_t sentCount = 0;
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		sentCount++;
+	CHECK(sentCount == 16u);
+
+	/* Selectively ACK seq0+1..seq0+15 while leaving seq0 missing. inFlight drops to 1,
+	 * but nextSource - sendBase is already 16 (== peerWindow), so new packets must queue. */
+	const BYTE selVec[2] = { 0x0Eu, 0xC0u }; /* 15 RECEIVED, 1 NOT_YET_RECEIVED */
+	CHECK(inject_v1_ack(&ctx, seq0 + 15u, 16, FLAG_ACK, selVec, sizeof(selVec)));
+	for (size_t i = 0; i < 4u; i++)
+		CHECK(rdpudp_send(ctx.udp, (const BYTE*)"y", 1));
+	CHECK(server_recv(&ctx, wire, sizeof(wire), 0) == 0);
+	CHECK(rdpudp_get_send_backlog(ctx.udp) == 4u);
+
+	/* A zero window must clamp send window to 0 as well */
+	CHECK(inject_v1_ack(&ctx, seq0 + 15u, 0, FLAG_ACK, selVec, sizeof(selVec)));
+	CHECK(rdpudp_get_send_window(ctx.udp) == 0u);
+
+	/* Once seq0 is acknowledged and the window opens, queued packets drain */
+	const BYTE allVec[1] = { 0x0Fu }; /* 16 RECEIVED (seq0..seq0+15) */
+	CHECK(inject_v1_ack(&ctx, seq0 + 15u, 64, FLAG_ACK, allVec, sizeof(allVec)));
+	size_t drained = 0;
+	size_t n = 0;
+	while ((n = server_recv(&ctx, wire, sizeof(wire), 0)) > 0)
+	{
+		UINT32 seq = 0;
+		if (parse_v1_data_seq(wire, n, &seq))
+		{
+			CHECK(seq == seq0 + 16u + (UINT32)drained);
+			drained++;
+		}
+	}
+	CHECK(drained == 4u);
+	CHECK(rdpudp_get_send_backlog(ctx.udp) == 0u);
+
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
+/* When a peer's v1/v2 ACK vector marks an in-flight packet NOT_YET_RECEIVED with at least three
+ * later packets received, the client fast-retransmits it once before the RTO expires. */
+static BOOL v1_fast_retransmits_missing_packet_from_ack_vector(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	BYTE wire[256] = WINPR_C_ARRAY_INIT;
+	CHECK(ctx_connect_v2(&ctx));
+	g_serverTime = GetTickCount64() * 1000000ULL;
+	rdpudp_set_clock(ctx.udp, server_clock, nullptr);
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	const UINT32 seq0 = rdpudp_get_initial_sequence(ctx.udp) + 1u;
+	for (size_t i = 0; i < 4u; i++)
+		CHECK(rdpudp_send(ctx.udp, (const BYTE*)"m", 1));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	/* Advance 50 ms (well below the 300 ms / 500 ms RTO) and report seq0 missing behind 3 ACKs */
+	g_serverTime += 50ULL * 1000000ULL;
+	const BYTE gapVec[2] = { 0x02u, 0xC0u }; /* seq0+3..seq0+1 RECEIVED, seq0 NOT_YET_RECEIVED */
+	CHECK(inject_v1_ack(&ctx, seq0 + 3u, 64, FLAG_ACK, gapVec, sizeof(gapVec)));
+
+	const size_t rlen = server_recv(&ctx, wire, sizeof(wire), 200);
+	UINT32 seq = 0;
+	CHECK(parse_v1_data_seq(wire, rlen, &seq));
+	CHECK(seq == seq0);
+
+	/* A second report does not trigger another fast retransmit; normal RTO takes over */
+	g_serverTime += 50ULL * 1000000ULL;
+	CHECK(inject_v1_ack(&ctx, seq0 + 3u, 64, FLAG_ACK, gapVec, sizeof(gapVec)));
+	CHECK(server_recv(&ctx, wire, sizeof(wire), 0) == 0);
+
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
+/* On a non-truncated standalone v1/v2 ACK, any in-flight packet strictly older than the lowest
+ * sequence covered by the ACK vector has already been received by the peer and is acknowledged
+ * cumulatively; a piggybacked DATA+ACK does not make that assumption. */
+static BOOL v1_standalone_ack_cumulatively_acknowledges_below_vector_start(void)
+{
+	BOOL rc = FALSE;
+	TestCtx ctx = WINPR_C_ARRAY_INIT;
+	BYTE wire[256] = WINPR_C_ARRAY_INIT;
+	CHECK(ctx_connect_v2(&ctx));
+	g_serverTime = GetTickCount64() * 1000000ULL;
+	rdpudp_set_clock(ctx.udp, server_clock, nullptr);
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	const UINT32 seq0 = rdpudp_get_initial_sequence(ctx.udp) + 1u;
+	for (size_t i = 0; i < 4u; i++)
+		CHECK(rdpudp_send(ctx.udp, (const BYTE*)"p", 1));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+
+	/* Piggybacked DATA+ACK covering only seq0+3..seq0+2 must NOT cumulatively ACK seq0..seq0+1 */
+	const BYTE shortVec[1] = { 0x01u }; /* seq0+3, seq0+2 RECEIVED */
+	CHECK(inject_v1_ack(&ctx, seq0 + 3u, 64, FLAG_ACK | FLAG_DATA, shortVec, sizeof(shortVec)));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+	g_serverTime += 600ULL * 1000000ULL;
+	CHECK(rdpudp_check(ctx.udp));
+	size_t retxCount = 0;
+	size_t n = 0;
+	while ((n = server_recv(&ctx, wire, sizeof(wire), 0)) > 0)
+	{
+		UINT32 seq = 0;
+		if (parse_v1_data_seq(wire, n, &seq))
+		{
+			CHECK((seq == seq0) || (seq == seq0 + 1u));
+			retxCount++;
+		}
+	}
+	CHECK(retxCount == 2u);
+
+	/* Standalone ACK covering only seq0+3..seq0+2 cumulatively acknowledges seq0..seq0+1 */
+	CHECK(inject_v1_ack(&ctx, seq0 + 3u, 64, FLAG_ACK, shortVec, sizeof(shortVec)));
+	while (server_recv(&ctx, wire, sizeof(wire), 0) > 0)
+		;
+	g_serverTime += 1500ULL * 1000000ULL;
+	CHECK(rdpudp_check(ctx.udp));
+	CHECK(server_recv(&ctx, wire, sizeof(wire), 0) == 0);
+	CHECK(rdpudp_get_state(ctx.udp) == RDPUDP_STATE_ESTABLISHED);
+
+	rc = TRUE;
+fail:
+	ctx_free(&ctx);
+	return rc;
+}
+
 typedef struct
 {
 	const char* name;
@@ -2824,6 +3033,11 @@ static const TestCase cases[] = {
 	{ "v2_chunks_behind_a_gap_are_bounded_in_total_bytes",
 	  v2_chunks_behind_a_gap_are_bounded_in_total_bytes },
 	{ "v1_ack_vector_is_descending_from_source_ack", v1_ack_vector_is_descending_from_source_ack },
+	{ "v1_sender_bounds_span_to_peer_window", v1_sender_bounds_span_to_peer_window },
+	{ "v1_fast_retransmits_missing_packet_from_ack_vector",
+	  v1_fast_retransmits_missing_packet_from_ack_vector },
+	{ "v1_standalone_ack_cumulatively_acknowledges_below_vector_start",
+	  v1_standalone_ack_cumulatively_acknowledges_below_vector_start },
 	{ "ack_of_acks_advances_the_window_without_touching_the_stream",
 	  ack_of_acks_advances_the_window_without_touching_the_stream },
 	{ "ack_of_acks_on_its_own_is_answered", ack_of_acks_on_its_own_is_answered },

@@ -1459,8 +1459,7 @@ static size_t window_limit(const rdpUdp* udp)
 	if (udp->server)
 		return (udp->cwnd < RDPUDP_MAX_IN_FLIGHT) ? udp->cwnd : RDPUDP_MAX_IN_FLIGHT;
 	size_t limit = RDPUDP_CLIENT_MAX_IN_FLIGHT;
-	if ((udp->version != RDPUDP_PROTOCOL_VERSION_3) && (udp->peerWindow > 0) &&
-	    (udp->peerWindow < limit))
+	if ((udp->version != RDPUDP_PROTOCOL_VERSION_3) && (udp->peerWindow < limit))
 		limit = udp->peerWindow;
 	return limit;
 }
@@ -1497,8 +1496,7 @@ static BOOL send_chunk_now(rdpUdp* udp, BYTE* data, size_t length)
 
 	const UINT64 now = now_ms(udp);
 	p->sent = now;
-	if (udp->server)
-		p->lastSent = now;
+	p->lastSent = now;
 	p->rto = rto_initial(udp);
 	p->due = now + p->rto;
 	p->retransmits = 0;
@@ -1524,7 +1522,15 @@ static BOOL span_has_room(const rdpUdp* udp)
 	if (udp->pendingIndex[next_send_seq(udp) & 0xFFFF] != 0)
 		return FALSE;
 	if (udp->version != RDPUDP_PROTOCOL_VERSION_3)
-		return TRUE;
+	{
+		/* [MS-RDPEUDP] 3.1.5.2.1: keep the sender's sequence span (nextSource - sendBase)
+		 * within the peer's advertised receive window and our in-flight cap so selective ACKs
+		 * for later packets cannot drive nextSource past the peer's reorder window. */
+		UINT32 limit = RDPUDP_CLIENT_MAX_IN_FLIGHT;
+		if (udp->peerWindow < limit)
+			limit = udp->peerWindow;
+		return seq32_diff(udp->nextSource, udp->sendBase) < limit;
+	}
 	const UINT16 base = WINPR_ASSERTING_INT_CAST(UINT16, sender_base(udp));
 	const UINT16 limit = udp->server ? RDPUDP2_MAX_SPAN : RDPUDP2_MAX_RESEND_SPAN;
 	return seq16_diff(WINPR_ASSERTING_INT_CAST(UINT16, udp->nextCoded), base) < limit;
@@ -2014,7 +2020,8 @@ static BOOL v1_receive_source(rdpUdp* udp, UINT32 seq, const BYTE* data, size_t 
 
 /* Applies the peer's ACK vector, which runs descending from snSourceAck ([MS-RDPEUDP] 2.2.2.7 /
  * [RFC4340] 11.4.2), to our own packets. */
-static void v1_process_ack_vector(rdpUdp* udp, UINT32 snSourceAck, wStream* s, size_t count)
+static void v1_process_ack_vector(rdpUdp* udp, UINT32 snSourceAck, wStream* s, size_t count,
+                                  BOOL standaloneAck)
 {
 	WINPR_ASSERT(udp);
 	WINPR_ASSERT(s);
@@ -2030,7 +2037,38 @@ static void v1_process_ack_vector(rdpUdp* udp, UINT32 snSourceAck, wStream* s, s
 		{
 			if (state == DATAGRAM_RECEIVED)
 				acknowledge_seq(udp, seq);
+			else if ((state == DATAGRAM_NOT_YET_RECEIVED) && (seq32_diff(snSourceAck, seq) >= 3))
+			{
+				rdpudp_pending* p = pending_find(udp, seq);
+				if (p && !p->lost && (p->retransmits == 0))
+				{
+					const UINT64 now = now_ms(udp);
+					const UINT64 minGap = (udp->srtt > 25) ? udp->srtt : 25;
+					if ((now >= p->lastSent) && (now - p->lastSent >= minGap))
+					{
+						p->lost = TRUE;
+						pending_due_at(udp, 0);
+					}
+				}
+			}
 			seq--;
+		}
+	}
+
+	/* On a non-truncated standalone ACK, the peer's ACK vector starts at or below its receive
+	 * window base (recvNext); any in-flight datagram strictly older than the lowest sequence
+	 * covered by the vector has already been received and delivered, even if an earlier ACK
+	 * naming it was lost. */
+	if (standaloneAck && (count > 0) && (count < 32))
+	{
+		const UINT32 lowestCovered = seq32_add(seq, 1);
+		size_t idx = 0;
+		while (idx < udp->inFlight)
+		{
+			if (seq32_after(lowestCovered, udp->pending[idx].seq))
+				acknowledge(udp, &udp->pending[idx]);
+			else
+				idx++;
 		}
 	}
 }
@@ -2072,7 +2110,7 @@ static BOOL v1_process_datagram(rdpUdp* udp, const BYTE* data, size_t length)
 		const size_t padding = (4 - ((2 + size) % 4)) % 4;
 		if (!Stream_CheckAndLogRequiredLengthWLog(udp->log, s, size + padding))
 			return TRUE;
-		v1_process_ack_vector(udp, snSourceAck, s, size);
+		v1_process_ack_vector(udp, snSourceAck, s, size, !(flags & RDPUDP_FLAG_DATA));
 		Stream_Seek(s, padding);
 	}
 
@@ -3026,11 +3064,9 @@ static BOOL run_timers(rdpUdp* udp)
 		}
 		p->retransmits++;
 		p->due = now + p->rto;
+		p->lastSent = now;
 		if (udp->server)
-		{
-			p->lastSent = now;
 			p->reportHeld = FALSE;
-		}
 		if (udp->version == RDPUDP_PROTOCOL_VERSION_3)
 		{
 			/* [MS-RDPEUDP2] 3.1.5.1.3: a lost packet is resent under a new data sequence
