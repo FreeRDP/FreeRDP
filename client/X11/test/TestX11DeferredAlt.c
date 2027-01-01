@@ -633,6 +633,81 @@ out:
 	return rc;
 }
 
+/* Regaining the focus restores the held modifiers. The modifier state of the X server does not
+ * tell the left from the right key, so only keys that are physically down may be tracked:
+ * a key that is not held never gets a KeyRelease and would stay pressed. */
+static BOOL test_focus_in_held_modifiers(xfContext* xfc)
+{
+	static const struct
+	{
+		const char* name;
+		KeySym held[4];
+		const char* expected;
+	} tests[] = {
+		{ "left keys", { XK_Control_L, XK_Alt_L }, "C+A+C-A-A-C-N+N-" },
+		{ "right keys", { XK_Control_R, XK_Alt_R }, "D+R+D-R-R-D-N+N-" },
+		{ "left and right keys",
+		  { XK_Control_L, XK_Alt_L, XK_Control_R, XK_Alt_R },
+		  "C+A+D+R+C-A-D-R-R-D-A-C-N+N-" },
+	};
+	BOOL rc = FALSE;
+	KeyCode map[8 * 2] = { 50, 62, 0, 0, 37, 105, 64, 108, 0, 0, 0, 0, 133, 134, 0, 0 };
+	XModifierKeymap modifiers = { .max_keypermod = 2, .modifiermap = map };
+	XModifierKeymap* previous = xfc->modifierMap;
+	xfc->modifierMap = &modifiers;
+	pointer_modifiers = &modifiers;
+	xfc->deferAlt = FALSE;
+	xfc->grab_keyboard = FALSE;
+	xfc->detectable_autorepeat = TRUE;
+	for (size_t i = 0; i < ARRAYSIZE(tests); i++)
+	{
+		const KeySym* held = tests[i].held;
+		memset(xfc->KeyboardState, 0, sizeof(xfc->KeyboardState));
+		memset(physical, 0, sizeof(physical));
+		used = 0;
+		trace[0] = '\0';
+		minimized = FALSE;
+		for (size_t j = 0; j < ARRAYSIZE(tests[i].held); j++)
+		{
+			if (held[j] && !key_event(xfc, held[j], TRUE))
+				goto out;
+		}
+		if (!focus(xfc, FocusIn, NotifyNormal))
+			goto out;
+		for (size_t j = 0; j < ARRAYSIZE(keys); j++)
+		{
+			const KeyCode code = keys[j].code;
+			const BOOL down = (physical[code / 8] & (1 << (code % 8))) != 0;
+			if (xfc->KeyboardState[code] != down)
+			{
+				(void)fprintf(stderr, "focus in, %s: key '%c' expected %d, got %d\n", tests[i].name,
+				              keys[j].name, down, xfc->KeyboardState[code]);
+				goto out;
+			}
+		}
+		for (size_t j = ARRAYSIZE(tests[i].held); j > 0; j--)
+		{
+			if (held[j - 1] && !key_event(xfc, held[j - 1], FALSE))
+				goto out;
+		}
+		/* A plain 'm' must reach the server instead of minimizing as Ctrl+Alt+M. */
+		if (!key_event(xfc, XK_m, TRUE) || !key_event(xfc, XK_m, FALSE))
+			goto out;
+		if (minimized || (strcmp(trace, tests[i].expected) != 0))
+		{
+			(void)fprintf(stderr, "focus in, %s: expected '%s', got '%s', minimized %d\n",
+			              tests[i].name, tests[i].expected, trace, minimized);
+			goto out;
+		}
+	}
+	rc = TRUE;
+out:
+	pointer_modifiers = nullptr;
+	xfc->modifierMap = previous;
+	xfc->detectable_autorepeat = FALSE;
+	return rc;
+}
+
 /* RemoteApp focus can return without a FocusOut, for example when a window manager keyboard
  * grab consumed key releases. FocusIn releases the forwarded keys that are physically up and
  * only those: held modifiers and quick repeated presses of the same key are preserved. */
@@ -826,6 +901,8 @@ int main(int argc, char* argv[])
 		goto out;
 	xf_keyboard_reconcile(&xfc);
 	if (strcmp(trace, "C-") != 0)
+		goto out;
+	if (!test_focus_in_held_modifiers(&xfc))
 		goto out;
 	if (!test_remoteapp_focus_reconcile(&xfc))
 		goto out;
