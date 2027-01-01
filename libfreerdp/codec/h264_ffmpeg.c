@@ -379,6 +379,33 @@ static void libavcodec_destroy_encoder_context(H264_CONTEXT* WINPR_RESTRICT h264
 	sys->codecEncoderContext = nullptr;
 }
 
+/* The encoder for the software path. avcodec_find_encoder() returns the first one of the codec, in
+ * an FFmpeg without a software encoder one that needs a GPU (h264_vaapi). There is no device for it
+ * here, it would fail at the first frame. */
+WINPR_ATTR_NODISCARD
+static const AVCodec* software_encoder(H264_CONTEXT* h264, enum AVCodecID id)
+{
+	const AVCodec* codec = avcodec_find_encoder(id);
+#if defined(AV_CODEC_CAP_HARDWARE) && (LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(58, 10, 100))
+	if (!codec || !(codec->capabilities & AV_CODEC_CAP_HARDWARE))
+		return codec;
+	const AVCodec* hardware = codec;
+	void* it = nullptr;
+	while ((codec = av_codec_iterate(&it)) != nullptr)
+	{
+		if ((codec->id == id) && av_codec_is_encoder(codec) &&
+		    !(codec->capabilities & (AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_EXPERIMENTAL)))
+			return codec;
+	}
+	WLog_Print(h264->log, WLOG_DEBUG, "libavcodec has no software %s encoder, only %s",
+	           avcodec_get_name(id), hardware->name);
+	return nullptr;
+#else
+	WINPR_UNUSED(h264);
+	return codec;
+#endif
+}
+
 #if defined(WITH_FFMPEG_HWACCEL)
 WINPR_ATTR_NODISCARD
 static enum AVPixelFormat get_hwctx_image_format(H264_CONTEXT_LIBAVCODEC* sys, wLog* log)
@@ -1750,7 +1777,7 @@ static BOOL libavcodec_init(H264_CONTEXT* h264)
 #endif
 		if (!sys->codecEncoder)
 		{
-			sys->codecEncoder = avcodec_find_encoder(codecId);
+			sys->codecEncoder = software_encoder(h264, codecId);
 			h264->hwAccel = FALSE; /* not supported */
 		}
 
