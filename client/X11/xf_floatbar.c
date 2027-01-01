@@ -28,6 +28,7 @@
 #include <winpr/sysinfo.h>
 
 #include "xf_floatbar.h"
+#include "xf_keyboard.h"
 #include "xf_utils.h"
 #include "resource/close.xbm"
 #include "resource/lock.xbm"
@@ -145,6 +146,7 @@ static BOOL xf_floatbar_button_onclick_close(xfFloatbar* floatbar)
 	if (!floatbar)
 		return FALSE;
 
+	xf_keyboard_release_all_keypress(floatbar->xfc);
 	return freerdp_abort_connect_context(&floatbar->xfc->common.context);
 }
 

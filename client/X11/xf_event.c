@@ -781,6 +781,10 @@ static BOOL xf_event_ClientMessage(xfContext* xfc, const XClientMessageEvent* ev
 		else
 		{
 			WLog_Print(xfc->log, WLOG_TRACE, "Main window closed");
+			/* The remote session outlives the connection: release any keys still held
+			 * (for example Super in a WM close shortcut) before aborting, as no input
+			 * is sent once freerdp_abort_connect_context() is called. */
+			xf_keyboard_release_all_keypress(xfc);
 			return FALSE;
 		}
 	}
