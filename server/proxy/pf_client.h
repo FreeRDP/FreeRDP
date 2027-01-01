@@ -48,4 +48,11 @@ WINPR_ATTR_NODISCARD DWORD WINAPI pf_client_start(LPVOID arg);
 WINPR_ATTR_NODISCARD BOOL pf_client_post_message(pClientContext* pc, UINT32 id, size_t wParam,
                                                  void* lParam);
 
+/** @brief Hand the client context over when the proxy client thread terminates.
+ *
+ *  @param pdata The proxy data, \b proxy_data_free releases the context
+ *  @param pc The proxy client context
+ */
+void pf_context_keep_client_context(proxyData* pdata, pClientContext* pc);
+
 #endif /* FREERDP_SERVER_PROXY_PFCLIENT_H */

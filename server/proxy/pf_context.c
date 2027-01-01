@@ -432,6 +432,13 @@ pServerContext* proxy_data_get_server_context(proxyData* pdata)
 	return (pServerContext*)pdata->ps;
 }
 
+void pf_context_keep_client_context(proxyData* pdata, pClientContext* pc)
+{
+	WINPR_ASSERT(pdata);
+	proxyDataInternal* pintdata = (proxyDataInternal*)pdata;
+	pintdata->pc = pc;
+}
+
 void proxy_data_free(proxyData* pdata)
 {
 	if (!pdata)
@@ -449,8 +456,8 @@ void proxy_data_free(proxyData* pdata)
 	if (pdata->modules_info)
 		HashTable_Free(pdata->modules_info);
 
-	/* The client context is owned by the client thread and released when the
-	 * thread terminates, so it must not be freed here. */
+	/* The client context is owned by the client thread, free only the one it left
+	 * behind when it terminated. */
 	proxyDataInternal* pintdata = (proxyDataInternal*)pdata;
 	if (pintdata->pc)
 		freerdp_client_context_free(&pintdata->pc->cctx.context);
