@@ -73,7 +73,6 @@ static BOOL pf_server_parse_target_from_routing_token(rdpContext* context, rdpSe
 {
 #define TARGET_MAX (100)
 #define ROUTING_TOKEN_PREFIX "Cookie: msts="
-	char* colon = nullptr;
 	DWORD routing_token_length = 0;
 	const size_t prefix_len = strnlen(ROUTING_TOKEN_PREFIX, sizeof(ROUTING_TOKEN_PREFIX));
 	const char* routing_token = freerdp_nego_get_routing_token(context, &routing_token_length);
@@ -89,35 +88,22 @@ static BOOL pf_server_parse_target_from_routing_token(rdpContext* context, rdpSe
 	}
 
 	const size_t len = routing_token_length - prefix_len;
-	const char* name = &routing_token[prefix_len];
-	if (!winpr_str_is_valid_hostnameN(name, len) && !freerdp_is_valid_ipN(name, len))
+	const char* target = &routing_token[prefix_len];
+	char* host = nullptr;
+	UINT16 port = 0;
+	if (!pf_utils_parse_target(target, len, &host, &port))
 	{
-		PROXY_LOG_ERR(
-		    TAG, ps,
-		    "invalid routing token content, contains symbols not allowed as hostname: %.*s",
-		    (int)len, name);
+		PROXY_LOG_ERR(TAG, ps, "invalid routing token content, not a valid host or port: %.*s",
+		              (int)len, target);
 		return FALSE;
 	}
 
-	if (!freerdp_settings_set_string_len(settings, targetID, routing_token + prefix_len, len))
+	const BOOL rc = freerdp_settings_set_string(settings, targetID, host);
+	free(host);
+	if (!rc)
 		return FALSE;
 
-	const char* target = freerdp_settings_get_string(settings, targetID);
-	colon = strchr(target, ':');
-
-	if (colon)
-	{
-		/* port is specified */
-		unsigned long p = strtoul(colon + 1, nullptr, 10);
-
-		if (p > USHRT_MAX)
-			return FALSE;
-
-		if (!freerdp_settings_set_uint32(settings, portID, (USHORT)p))
-			return FALSE;
-	}
-
-	return TRUE;
+	return (port == 0) || freerdp_settings_set_uint32(settings, portID, port);
 }
 
 WINPR_ATTR_NODISCARD

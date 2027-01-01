@@ -52,4 +52,17 @@ WINPR_ATTR_NODISCARD BOOL pf_config_static_channel_allowed(const proxyConfig* cf
 
 WINPR_ATTR_NODISCARD BOOL pf_utils_is_passthrough(const proxyConfig* config);
 
+/**
+ * @brief pf_utils_parse_target Splits a target like 'host', 'host:port', '2001:db8::1' or
+ *          '[2001:db8::1]:port' into host and port.
+ *
+ * @param target The target, does not need to be terminated. Must NOT be nullptr.
+ * @param length The length of the target in bytes.
+ * @param host Receives the host name or address, must be freed. Must NOT be nullptr.
+ * @param port Receives the port, 0 if the target has none. Must NOT be nullptr.
+ * @return TRUE if the host and the port are valid, FALSE otherwise.
+ */
+WINPR_ATTR_NODISCARD BOOL pf_utils_parse_target(const char* target, size_t length, char** host,
+                                                UINT16* port);
+
 #endif /* FREERDP_SERVER_PROXY_PFUTILS_H */

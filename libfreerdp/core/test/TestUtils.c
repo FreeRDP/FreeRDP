@@ -432,9 +432,55 @@ static bool checkWinPRResults(bool custom, const char* vendor, const char* produ
 	return true;
 }
 
+static BOOL checkIP(const char* str, size_t len, BOOL v4, BOOL v6)
+{
+	/* exactly the bytes that may be read, without termination */
+	char* buffer = malloc(len);
+	if (!buffer)
+		return FALSE;
+	memcpy(buffer, str, len);
+
+	const BOOL rc = (freerdp_is_valid_ipV4N(buffer, len) == v4) &&
+	                (freerdp_is_valid_ipV6N(buffer, len) == v6) &&
+	                (freerdp_is_valid_ipN(buffer, len) == (v4 || v6)) &&
+	                (freerdp_is_valid_ipV4N(str, len) == v4) &&
+	                (freerdp_is_valid_ipV6N(str, len) == v6) &&
+	                (freerdp_is_valid_ipN(str, len) == (v4 || v6));
+	free(buffer);
+	if (!rc)
+		(void)fprintf(stderr, "IP address check of '%.*s' failed\n", (int)len, str);
+	return rc;
+}
+
+static BOOL checkIPs(void)
+{
+	/* only the first bytes are the address */
+	if (!checkIP("192.0.2.1:3389", 9, TRUE, FALSE))
+		return FALSE;
+	if (!checkIP("192.0.2.1", 7, FALSE, FALSE))
+		return FALSE;
+	if (!checkIP("192.0.2.1:3389", 14, FALSE, FALSE))
+		return FALSE;
+	if (!checkIP("255.255.255.255/32", 15, TRUE, FALSE))
+		return FALSE;
+	if (!checkIP("2001:db8::1]:3389", 11, FALSE, TRUE))
+		return FALSE;
+	if (!checkIP("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%1", 45, FALSE, TRUE))
+		return FALSE;
+	if (!checkIP("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%1", 47, FALSE, FALSE))
+		return FALSE;
+	return !freerdp_is_valid_ipN("192.0.2.1", 0) && !freerdp_is_valid_ipN(nullptr, 9);
+}
+
 int TestUtils(WINPR_ATTR_UNUSED int argc, WINPR_ATTR_UNUSED char* argv[])
 {
 	int rc = -23;
+
+	if (!checkIPs())
+	{
+		rc = -7;
+		goto fail;
+	}
 
 	if (!checkWinPRResults(false, WINPR_VENDOR_STRING, WINPR_PRODUCT_STRING, WINPR_VERSION_MAJOR))
 	{
