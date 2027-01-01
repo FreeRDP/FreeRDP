@@ -423,10 +423,8 @@ static void smartcard_remove_all_contexts(scard_call_context* ctx)
 	{
 		const void* key = nullptr;
 		HashTable_Lock(ctx->rgSCardContextList);
-		if (!HashTable_Foreach(ctx->rgSCardContextList, smartcard_first_key, (void*)&key))
-			WLog_Print(ctx->context->log, WLOG_WARN,
-			           "HashTable_Foreach(ctx->rgSCardContextList, smartcard_first_key, "
-			           "(void*)&key)) failed!");
+		/* smartcard_first_key stops at the first key, so FALSE means one was found */
+		(void)HashTable_Foreach(ctx->rgSCardContextList, smartcard_first_key, (void*)&key);
 		HashTable_Unlock(ctx->rgSCardContextList);
 		if (!key)
 			break;
