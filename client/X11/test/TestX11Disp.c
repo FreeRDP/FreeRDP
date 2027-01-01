@@ -52,6 +52,24 @@ static BOOL check_resize(xfContext* xfc, const char* name, BOOL fullscreen, int 
 	return check_sent(name, monitors, expect_width, expect_height);
 }
 
+/* The server resized the desktop: the window follows and no layout must be sent back */
+static BOOL check_server_resize(xfContext* xfc, const char* name, UINT32 width, UINT32 height)
+{
+	rdpSettings* settings = xfc->common.context.settings;
+
+	Sleep(RESIZE_WAIT_MS);
+	sent_calls = 0;
+	xfc->fullscreen = FALSE;
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, width) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, height))
+		return FALSE;
+	xf_disp_resized(xfc->xfDisp);
+	if (!xf_disp_handle_configureNotify(xfc, WINPR_ASSERTING_INT_CAST(int, width),
+	                                    WINPR_ASSERTING_INT_CAST(int, height)))
+		return FALSE;
+	return check_sent(name, 0, 0, 0);
+}
+
 static BOOL check_screen_change(xfContext* xfc, const char* name, int type, BOOL fullscreen,
                                 UINT32 monitors, UINT32 expect_width, UINT32 expect_height)
 {
@@ -107,9 +125,17 @@ static BOOL test_layouts(Display* display, int screen_change, BOOL multimon)
 
 	const int full_width = multimon ? 3120 : 1200;
 	rc = TRUE;
+	if (!check_server_resize(&xfc, "first size from the server", 1280, 800))
+		rc = FALSE;
 	if (!check_resize(&xfc, "leave fullscreen", FALSE, 1500, 800, 1, 1500, 800))
 		rc = FALSE;
 	if (!check_resize(&xfc, "resize window", FALSE, 1400, 700, 1, 1400, 700))
+		rc = FALSE;
+	if (!check_server_resize(&xfc, "server resize", 1280, 800))
+		rc = FALSE;
+	if (!check_server_resize(&xfc, "second server resize", 1920, 1080))
+		rc = FALSE;
+	if (!check_resize(&xfc, "resize window after the server", FALSE, 1400, 700, 1, 1400, 700))
 		rc = FALSE;
 	if (!check_screen_change(&xfc, "screen change in window", screen_change, FALSE, 0, 0, 0))
 		rc = FALSE;
@@ -126,6 +152,64 @@ out:
 	xf_disp_free(xfc.xfDisp);
 	PubSub_Free(xfc.common.context.pubSub);
 	freerdp_settings_free(settings);
+	return rc;
+}
+
+/* The window still reports its old size after the server resized the desktop. The request is
+ * delayed with a timer, which needs a full context. */
+static BOOL test_late_configure(Display* display)
+{
+	BOOL rc = FALSE;
+	DispClientContext disp = WINPR_C_ARRAY_INIT;
+	GraphicsResetEventArgs e = WINPR_C_ARRAY_INIT;
+	xfContext* xfc = nullptr;
+
+	freerdp* instance = freerdp_new();
+	if (!instance)
+		return FALSE;
+	instance->ContextSize = sizeof(xfContext);
+	if (!freerdp_context_new(instance))
+		goto out;
+
+	xfc = (xfContext*)instance->context;
+	xfc->display = display;
+	disp.SendMonitorLayout = record_layout;
+
+	rdpSettings* settings = xfc->common.context.settings;
+	if (!freerdp_settings_set_bool(settings, FreeRDP_DynamicResolutionUpdate, TRUE) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, 1280) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, 800))
+		goto out;
+
+	xfc->xfDisp = xf_disp_new(xfc);
+	if (!xfc->xfDisp || !xf_disp_init(xfc->xfDisp, &disp) ||
+	    (disp.DisplayControlCaps(&disp, 1, 8192, 8192) != CHANNEL_RC_OK))
+		goto out;
+
+	Sleep(RESIZE_WAIT_MS);
+	sent_calls = 0;
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, 1920) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, 1080))
+		goto out;
+	xf_disp_resized(xfc->xfDisp);
+	EventArgsInit(&e, "test");
+	e.width = 1920;
+	e.height = 1080;
+	if ((PubSub_OnGraphicsReset(xfc->common.context.pubSub, xfc, &e) < 0) ||
+	    !xf_disp_handle_configureNotify(xfc, 1280, 800) ||
+	    !xf_disp_handle_configureNotify(xfc, 1920, 1080))
+		goto out;
+	rc = check_sent("late report of the old size", 0, 0, 0);
+out:
+	if (xfc)
+	{
+		if (xfc->xfDisp)
+			(void)xf_disp_uninit(xfc->xfDisp, &disp);
+		xf_disp_free(xfc->xfDisp);
+		xfc->xfDisp = nullptr;
+	}
+	freerdp_context_free(instance);
+	freerdp_free(instance);
 	return rc;
 }
 
@@ -169,6 +253,8 @@ int main(int argc, char* argv[])
 	if (!test_layouts(display, event_base + RRScreenChangeNotify, TRUE))
 		rc = 1;
 	if (!test_layouts(display, event_base + RRScreenChangeNotify, FALSE))
+		rc = 1;
+	if (!test_late_configure(display))
 		rc = 1;
 out:
 	if (resources)

@@ -236,6 +236,27 @@ static BOOL xf_disp_queueResize(xfDispContext* xfDisp, UINT32 width, UINT32 heig
 	return xf_disp_sendResize(xfDisp, FALSE);
 }
 
+void xf_disp_resized(xfDispContext* disp)
+{
+	if (!disp)
+		return;
+
+	WINPR_ASSERT(disp->xfc);
+
+	const rdpSettings* settings = disp->xfc->common.context.settings;
+	WINPR_ASSERT(settings);
+
+	/* The window is about to follow the server to this size, so it must not be requested back */
+	disp->lastSentWidth = disp->targetWidth =
+	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+	disp->lastSentHeight = disp->targetHeight =
+	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+
+	/* A ConfigureNotify with the size before this one can still be on its way. Count this as a send
+	 * so that a request waits the full delay, until the window has reported the new size. */
+	disp->lastSentDate = winpr_GetTickCount64NS();
+}
+
 static BOOL xf_disp_set_window_resizable(xfDispContext* xfDisp)
 {
 	XSizeHints* size_hints = nullptr;

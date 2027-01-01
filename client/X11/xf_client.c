@@ -373,6 +373,7 @@ static BOOL xf_desktop_resize(rdpContext* context)
 
 	if (!xfc->fullscreen)
 	{
+		xf_disp_resized(xfc->xfDisp);
 		xf_ResizeDesktopWindow(
 		    xfc, xfc->window,
 		    WINPR_ASSERTING_INT_CAST(int,
