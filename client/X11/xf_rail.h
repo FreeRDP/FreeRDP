@@ -118,6 +118,9 @@ struct xf_app_window
 	BOOL surfaceStale;
 	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
 	UINT64 lastWndSizeUpdate;
+	/* TRUE if the window was override-redirect (unmanaged) at the time it was
+	 * mapped, see xf_SetWindowStyle(). */
+	BOOL mappedOverrideRedirect;
 
 	Pixmap pixmap;
 	UINT32 pixmapWidth;

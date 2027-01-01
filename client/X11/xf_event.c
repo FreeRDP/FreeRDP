@@ -961,6 +961,9 @@ static BOOL xf_event_MapNotify(xfContext* xfc, const XMapEvent* event, BOOL app)
 			 */
 			// xf_rail_send_client_system_command(xfc, appWindow->windowId, SC_RESTORE);
 			appWindow->is_mapped = TRUE;
+			/* This is what the window manager saw when deciding whether to
+			 * manage the window. */
+			appWindow->mappedOverrideRedirect = event->override_redirect ? TRUE : FALSE;
 			if (appWindow->surfaceStale)
 			{
 				const UINT64 windowId = appWindow->windowId;

@@ -936,9 +936,29 @@ void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UIN
 		}
 	}
 
+	/* Some applications (e.g. UWP apps hosted by ApplicationFrameHost) create
+	 * their main window with a bare WS_POPUP style and only give it its real
+	 * style afterwards. Such a window gets mapped as override-redirect, and a
+	 * window manager only decides whether to manage a window when it is
+	 * mapped: clearing the attribute later changes nothing, so the window
+	 * never shows up in the task bar and ignores window manager shortcuts.
+	 * Withdraw it here and map it again below so the window manager picks it
+	 * up. */
+	const BOOL remap = appWindow->is_mapped && appWindow->mappedOverrideRedirect && !redirect;
+	if (remap)
+		LogDynAndXUnmapWindow(xfc->log, xfc->display, appWindow->handle);
+
 	if (wasTransient && !appWindow->is_transient)
+	{
+		/* A window manager ignores state requests for windows it does not
+		 * manage (unmanaged or not yet mapped), so the skip-taskbar/pager hints
+		 * set by xf_SetWindowUnlisted() have to be removed from the property
+		 * itself, otherwise they are applied when the window is mapped. */
+		if (remap || !appWindow->is_mapped)
+			LogDynAndXDeleteProperty(xfc->log, xfc->display, appWindow->handle, xfc->NET_WM_STATE);
 		xf_SendClientEvent(xfc, appWindow->handle, xfc->NET_WM_STATE, 4, NET_WM_STATE_REMOVE,
 		                   xfc->NET_WM_STATE_SKIP_PAGER, xfc->NET_WM_STATE_SKIP_TASKBAR, 0);
+	}
 
 	if (!(style == 0 && ex_style == 0))
 	{
@@ -971,6 +991,14 @@ void xf_SetWindowStyle(xfContext* xfc, xfAppWindow* appWindow, UINT32 style, UIN
 	if (transient)
 		xf_XSetTransientForHint(
 		    xfc, appWindow); // xf_XSetTransientForHint only sets the hint if there is a parent
+
+	if (remap)
+	{
+		/* See above. Clear the flag right away so that further style updates
+		 * do not remap again before the MapNotify arrives. */
+		appWindow->mappedOverrideRedirect = FALSE;
+		LogDynAndXMapWindow(xfc->log, xfc->display, appWindow->handle);
+	}
 
 	xf_SendClientEvent(xfc, appWindow->handle, xfc->NET_WM_STATE, 4,
 	                   above ? NET_WM_STATE_ADD : NET_WM_STATE_REMOVE, xfc->NET_WM_STATE_ABOVE, 0,
@@ -1128,6 +1156,7 @@ BOOL xf_AppWindowCreate(xfContext* xfc, xfAppWindow* appWindow)
 	appWindow->rail_ignore_configure = FALSE;
 	appWindow->rail_fullscreen_normalizing = FALSE;
 	appWindow->lastWndSizeUpdate = 0;
+	appWindow->mappedOverrideRedirect = FALSE;
 
 	WINPR_ASSERT(xfc->depth != 0);
 	appWindow->handle = LogDynAndXCreateWindow(

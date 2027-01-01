@@ -668,8 +668,15 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO* 
 		const UINT32 newH = windowState->windowHeight;
 		const BOOL degenerate = (newW < 32) || (newH < 32);
 		const BOOL hadSane = (appWindow->windowWidth >= 32) && (appWindow->windowHeight >= 32);
+		/* The feedback loop described above only ever shrinks the window. Some
+		 * applications (e.g. UWP apps hosted by ApplicationFrameHost) create
+		 * their window at a tiny placeholder size and resize it to the real
+		 * size a few hundred ms later. Dropping that second update leaves the
+		 * window stuck at the placeholder size, so still accept updates of a
+		 * burst that grow the window. */
+		const BOOL grows = (newW > appWindow->windowWidth) || (newH > appWindow->windowHeight);
 
-		if ((degenerate && hadSane) || burst)
+		if ((degenerate && hadSane) || (burst && !grows))
 		{
 			WLog_Print(xfc->log, WLOG_DEBUG,
 			           "coalescing RAIL window size %" PRIu32 "x%" PRIu32
