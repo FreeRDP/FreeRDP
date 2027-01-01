@@ -21,6 +21,10 @@
 
 #include <freerdp/config.h>
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
 #include <winpr/assert.h>
 #include <winpr/cast.h>
 #include <winpr/crt.h>
@@ -40,6 +44,13 @@
 #include "rfx_constants.h"
 #include "rfx_types.h"
 #include "progressive.h"
+
+/* The pixels of a tile are only needed until the frame that updated it ends, so a surface keeps
+ * them for the tiles of a frame, not for every tile it has. The memory comes as it is written to;
+ * what a large frame needed and those after it didn't goes back every so many frames. */
+#define PROGRESSIVE_TILE_PIXELS (4u * 64u * 64u)
+#define PROGRESSIVE_PIXELS_ALIGN 65536u
+#define PROGRESSIVE_TRIM_FRAMES 128u
 
 #define TAG FREERDP_TAG("codec.progressive")
 
@@ -316,7 +327,6 @@ static void progressive_tile_free(RFX_PROGRESSIVE_TILE* WINPR_RESTRICT tile)
 	{
 		winpr_aligned_free(tile->sign);
 		winpr_aligned_free(tile->current);
-		winpr_aligned_free(tile->data);
 		winpr_aligned_free(tile);
 	}
 }
@@ -339,6 +349,7 @@ static void progressive_surface_context_free(void* ptr)
 
 	winpr_aligned_free((void*)surface->tiles);
 	winpr_aligned_free(surface->updatedTileIndices);
+	winpr_aligned_free(surface->pixels);
 	winpr_aligned_free(surface);
 }
 
@@ -351,14 +362,6 @@ static inline RFX_PROGRESSIVE_TILE* progressive_tile_new(void)
 	tile->width = 64;
 	tile->height = 64;
 	tile->stride = 4 * tile->width;
-
-	{
-		const size_t dataLen = 1ull * tile->stride * tile->height;
-		tile->data = (BYTE*)winpr_aligned_calloc(tile->stride, tile->height, 16);
-		if (!tile->data)
-			goto fail;
-		memset(tile->data, 0xFF, dataLen);
-	}
 
 	{
 		const size_t signLen = (8192ULL + 32ULL);
@@ -431,8 +434,22 @@ progressive_allocate_tile_cache(PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT surf
 	if (!tmp)
 		return FALSE;
 
-	surface->gridSize = gridSize;
 	surface->updatedTileIndices = tmp;
+
+	BYTE* pixels =
+	    winpr_aligned_malloc(1ull * gridSize * PROGRESSIVE_TILE_PIXELS, PROGRESSIVE_PIXELS_ALIGN);
+	if (!pixels)
+		return FALSE;
+	if (surface->pixels)
+		memcpy(pixels, surface->pixels, 1ull * surface->numUpdatedTiles * PROGRESSIVE_TILE_PIXELS);
+	for (UINT32 x = 0; x < surface->numUpdatedTiles; x++)
+		surface->tiles[surface->updatedTileIndices[x]]->data =
+		    &pixels[1ull * x * PROGRESSIVE_TILE_PIXELS];
+	winpr_aligned_free(surface->pixels);
+	surface->pixels = pixels;
+	surface->pixelsTouched = surface->numUpdatedTiles;
+
+	surface->gridSize = gridSize;
 
 	return TRUE;
 }
@@ -545,6 +562,8 @@ progressive_surface_tile_replace(PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT sur
 				return FALSE;
 		}
 
+		t->data = &surface->pixels[1ull * surface->numUpdatedTiles * PROGRESSIVE_TILE_PIXELS];
+		t->decoded = FALSE;
 		surface->updatedTileIndices[surface->numUpdatedTiles++] = (UINT32)zIdx;
 	}
 
@@ -1082,6 +1101,7 @@ progressive_decompress_tile_first(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressiv
 
 	{
 		const INT16** ptr = WINPR_REINTERPRET_CAST(pSrcDst, INT16**, const INT16**);
+		tile->decoded = TRUE;
 		rc = prims->yCbCrToRGB_16s8u_P3AC4R(ptr, 64 * 2, tile->data, tile->stride,
 		                                    progressive->format, &roi_64x64);
 	}
@@ -1551,6 +1571,7 @@ progressive_decompress_tile_upgrade(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progress
 
 	{
 		const INT16** ptr = WINPR_REINTERPRET_CAST(pSrcDst, INT16**, const INT16**);
+		tile->decoded = TRUE;
 		status = prims->yCbCrToRGB_16s8u_P3AC4R(ptr, 64 * 2, tile->data, tile->stride,
 		                                        progressive->format, &roi_64x64);
 	}
@@ -2362,6 +2383,29 @@ static inline SSIZE_T progressive_parse_block(PROGRESSIVE_CONTEXT* WINPR_RESTRIC
 	return rc;
 }
 
+/* Give back the memory for pixels that no recent frame needed. Call between two frames. */
+static void progressive_surface_trim_pixels(PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT surface)
+{
+	surface->pixelsTouched = MAX(surface->pixelsTouched, surface->numUpdatedTiles);
+	surface->pixelsPeak = MAX(surface->pixelsPeak, surface->numUpdatedTiles);
+	if (++surface->pixelsFrames < PROGRESSIVE_TRIM_FRAMES)
+		return;
+
+#if defined(__linux__)
+	{
+		/* Whole steps of the alignment, which any page size divides. */
+		const size_t step = PROGRESSIVE_PIXELS_ALIGN;
+		const size_t from =
+		    (1ull * surface->pixelsPeak * PROGRESSIVE_TILE_PIXELS + step - 1) / step * step;
+		const size_t to = 1ull * surface->pixelsTouched * PROGRESSIVE_TILE_PIXELS / step * step;
+		if ((to > from) && (madvise(&surface->pixels[from], to - from, MADV_DONTNEED) == 0))
+			surface->pixelsTouched = surface->pixelsPeak;
+	}
+#endif
+	surface->pixelsPeak = 0;
+	surface->pixelsFrames = 0;
+}
+
 /**
  * [MS-RDPEGFX] 2.2.4.2.1.5: RFX_PROGRESSIVE_REGION entries of the same frame can share tiles,
  * where the frame is bracketed by RDPGFX_START_FRAME_PDU / RDPGFX_END_FRAME_PDU and may span
@@ -2372,6 +2416,8 @@ static void
 progressive_surface_clear_updated_tiles(PROGRESSIVE_SURFACE_CONTEXT* WINPR_RESTRICT surface)
 {
 	WINPR_ASSERT(surface);
+
+	progressive_surface_trim_pixels(surface);
 
 	for (UINT32 i = 0; i < surface->numUpdatedTiles; i++)
 	{
@@ -2438,6 +2484,8 @@ static inline BOOL update_tiles(PROGRESSIVE_CONTEXT* WINPR_RESTRICT progressive,
 		WINPR_ASSERT(index < surface->tilesSize);
 		RFX_PROGRESSIVE_TILE* tile = surface->tiles[index];
 		WINPR_ASSERT(tile);
+		if (!tile->decoded)
+			continue; /* broken data: the surface keeps what it shows there */
 
 		const UINT32 dl = nXDst + tile->x;
 		if (dl > UINT16_MAX - 64)
