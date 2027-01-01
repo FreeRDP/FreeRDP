@@ -168,6 +168,25 @@ static UINT rdpei_add_frame(RdpeiClientContext* context)
 	RDPEI_PLUGIN* rdpei = (RDPEI_PLUGIN*)context->handle;
 	frame.contacts = contacts;
 
+	BOOL hasUpdate = FALSE;
+	for (UINT16 i = 0; i < rdpei->maxTouchContacts; i++)
+	{
+		const RDPINPUT_CONTACT_POINT* contactPoint = &rdpei->contactPoints[i];
+		if (contactPoint->dirty || (contactPoint->active &&
+		                            (contactPoint->data.contactFlags & RDPINPUT_CONTACT_FLAG_DOWN)))
+		{
+			hasUpdate = TRUE;
+			break;
+		}
+	}
+
+	/* Do not send empty or unchanged periodic frames: flooding the server with identical
+	 * UPDATE frames breaks press-and-hold vs. tap detection (a long press is followed by a
+	 * phantom click on release). Once any contact does change, include every active contact
+	 * in the outgoing frame as required by MS-RDPEI. */
+	if (!hasUpdate)
+		return CHANNEL_RC_OK;
+
 	for (UINT16 i = 0; i < rdpei->maxTouchContacts; i++)
 	{
 		RDPINPUT_CONTACT_POINT* contactPoint = &rdpei->contactPoints[i];
@@ -183,9 +202,9 @@ static UINT rdpei_add_frame(RdpeiClientContext* context)
 		{
 			if (contact->contactFlags & RDPINPUT_CONTACT_FLAG_DOWN)
 			{
-				contact->contactFlags = RDPINPUT_CONTACT_FLAG_UPDATE;
-				contact->contactFlags |= RDPINPUT_CONTACT_FLAG_INRANGE;
-				contact->contactFlags |= RDPINPUT_CONTACT_FLAG_INCONTACT;
+				contact->contactFlags = RDPINPUT_CONTACT_FLAG_UPDATE |
+				                        RDPINPUT_CONTACT_FLAG_INRANGE |
+				                        RDPINPUT_CONTACT_FLAG_INCONTACT;
 			}
 
 			contacts[frame.contactCount] = *contact;
@@ -404,6 +423,21 @@ static UINT rdpei_add_pen_frame(RdpeiClientContext* context)
 	RDPEI_PLUGIN* rdpei = (RDPEI_PLUGIN*)context->handle;
 
 	penFrame.contacts = penContacts;
+
+	BOOL hasUpdate = FALSE;
+	for (UINT16 i = 0; i < rdpei->maxPenContacts; i++)
+	{
+		const RDPINPUT_PEN_CONTACT_POINT* contact = &(rdpei->penContactPoints[i]);
+		if (contact->dirty ||
+		    (contact->active && (contact->data.contactFlags & RDPINPUT_CONTACT_FLAG_DOWN)))
+		{
+			hasUpdate = TRUE;
+			break;
+		}
+	}
+
+	if (!hasUpdate)
+		return CHANNEL_RC_OK;
 
 	for (UINT16 i = 0; i < rdpei->maxPenContacts; i++)
 	{
