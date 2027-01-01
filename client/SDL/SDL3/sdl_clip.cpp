@@ -373,8 +373,12 @@ bool sdlClip::handleEvent(const SDL_ClipboardEvent& ev)
 			return true;
 
 		/* SDL copies the mime type strings */
-		return SDL_SetClipboardData(sdlClip::ClipDataCb, sdlClip::ClipCleanCb, this, cmimes.data(),
-		                            cmimes.size());
+		/* A paste here gets nothing then, but the session goes on */
+		if (!SDL_SetClipboardData(sdlClip::ClipDataCb, sdlClip::ClipCleanCb, this, cmimes.data(),
+		                          cmimes.size()))
+			WLog_Print(_log, WLOG_WARN, "cannot offer the server's clipboard here: %s",
+			           SDL_GetError());
+		return true;
 	}
 
 	if (ev.timestamp == _last_timestamp)
