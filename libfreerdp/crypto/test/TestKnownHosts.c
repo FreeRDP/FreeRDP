@@ -17,6 +17,16 @@
  * limitations under the License.
  */
 
+/* the failed write test needs a working setrlimit */
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#define TEST_FAILED_SAVE
+#endif
+
+#if defined(TEST_FAILED_SAVE)
+#include <signal.h>
+#include <sys/resource.h>
+#endif
+
 #include <winpr/path.h>
 #include <winpr/file.h>
 #include <winpr/sysinfo.h>
@@ -383,6 +393,105 @@ fail:
 	return rc;
 }
 
+#if defined(TEST_FAILED_SAVE)
+static BOOL save_with_file_size_limit(rdpCertificateStore* store, const rdpCertificateData* data,
+                                      rlim_t limit, BOOL* saved)
+{
+	struct rlimit old = WINPR_C_ARRAY_INIT;
+	if (getrlimit(RLIMIT_FSIZE, &old) != 0)
+		return FALSE;
+
+	struct rlimit cur = old;
+	cur.rlim_cur = limit;
+
+	/* let write fail with EFBIG instead of terminating the process */
+	void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+	if (handler == SIG_ERR)
+		return FALSE;
+
+	BOOL rc = FALSE;
+	(void)fflush(stdout);
+	if (setrlimit(RLIMIT_FSIZE, &cur) == 0)
+	{
+		*saved = freerdp_certificate_store_save_data(store, data);
+		rc = setrlimit(RLIMIT_FSIZE, &old) == 0;
+	}
+	(void)signal(SIGXFSZ, handler);
+	return rc;
+}
+
+static BOOL test_failed_save(void)
+{
+	BOOL rc = FALSE;
+	BOOL saved = TRUE;
+	char* path = nullptr;
+	char* pathNew = nullptr;
+	size_t len = 0;
+	rdpSettings* settings = nullptr;
+	rdpCertificateStore* store = nullptr;
+	rdpCertificateData* data1 = nullptr;
+	rdpCertificateData* data2 = nullptr;
+
+	printf("%s\n", __func__);
+	if (!setup_config(&settings))
+		goto fail;
+
+	store = freerdp_certificate_store_new(settings);
+	data1 = freerdp_certificate_data_new_from_pem("failhost", 4321, pem2, strlen(pem2));
+	data2 = freerdp_certificate_data_new_from_pem("failhost", 4321, pem4, strlen(pem4));
+	if (!store || !data1 || !data2)
+		goto fail;
+
+	if (!freerdp_certificate_store_save_data(store, data1))
+		goto fail;
+
+	if (!save_with_file_size_limit(store, data2, 64, &saved))
+		goto fail;
+
+	if (saved)
+	{
+		printf("failed write was reported as success\n");
+		goto fail;
+	}
+
+	/* The old entry must still be there, so the other certificate is a changed one */
+	if (freerdp_certificate_store_contains_data(store, data1) != CERT_STORE_MATCH)
+	{
+		printf("existing entry lost after failed write\n");
+		goto fail;
+	}
+	if (freerdp_certificate_store_contains_data(store, data2) != CERT_STORE_MISMATCH)
+	{
+		printf("changed certificate not detected after failed write\n");
+		goto fail;
+	}
+
+	path = freerdp_certificate_store_get_cert_path(store, "failhost", 4321);
+	if (!path)
+		goto fail;
+	winpr_asprintf(&pathNew, &len, "%s.new", path);
+	if (!pathNew || winpr_PathFileExists(pathNew))
+		goto fail;
+
+	/* and saving works again once there is space */
+	if (!freerdp_certificate_store_save_data(store, data2))
+		goto fail;
+	if (!test_get_data_ex(store, data2))
+		goto fail;
+
+	rc = TRUE;
+fail:
+	printf("%s %d\n", __func__, rc);
+	free(pathNew);
+	free(path);
+	freerdp_certificate_data_free(data1);
+	freerdp_certificate_data_free(data2);
+	freerdp_certificate_store_free(store);
+	freerdp_settings_free(settings);
+	return rc;
+}
+#endif
+
 int TestKnownHosts(int argc, char* argv[])
 {
 	WINPR_UNUSED(argc);
@@ -390,5 +499,9 @@ int TestKnownHosts(int argc, char* argv[])
 
 	if (!test_certs_dir())
 		return -1;
+#if defined(TEST_FAILED_SAVE)
+	if (!test_failed_save())
+		return -1;
+#endif
 	return 0;
 }

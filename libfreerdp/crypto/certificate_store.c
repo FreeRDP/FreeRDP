@@ -39,6 +39,8 @@
 #include <freerdp/crypto/certificate_store.h>
 #include <freerdp/log.h>
 
+#define TAG FREERDP_TAG("crypto")
+
 struct rdp_certificate_store
 {
 	char* certs_path;
@@ -102,8 +104,20 @@ BOOL freerdp_certificate_store_save_data(rdpCertificateStore* store, const rdpCe
 	BOOL rc = FALSE;
 	const char* base = freerdp_certificate_store_get_hosts_path(store);
 	const char* hash = freerdp_certificate_data_get_hash(data);
+	const char* pem = freerdp_certificate_data_get_pem_ex(data, FALSE);
 	char* path = freerdp_certificate_store_file_path(store, hash);
+	char* pathNew = nullptr;
+	size_t pathNewLen = 0;
+	size_t written = 0;
+	int closed = 0;
 	FILE* fp = nullptr;
+
+	if (!path || !pem)
+		goto fail;
+
+	winpr_asprintf(&pathNew, &pathNewLen, "%s.new", path);
+	if (!pathNew)
+		goto fail;
 
 	if (!winpr_PathFileExists(base))
 	{
@@ -111,16 +125,33 @@ BOOL freerdp_certificate_store_save_data(rdpCertificateStore* store, const rdpCe
 			goto fail;
 	}
 
-	fp = winpr_fopen(path, "w");
+	/* Keep the existing entry until the new one is completely written. A damaged entry can not be
+	 * loaded and the host would be treated as unknown instead of changed. */
+	fp = winpr_fopen(pathNew, "w");
 	if (!fp)
+	{
+		WLog_ERR(TAG, "Failed to open certificate file '%s'", pathNew);
 		goto fail;
+	}
 
-	(void)fprintf(fp, "%s", freerdp_certificate_data_get_pem_ex(data, FALSE));
+	written = fwrite(pem, strlen(pem), 1, fp);
+	closed = fclose(fp);
+	if ((written != 1) || (closed != 0))
+	{
+		WLog_ERR(TAG, "Failed to write certificate file '%s'", pathNew);
+		(void)winpr_DeleteFile(pathNew);
+		goto fail;
+	}
 
-	rc = TRUE;
+	rc = winpr_MoveFileEx(pathNew, path, MOVEFILE_REPLACE_EXISTING);
+	if (!rc)
+	{
+		WLog_ERR(TAG, "Failed to move certificate file '%s' to '%s'", pathNew, path);
+		(void)winpr_DeleteFile(pathNew);
+	}
+
 fail:
-	if (fp)
-		(void)fclose(fp);
+	free(pathNew);
 	free(path);
 	return rc;
 }
