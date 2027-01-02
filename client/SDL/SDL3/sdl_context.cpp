@@ -1449,6 +1449,10 @@ bool SdlContext::handleEvent(const SDL_MouseWheelEvent& ev)
 
 bool SdlContext::handleEvent(const SDL_WindowEvent& ev)
 {
+	if ((ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) ||
+	    (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED))
+		_input.resetTextState();
+
 	if (!getDisplayChannelContext().handleEvent(ev))
 		return false;
 

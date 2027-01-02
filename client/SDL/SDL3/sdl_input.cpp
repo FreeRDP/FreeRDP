@@ -608,6 +608,21 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 	else if (ev.type == SDL_EVENT_KEY_UP)
 		_isTextEvent = false;
 
+	/* '<text> <down> <up>': the text handler already sent a complete Unicode
+	 * press+release pair for the following key event. Drop only that specific
+	 * key down/up (scancode + windowID) so other keys and hotkeys still work. */
+	if (_unicodeTextPending && (ev.scancode == _unicodeTextScancode) &&
+	    (ev.windowID == _unicodeTextWindowID))
+	{
+		if (ev.type == SDL_EVENT_KEY_DOWN)
+			return true;
+		if (ev.type == SDL_EVENT_KEY_UP)
+		{
+			resetTextState();
+			return true;
+		}
+	}
+
 	if (_isTextEvent)
 		return true;
 
@@ -731,18 +746,29 @@ bool sdlInput::handleEvent(const SDL_TextInputEvent& ev)
 	if (!freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_UnicodeInput))
 		return true;
 
-	// Support '<text> <down> <up>' sequences as well
+	/* Support '<down> <text> <up>' and '<down> <up> <text>' sequences: the
+	 * keyboard handler marked _isTextEvent already. */
 	if (!_isTextEvent)
-		_isTextEvent =
-		    SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) > 0;
-	if (!_isTextEvent)
-		return true;
+	{
+		/* '<text> <down> <up>': pair only with the key event actually queued
+		 * right after this text event. Without a queued key event no state is
+		 * set, so the next unrelated key or hotkey is never suppressed. */
+		SDL_Event next{};
+		if (SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN) <= 0)
+			return true;
 
-	return sdl::utils::inputSent(
-	    _sdl->context(), _sdl->getWLog(),
-	    freerdp_client_send_key_as_unicode(
-	        _sdl->common(), (ev.type == SDL_EVENT_KEY_DOWN) ? 0 : KBD_FLAGS_RELEASE, ev.text, 0, 0),
-	    "text input event");
+		_unicodeTextPending = true;
+		_unicodeTextScancode = next.key.scancode;
+		_unicodeTextWindowID = next.key.windowID;
+	}
+
+	/* Send a self-contained Unicode press+release pair for each text event.
+	 * This avoids pairing a Unicode press with a scancode release and avoids
+	 * orphan presses when several text events arrive for one key (IME/CJK). */
+	const BOOL sent =
+	    freerdp_client_send_key_as_unicode(_sdl->common(), 0 /* key press */, ev.text, 0, 0) &&
+	    freerdp_client_send_key_as_unicode(_sdl->common(), KBD_FLAGS_RELEASE, ev.text, 0, 0);
+	return sdl::utils::inputSent(_sdl->context(), _sdl->getWLog(), sent, "text input event");
 }
 
 bool sdlInput::handleEvent([[maybe_unused]] const SDL_TextEditingEvent& ev)
@@ -811,6 +837,14 @@ sdlInput::sdlInput(SdlContext* sdl)
 	_hotkeyDisconnect = prefKeyValue("SDL_Disconnect", SDL_SCANCODE_D);
 	_hotkeyMinimize = prefKeyValue("SDL_Minimize", SDL_SCANCODE_M);
 	_hotkeyInfo = prefKeyValue("SDL_Info", SDL_SCANCODE_I);
+}
+
+void sdlInput::resetTextState()
+{
+	_isTextEvent = false;
+	_unicodeTextPending = false;
+	_unicodeTextScancode = 0;
+	_unicodeTextWindowID = 0;
 }
 
 sdlInput::~sdlInput()

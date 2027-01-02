@@ -86,4 +86,14 @@ class sdlInput
 	uint32_t _hotkeyInfo = 0;
 	FREERDP_REMAP_TABLE* _remapTable = nullptr;
 	bool _isTextEvent = false;
+	/* For '<text> <down> <up>' sequences: the text handler already sent a
+	 * complete Unicode press+release pair. Suppress only the matching key
+	 * down/up (correlated by scancode and windowID), never an unrelated key
+	 * or hotkey. */
+	bool _unicodeTextPending = false;
+	Uint32 _unicodeTextScancode = 0;
+	Uint32 _unicodeTextWindowID = 0;
+
+  public:
+	void resetTextState();
 };
