@@ -25,7 +25,7 @@ set(${MODULE_PREFIX}_SRCS wfreerdp.c wfreerdp.h)
 
 addtargetwithresourcefile(${MODULE_NAME} TRUE "${FREERDP_VERSION}" ${MODULE_PREFIX}_SRCS)
 
-set(${MODULE_PREFIX}_LIBS wfreerdp-server)
+set(${MODULE_PREFIX}_LIBS wfreerdp-server freerdp-server)
 
 target_link_libraries(${MODULE_NAME} PRIVATE ${${MODULE_PREFIX}_LIBS})
 
