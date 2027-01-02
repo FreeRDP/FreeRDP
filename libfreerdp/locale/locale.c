@@ -26,6 +26,10 @@
 #include <CoreFoundation/CFLocale.h>
 #endif
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -671,6 +675,34 @@ static BOOL freerdp_get_system_language_and_country_codes(char* language, size_t
 		}
 
 		CFRelease(localeRef);
+		return TRUE;
+	}
+#endif
+#if defined(_WIN32) && (!defined(WINVER) || (WINVER >= 0x0600))
+	{
+		/* Follow the interactive user's locale, not GetSystemDefaultLocaleName:
+		 * the keyboard layout of an RDP client must match the session user.
+		 * GetUserDefaultLocaleName / GetLocaleInfoEx require Windows Vista. */
+		WCHAR localeName[LOCALE_NAME_MAX_LENGTH] = { 0 };
+		WCHAR wLanguage[LOCALE_LANGUAGE_LEN] = { 0 };
+		WCHAR wCountry[LOCALE_COUNTRY_LEN] = { 0 };
+		if (GetUserDefaultLocaleName(localeName, LOCALE_NAME_MAX_LENGTH) == 0)
+			return FALSE;
+
+		if (!GetLocaleInfoEx(localeName, LOCALE_SISO639LANGNAME, wLanguage,
+		                     WINPR_ASSERTING_INT_CAST(int, ARRAYSIZE(wLanguage))) ||
+		    !GetLocaleInfoEx(localeName, LOCALE_SISO3166CTRYNAME, wCountry,
+		                     WINPR_ASSERTING_INT_CAST(int, ARRAYSIZE(wCountry))))
+			return FALSE;
+
+		if ((WideCharToMultiByte(CP_UTF8, 0, wLanguage, -1, language,
+		                         WINPR_ASSERTING_INT_CAST(int, languageLen), nullptr,
+		                         nullptr) == 0) ||
+		    (WideCharToMultiByte(CP_UTF8, 0, wCountry, -1, country,
+		                         WINPR_ASSERTING_INT_CAST(int, countryLen), nullptr,
+		                         nullptr) == 0))
+			return FALSE;
+
 		return TRUE;
 	}
 #else
