@@ -727,8 +727,9 @@ bool sdlInput::handleEvent(const SDL_KeyboardEvent& ev)
 
 bool sdlInput::handleEvent(const SDL_TextInputEvent& ev)
 {
+	const rdpSettings* settings = freerdp_get_remote_settings(_sdl->context());
 	// Unicode input is off or not supported by the server: the key events carry the input
-	if (!freerdp_settings_get_bool(_sdl->context()->settings, FreeRDP_UnicodeInput))
+	if (!freerdp_settings_get_bool(settings, FreeRDP_UnicodeInput))
 		return true;
 
 	// Support '<text> <down> <up>' sequences as well
@@ -738,10 +739,16 @@ bool sdlInput::handleEvent(const SDL_TextInputEvent& ev)
 	if (!_isTextEvent)
 		return true;
 
+	if (!sdl::utils::inputSent(_sdl->context(), _sdl->getWLog(),
+	                           freerdp_client_send_key_as_unicode(_sdl->common(), 0, ev.text, 0, 0),
+	                           "text input event"))
+		return false;
+
+	Sleep(5);
+
 	return sdl::utils::inputSent(
 	    _sdl->context(), _sdl->getWLog(),
-	    freerdp_client_send_key_as_unicode(
-	        _sdl->common(), (ev.type == SDL_EVENT_KEY_DOWN) ? 0 : KBD_FLAGS_RELEASE, ev.text, 0, 0),
+	    freerdp_client_send_key_as_unicode(_sdl->common(), KBD_FLAGS_RELEASE, ev.text, 0, 0),
 	    "text input event");
 }
 
