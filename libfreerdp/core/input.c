@@ -214,7 +214,8 @@ static BOOL input_send_unicode_keyboard_event(rdpInput* input, UINT16 flags, UIN
 	if (!input_ensure_client_running(input))
 		return FALSE;
 
-	if (!freerdp_settings_get_bool(input->context->settings, FreeRDP_UnicodeInput))
+	const rdpSettings* settings = freerdp_get_remote_settings(input->context);
+	if (!freerdp_settings_get_bool(settings, FreeRDP_UnicodeInput))
 	{
 		WLog_WARN(TAG, "Unicode input not supported by server.");
 		return FALSE;
@@ -463,7 +464,8 @@ static BOOL input_send_fastpath_unicode_keyboard_event(rdpInput* input, UINT16 f
 	if (!input_ensure_client_running(input))
 		return FALSE;
 
-	if (!freerdp_settings_get_bool(input->context->settings, FreeRDP_UnicodeInput))
+	const rdpSettings* settings = freerdp_get_remote_settings(input->context);
+	if (!freerdp_settings_get_bool(settings, FreeRDP_UnicodeInput))
 	{
 		WLog_WARN(TAG, "Unicode input not supported by server.");
 		return FALSE;
