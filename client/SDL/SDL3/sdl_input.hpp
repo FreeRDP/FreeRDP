@@ -86,7 +86,14 @@ class sdlInput
 	uint32_t _hotkeyInfo = 0;
 	FREERDP_REMAP_TABLE* _remapTable = nullptr;
 	bool _isTextEvent = false;
-	// True when the current key press was already sent as a Unicode event
-	// from the text-input handler, so the matching scancode press must be dropped.
-	bool _unicodePressSent = false;
+	/* For '<text> <down> <up>' sequences: the text handler already sent a
+	 * complete Unicode press+release pair. Suppress only the matching key
+	 * down/up (correlated by scancode and windowID), never an unrelated key
+	 * or hotkey. */
+	bool _unicodeTextPending = false;
+	Uint32 _unicodeTextScancode = 0;
+	Uint32 _unicodeTextWindowID = 0;
+
+  public:
+	void resetTextState();
 };
